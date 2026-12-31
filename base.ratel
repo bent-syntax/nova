@@ -1,18 +1,25 @@
 // What every part of Nova needs: where her files are, a switch that is remembered, and starting other programs without a window.
+use "./linux.ratel"
 use "os"
 use "os/exec"
 use "path/filepath"
+use "reflect"
 use "strings"
 use "syscall"
 use "time"
 
+let LINUX = os_name() == "linux"            // linux.ratel has what is different there
+fn user_home() -> str { if LINUX { env("HOME") } else { env("USERPROFILE") } }
+
 // The settings, keys, models and voice profile stay where the Python version has them, so both know the same user. NOVA_DATA is for tests: another folder.
 fn home(file: str) -> str {
     let set = env("NOVA_DATA")
+    if LINUX { return filepath.join(if_empty(set, filepath.join(if_empty(env("XDG_DATA_HOME"), filepath.join(user_home(), ".local", "share")), "nova")), strings.replaceAll(file, `\`, "/")) }
     filepath.join(if_empty(set, filepath.join(env("USERPROFILE"), "nova", "data")), file)
 }
 
 fn if_empty(a: str, b: str) -> str { if a == "" { b } else { a } }
+fn pick(first: bool, a: str, b: str) -> str { if first { a } else { b } }
 
 // A switch that is remembered: on is the file being there.
 fn flag_on(file: str) -> bool { exists(home(file)) }
@@ -41,8 +48,15 @@ fn short(text: str, most: int) -> str {
     strings.join(c[..most], "") + "…"
 }
 
-// No black window for a program that is started.
-fn hide(mut c: &exec.Cmd) { c.sysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} }
+// No black window for a program that is started. On Linux: a group of its own, so that lx_kill can end it with everything that it started.
+// By name, because the two systems do not have the same fields.
+fn hide(mut c: &exec.Cmd) {
+    c.sysProcAttr = &syscall.SysProcAttr{}
+    let a = reflect.valueOf(c.sysProcAttr).elem()
+    if LINUX { a.fieldByName("Setpgid").setBool(true); return }
+    a.fieldByName("HideWindow").setBool(true)
+    a.fieldByName("CreationFlags").setUint(0x08000000)
+}
 
 // Python's difflib: how much two texts are alike, 0 to 1. The same pieces as Python finds, so the same decisions.
 fn alike(a: str, b: str) -> float {

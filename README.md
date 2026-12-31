@@ -1,10 +1,46 @@
 # Nova
 
-A voice assistant for Windows with a wake word ("hey Nova"), written in [Ratel](https://github.com/bent-syntax/ratel). She speaks Dutch and understands Dutch and English. She knows her owner by voice and face, controls the PC through Claude Code, and has a face on an old phone, an app on the phone in your pocket, and a LEGO stand that turns her head.
+A voice assistant for Windows and Arch Linux with a wake word ("hey Nova"), written in [Ratel](https://github.com/bent-syntax/ratel). She speaks Dutch and understands Dutch and English. She knows her owner by voice and face, controls the PC through Claude Code, and has a face on an old phone, an app on the phone in your pocket, and a LEGO stand that turns her head.
 
-**This is the source of a personal project, not a program that you install and use.** It was built for one person, one laptop and the things on one desk. Take from it what you like. Everything private was left out: settings, keys, the voice and face of the owner, and logs.
+**This is the source of a personal project.** It was built for one person, one laptop and the things on one desk. Take from it what you like. Everything private was left out: settings, keys, the voice and face of the owner, and logs.
 
-## Build
+## Arch Linux
+
+```
+git clone https://github.com/bent-syntax/nova
+cd nova/arch
+makepkg -si
+nova-setup
+```
+
+`makepkg` builds Ratel and Nova and installs them as a package. `nova-setup` gets the models (about 1.1 GB, each with a check of its SHA-256), listens how loud your microphone is, and starts Nova now and at every login. Then say "hey Nova, volume omlaag", or "hey Nova, leer mijn stem" (learn my voice): until she knows your voice she obeys everybody.
+
+Also install, for what you use:
+
+```
+sudo pacman -S --needed playerctl tesseract tesseract-data-eng tesseract-data-nld
+sudo pacman -S --needed wtype grim                                          # Hyprland, Sway
+sudo pacman -S --needed xdotool wmctrl xorg-xrandr xorg-xset maim           # X11
+```
+
+- **Claude Code**, signed in, for everything that is not a fixed command.
+- Hyprland and Sway without a session manager do not start user services by themselves. Put this in their settings: `exec-once = systemctl --user import-environment && systemctl --user start nova` (Sway: `exec` instead of `exec-once =`).
+- Learning your voice asks your password through polkit. That needs an agent: KDE and GNOME have one, for Hyprland there is `hyprpolkitagent`.
+- Settings are in `~/.config/nova/env`: `NOVA_MIC`, `NOVA_GAIN`, `NOVA_SCREEN`. The log: `journalctl --user -fu nova`. Stop her: `systemctl --user disable --now nova`.
+
+| | Hyprland, Sway, X11 | KDE and GNOME on Wayland |
+|---|---|---|
+| Wake word, speech, Claude, music, volume, files, commands | yes | yes |
+| Open programs and sites | yes | yes |
+| Focus, close, move and list windows | yes | no |
+| Type and press keys | yes | no |
+| Screenshot, with private text blurred | yes | no |
+
+Not on Linux: clicking on buttons by their text, the icon next to the clock (her status comes as a notification), webcam and memes in calls, unlocking the PC, Orca Slicer. Speech runs on the processor: Parakeet for sentences, the small Whisper for short commands. The trained voice is only protected by the rights on its file, Windows encrypts it.
+
+She never uses `sudo`. A command that does more than show something is asked first, every time. The rules are in `linux.ratel`, and [this check](.github/workflows/arch.yml) installs the package on a clean Arch, talks to her and looks whether she does it. The Wayland part was never tried on a real desktop.
+
+## Windows
 
 1. Put Nova and Ratel next to each other, and build Ratel (needs [Go](https://go.dev/dl) 1.25 or newer):
 
@@ -55,7 +91,7 @@ bash test/check.sh test gate               the checks of the main loop, with fak
 
 ## Licence
 
-[GPL-3.0](LICENSE), because the speech uses espeak-ng, which has that licence.
+[GPL-3.0](LICENSE), because the speech uses espeak-ng, which has that licence. The models are not part of it. In the release [models-1](https://github.com/bent-syntax/nova/releases/tag/models-1): `wake.bin` ("hey Nova") is [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), because it was trained with the [features of openWakeWord](https://huggingface.co/datasets/davidscripka/openwakeword_features); `redimnet2-b6.onnx` is [ReDimNet 2](https://github.com/PalabraAI/redimnet2), MIT, turned into ONNX.
 
 ## What she remembers and does by herself
 

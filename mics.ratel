@@ -63,9 +63,21 @@ fn mics_name(dev: int) -> str {
 }
 
 // Gives the real microphones in use to work.
-let mut mics_all = fn(work: fn([Sound]) -> !) -> ! { mics_ends(1, work)? }
+let mut mics_all = fn(work: fn([Sound]) -> !) -> ! {
+    if LINUX { work(mics_linux("sources", "source"))?; return }
+    mics_ends(1, work)?
+}
+fn mics_linux(kind: str, one: str) -> [Sound] {
+    map(filter(lx_sounds(kind), fn(s: LxSound) -> bool { s.program != "pacat" }), fn(s: LxSound) -> Sound {         // pacat is Nova's own voice
+        Sound{id: s.id, name: s.name, active: s.active, muted: fn() -> bool! { lx_is_muted(kind, s.id)? }, mute: fn(on: bool) -> ! { lx_mute(one, s.id, on)? }}
+    })
+}
 // The laptop's own speakers, the ones that Nova speaks through (sound_pick_speaker): one or none.
 let mut mics_speakers = fn(work: fn([Sound]) -> !) -> ! {
+    if LINUX {
+        let main = strings.trimSpace(lx_ask("pactl", ["get-default-sink"]))
+        work(filter(mics_linux("sinks", "sink"), fn(s: Sound) -> bool { s.id == main }))?; return
+    }
     mics_ends(0, fn(all: [Sound]) -> ! { work(filter(all, fn(s: Sound) -> bool { strings.hasPrefix(s.name, "Speakers (Realtek") }))? })?
 }
 // kind: 0 loudspeakers, 1 microphones.
@@ -95,6 +107,7 @@ fn mics_flag(b: [byte], object: int, n: int) -> bool! {
 
 // Gives everything that can make sound on the default speaker to work, except this program. All speakers would take .7 s instead of .05.
 let mut mics_programs = fn(work: fn([Sound]) -> !) -> ! {
+    if LINUX { work(mics_linux("sink-inputs", "sink-input"))?; return }
     mics_com(fn(keep: fn(int) -> int) -> ! {
         let b = dll.bytes(8)
         let n = dll.bytes(4)

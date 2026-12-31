@@ -17,7 +17,7 @@ let link_inbox = task.newQueue(LINK_NONE)       // read by the main loop
 
 let LINK_HOST = "user@100.64.0.2"
 let LINK_PORT = 18765
-let LINK_SSH = `C:\Windows\System32\OpenSSH\ssh.exe`
+let LINK_SSH = pick(LINUX, "ssh", `C:\Windows\System32\OpenSSH\ssh.exe`)
 let mut link_url = "http://127.0.0.1:{LINK_PORT}"       // a test has its own bridge
 let mut link_waits = [0.0, 3.0, 10.0, 30.0]             // the network may just be away for a moment
 

@@ -12,7 +12,8 @@ use "runtime"
 use "strings"
 use "sync"
 
-let PC_DPI = dll.of("shcore.dll").call("SetProcessDpiAwareness", 2)     // real pixels, otherwise moves land in the wrong place
+let PC_DPI = pc_dpi()     // real pixels, otherwise moves land in the wrong place
+fn pc_dpi() -> int { if LINUX { 0 } else { dll.of("shcore.dll").call("SetProcessDpiAwareness", 2) } }
 let PC_ALIAS = {"rekenmachine": "calculator", "kladblok": "notepad", "verkenner": "explorer", "bestandsverkenner": "explorer",
                 "instellingen": "settings", "taakbeheer": "task manager"}
 let PC_PRONOUNS = ["it", "dit", "dat", "het", "this", "that"]
@@ -21,12 +22,14 @@ let PC_PRONOUNS = ["it", "dit", "dat", "het", "this", "that"]
 let mut back_fix: fn() -> ! = nil           // how the last fixed command is taken back, when it is about more than windows (back.ratel)
 fn back_keys(keys: [int], times: int) { back_fix = fn() -> ! { for i in 0..times { pc_key(keys) } } }
 let mut pc_act = fn(name: str, words: [int]) -> int {
+    if LINUX { return lx_act(name, words) }
     let mut xs: [any] = []
     for x in words { push(xs, x) }
     dll.of("user32.dll").call(name, xs...)
 }
 // Opens a folder, file or address as a double click does (os.startfile).
 let mut pc_start = fn(target: str) -> ! {
+    if LINUX { lx_open(target)?; return }
     runtime.lockOSThread()
     let com = dll.i32(dll.of("ole32.dll").call("CoInitializeEx", nil, 6))       // some programs start through COM; APARTMENTTHREADED | DISABLE_OLE1DDE
     let r = dll.of("shell32.dll").call("ShellExecuteW", nil, nil, target, nil, nil, 1)
@@ -39,8 +42,9 @@ let mut pc_look = fn() -> [Win] { pc_real_windows() }
 // ---------- windows and monitors ----------
 let mut pc_found: [int] = []
 let mut pc_lock = sync.Mutex{}
-let PC_WINDOW = dll.callback(2, fn(p: [int]) -> int { pc_add(p[0]) })
-let PC_MONITOR = dll.callback(4, fn(p: [int]) -> int { pc_add(p[0]) })
+let PC_WINDOW = pc_callback(2)
+let PC_MONITOR = pc_callback(4)
+fn pc_callback(words: int) -> int { if LINUX { 0 } else { dll.callback(words, fn(p: [int]) -> int { pc_add(p[0]) }) } }
 fn pc_add(h: int) -> int {
     push(pc_found, h)
     1
@@ -60,6 +64,7 @@ fn pc_rect(b: [byte], at: int) -> Area { Area{left: dll.get32(b, at), top: dll.g
 
 // Work areas (without the task bar) by role: 1 laptop, 2 side, 3 main. Windows renumbers external DISPLAYn when one is plugged in again, so go by the primary flag.
 fn pc_monitors() -> {int: Area} {
+    if LINUX { return lx_monitors() }
     let mut out: {int: Area} = {}
     for h in pc_all(true) {
         let b = dll.bytes(104)              // MONITORINFOEXW: size 0, monitor 4, work 20, flags 36, name 40 (32 characters)
@@ -93,6 +98,7 @@ fn pc_bare(path: str) -> str {
     strings.toLower(strings.trimSuffix(f, filepath.ext(f)))
 }
 fn pc_pid(h: int) -> int {
+    if LINUX { return lx_window(h).pid }
     let b = dll.bytes(4)
     dll.of("user32.dll").call("GetWindowThreadProcessId", h, b)
     dll.u32(dll.get32(b, 0))
@@ -101,6 +107,7 @@ fn pc_pid(h: int) -> int {
 // The windows of programs that he can see.
 fn pc_windows() -> [Win] { pc_look() }
 fn pc_real_windows() -> [Win] {
+    if LINUX { return map(lx_windows(), fn(w: LxWin) -> Win { w.win }) }
     let u = dll.of("user32.dll")
     let mut out: [Win] = []
     for h in pc_all(false) {
@@ -152,13 +159,14 @@ fn pc_match_in(spoken: str, ws: [Win]) -> [Win] {
     out
 }
 
+fn pc_there(h: int) -> bool { if LINUX { lx_window(h).pid != 0 } else { dll.i32(dll.of("user32.dll").call("IsWindow", h)) != 0 } }
 // Asks the program to close, like the X button. True when there was one; still open afterwards means that it asks to save.
 fn pc_close(q: str) -> bool {
     let ws = pc_match(q)
     if len(ws) == 0 { return false }
     for w in ws { pc_act("PostMessageW", [w.h, 0x10, 0, 0]) }           // WM_CLOSE
     let end = now() + 2.0
-    while now() < end && len(filter(ws, fn(w: Win) -> bool { dll.i32(dll.of("user32.dll").call("IsWindow", w.h)) != 0 })) > 0 { sleep(0.05) }
+    while now() < end && len(filter(ws, fn(w: Win) -> bool { pc_there(w.h) })) > 0 { sleep(0.05) }
     if pc_throw_away(pc_windows(), ws[0].exe) { run_hidden(10.0, "taskkill", ["/IM", ws[0].exe + ".exe", "/F"]) catch { } }
     true
 }
@@ -177,6 +185,7 @@ fn pc_throw_away(ws: [Win], exe: str) -> bool {
 
 // True while the lock screen is up: then a voice command could come from anyone.
 fn pc_locked() -> bool {
+    if LINUX { return lx_locked() }
     let u = dll.of("user32.dll")
     let h = u.call("OpenInputDesktop", 0, false, 0x100)     // DESKTOP_SWITCHDESKTOP; fails on the secure desktop
     if h != 0 { u.call("CloseDesktop", h) }
@@ -194,7 +203,7 @@ fn pc_session_locked() -> bool {
     dll.get32(info, 16) != 1
 }
 // Clears the clock in front of the sign-in screen, with a key. Nothing happens when anything else is in front.
-fn pc_curtain() { if pc_exe(pc_pid(dll.of("user32.dll").call("GetForegroundWindow"))) == "lockapp" { pc_key([0x20]) } }
+fn pc_curtain() { if !LINUX && pc_exe(pc_pid(dll.of("user32.dll").call("GetForegroundWindow"))) == "lockapp" { pc_key([0x20]) } }
 
 // Moves the windows of a program to a screen (1 laptop, 2 side, 3 main), with the same size and still maximized.
 // In front of the other windows. Windows only allows that to who had the last key: an empty tap on Alt.
@@ -204,6 +213,11 @@ fn pc_raise(h: int) {
     pc_act("SetForegroundWindow", [h])
 }
 fn pc_move(q: str, display: int) -> bool {
+    if LINUX {
+        let all = pc_match(q)
+        for w in all { lx_place(w.h, display) catch { return false } }
+        return len(all) > 0
+    }
     let mons = pc_monitors()
     if !has(mons, display) { return false }
     let ws = pc_match(q)
@@ -231,6 +245,7 @@ fn pc_middle(r: Area, m: Area) -> Area {
 }
 
 // ---------- navigation ----------
+fn pc_folder(name: str) -> str { if LINUX { lx_folder(PC_FOLDERS[name]) } else { filepath.join(user_home(), PC_FOLDERS[name]) } }
 let PC_FOLDERS = {"downloads": "Downloads", "download": "Downloads", "documenten": "Documents", "documents": "Documents",
                   "bureaublad": "Desktop", "desktop": "Desktop", "afbeeldingen": "Pictures", "foto's": "Pictures", "fotos": "Pictures",
                   "pictures": "Pictures", "muziek": "Music", "music": "Music", "video's": "Videos", "videos": "Videos"}
@@ -246,6 +261,7 @@ let PC_OPENS = [".pdf", ".txt", ".md", ".csv", ".log", ".json", ".docx", ".xlsx"
 
 // Presses the keys together.
 fn pc_key(keys: [int]) {
+    if LINUX { lx_key(keys); return }
     for k in keys { pc_act("keybd_event", [k, 0, 0, 0]) }
     for i in 0..len(keys) { pc_act("keybd_event", [keys[len(keys) - 1 - i], 0, 2, 0]) }
 }
@@ -316,7 +332,7 @@ fn pc_nav(t: str) -> Reply {
     }
     let folder = PC_NAV_FOLDER.start(t)
     if folder != nil && has(PC_FOLDERS, folder.group(1)) {
-        return pc_opened(filepath.join(env("USERPROFILE"), PC_FOLDERS[folder.group(1)]), "{folder.group(1)} geopend.")
+        return pc_opened(pc_folder(folder.group(1)), "{folder.group(1)} geopend.")
     }
     let size = PC_NAV_SIZE.start(t)
     if size != nil {
@@ -387,6 +403,7 @@ fn pc_three(key: int) -> Reply {
 struct Placement { h: int, place: [byte], area: Area }      // place is a WINDOWPLACEMENT: size 0, flags 4, show 8, min 12, max 20, normal 28
 
 fn pc_where(h: int) -> Placement {
+    if LINUX { return Placement{h: h, place: [], area: lx_window(h).area} }
     let p = dll.bytes(44)
     let r = dll.bytes(16)
     dll.put32(p, 0, 44)
@@ -398,6 +415,7 @@ fn pc_placements() -> [Placement] { map(pc_windows(), fn(w: Win) -> Placement { 
 
 // Puts windows that moved back where pc_placements saw them. Gives how many.
 fn pc_place(saved: [Placement]) -> int {
+    if LINUX { return 0 }                                   // there the desktop remembers it
     let u = dll.of("user32.dll")
     let mut n = 0
     for s in saved {
@@ -425,6 +443,10 @@ let PC_KEEP = ["python", "pythonw", "nova", "ratel", "explorer", "claude", "node
 struct PcProc { pid: int, parent: int, name: str }
 
 fn pc_procs() -> [PcProc] {
+    if LINUX {
+        let all = lx_procs()
+        return map(keys(all), fn(p: int) -> PcProc { PcProc{pid: p, parent: 0, name: all[p]} })
+    }
     let k = dll.of("kernel32.dll")
     let mut out: [PcProc] = []
     let h = k.call("CreateToolhelp32Snapshot", 2, 0)        // SNAPPROCESS
@@ -473,6 +495,7 @@ fn pc_to_pause(ws: [Win], procs: [PcProc], family: [str]) -> [PcProc] {
 
 // Pauses every program that has a window (all its processes) and moves its memory to the disk. pc_thaw undoes it.
 fn pc_freeze_apps() -> int {
+    if LINUX { return 0 }
     let procs = pc_procs()
     pc_freeze(pc_to_pause(pc_windows(), procs, pc_family(procs)))
 }

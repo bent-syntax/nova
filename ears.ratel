@@ -7,6 +7,7 @@ use "dll"
 use "encoding/binary"
 use "fmt"
 use "math"
+use "speech"
 use "strings"
 use "sync"
 use "task"
@@ -85,7 +86,34 @@ fn ears_with(large: &whisper.Model, small: &whisper.Model) -> &Ears {
 
 fn ears_model(big: bool) -> str { if big { whisper.large } else { whisper.turbo } }
 
+// Linux: Whisper has no graphics card there, and then the large model takes half a minute for a sentence. So a sentence goes to the model of the addon speech, that is quick on
+// every processor. That one needs a few words, so what is shorter goes to the small Whisper.
+let EARS_FEW = 2 * EARS_RATE                    // a command such as "stop" or "ja, doe maar"
+fn ears_linux() -> &Ears! {
+    let mut e = ears_with(nil, whisper.open(whisper.small)?)
+    let long = speech.load()?
+    e.write = fn(audio: [f32], how: Listen) -> Written! {
+        let talk = speaker_speech(audio)?
+        if !how.unchecked && len(talk) < EARS_RATE / 5 { return Written{text: "", lang: if_empty(how.lang, "nl"), doubt: ""} }
+        if how.quick || len(talk) < EARS_FEW {
+            let asks = ears_asks(how)
+            return ears_best(e.small.hear(audio, asks, 1, 0.3, 0.4)?, asks[0].lang, e.known)
+        }
+        let t = long.text(audio)?
+        Written{text: t, lang: if_empty(how.lang, ears_language(t)), doubt: ""}
+    }
+    e
+}
+let EARS_ENGLISH = strings.fields("the and you my to of is what how open close please can turn it me for on this that")
+let EARS_DUTCH = strings.fields("de het een en je mijn van is wat hoe sluit kan zet voor op dit dat ik naar niet")
+fn ears_language(text: str) -> str {
+    let w = strings.fields(router_norm(text))
+    let n = fn(known: [str]) -> int { len(filter(w, fn(x: str) -> bool { contains(known, x) })) }
+    if n(EARS_ENGLISH) > n(EARS_DUTCH) { "en" } else { "nl" }
+}
+
 fn new_ears() -> &Ears! {
+    if LINUX { return ears_linux()? }
     let small = whisper.open(whisper.small)?
     let free = ears_free()
     let big = free < 0 || free >= EARS_WIDE + 900

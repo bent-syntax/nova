@@ -1,0 +1,793 @@
+// What Nova does in another way on Linux. The other files ask LINUX (base.ratel) at the head of a function that needs Windows, and then come here.
+// Everything goes through small programs that a desktop already has or that the package brings: pactl, parec and pacat for sound, notify-send for the status,
+// hyprctl, swaymsg or wmctrl and xdotool for windows, wtype or xdotool for keys, grim or maim for a picture, tesseract to read it, loginctl for the lock.
+// Windows: Hyprland, Sway and every X11 desktop. KDE and GNOME on Wayland give no other program a list of windows, so there she only opens things.
+// All of it compiles on Windows too, so "ratel check" there looks at this file as well.
+use "./base.ratel"
+use "bufio"
+use "fmt"
+use "io"
+use "json"
+use "os"
+use "os/exec"
+use "path/filepath"
+use "regex"
+use "strings"
+use "sync"
+use "task"
+use "time"
+use "unicode/utf8"
+
+fn lx_has(program: str) -> bool {
+    let _, err = exec.lookPath(program)
+    err == nil
+}
+// The first of these programs that is there, or "".
+fn lx_first(programs: [str]) -> str {
+    for p in programs { if lx_has(p) { return p } }
+    ""
+}
+fn lx_ask(program: str, words: [str]) -> str { run_hidden(5.0, program, words) catch { "" } }
+fn lx_json(program: str, words: [str]) -> &json.Value { json.parse(lx_ask(program, words)) catch { json.of(nil) } }
+// Ends a program with everything that it started: hide() gave it a group of its own.
+fn lx_kill(pid: int) { run_hidden(5.0, "kill", ["-KILL", "--", "-{pid}"]) catch { } }
+
+// ---------- windows ----------
+
+let LX_DESK = lx_desk()
+fn lx_desk() -> str {
+    if !LINUX { "" }
+    else if env("HYPRLAND_INSTANCE_SIGNATURE") != "" { "hyprland" }
+    else if env("SWAYSOCK") != "" { "sway" }
+    else if env("WAYLAND_DISPLAY") == "" && env("DISPLAY") != "" { "x11" }
+    else { "" }
+}
+
+struct LxWin { win: Win, pid: int, area: Area, front: bool }
+
+// The program of a window, as the rules know it: the file that runs. For a program in Python, Electron or a box that says nothing, and then it is the class of the window.
+let LX_RUNS_OTHERS = regex.new(`^(?:$|python|electron|node|java|gjs|perl|ruby|bwrap|wine|bash$|sh$)`)
+fn lx_exe(pid: int, class: str) -> str {
+    let at = os.readlink("/proc/{pid}/exe") catch { "" }
+    let name = strings.toLower(strings.trimSuffix(filepath.base(at), " (deleted)"))
+    if at != "" && LX_RUNS_OTHERS.first(name) == nil { return name }
+    let c = strings.toLower(class)
+    if_empty(c[strings.lastIndex(c, ".") + 1..], name)
+}
+
+fn lx_windows() -> [LxWin] {
+    match LX_DESK {
+        "hyprland" => lx_hypr(lx_json("hyprctl", ["clients", "-j"]), lx_json("hyprctl", ["activewindow", "-j"]).at("address").str()),
+        "sway" => lx_sway(lx_json("swaymsg", ["-r", "-t", "get_tree"])),
+        "x11" => lx_x11(lx_ask("wmctrl", ["-lpGx"]), lx_number(lx_ask("xdotool", ["getactivewindow"]))),
+        _ => [],
+    }
+}
+fn lx_number(t: str) -> int { parse_int(strings.trimSpace(t)) catch { 0 } }
+fn lx_hex(t: str) -> int {
+    let mut n = 0
+    for c in chars(strings.trimPrefix(strings.toLower(t), "0x")) { n = n * 16 + strings.index("0123456789abcdef", c) }
+    n
+}
+fn lx_box(x: int, y: int, w: int, h: int) -> Area { Area{left: x, top: y, right: x + w, bottom: y + h} }
+
+fn lx_hypr(all: &json.Value, front: str) -> [LxWin] {
+    let mut out: [LxWin] = []
+    for c in all.items() {
+        if !c.at("mapped").bool() || c.at("title").str() == "" { continue }
+        let pid = c.at("pid").int()
+        push(out, LxWin{win: Win{h: lx_hex(c.at("address").str()), title: c.at("title").str(), exe: lx_exe(pid, c.at("class").str())}, pid: pid,
+            area: lx_box(c.at("at").at(0).int(), c.at("at").at(1).int(), c.at("size").at(0).int(), c.at("size").at(1).int()), front: c.at("address").str() == front})
+    }
+    out
+}
+fn lx_sway(node: &json.Value) -> [LxWin] {
+    let mut out: [LxWin] = []
+    let r = node.at("rect")
+    if node.at("pid").int() > 0 && node.at("name").str() != "" {
+        let pid = node.at("pid").int()
+        let class = if_empty(node.at("app_id").str(), node.at("window_properties").at("class").str())
+        push(out, LxWin{win: Win{h: node.at("id").int(), title: node.at("name").str(), exe: lx_exe(pid, class)}, pid: pid,
+            area: lx_box(r.at("x").int(), r.at("y").int(), r.at("width").int(), r.at("height").int()), front: node.at("focused").bool()})
+    }
+    for k in ["nodes", "floating_nodes"] { for n in node.at(k).items() { for w in lx_sway(n) { push(out, w) } } }
+    out
+}
+// 0x03a00007  0 4711 10 20 800 600  Navigator.firefox  pc  Title of the window
+let LX_WMCTRL = regex.new(`^(0x[0-9a-f]+)\s+(-?\d+)\s+(\d+)\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+\S+\s+(.+)$`)
+fn lx_x11(list: str, front: int) -> [LxWin] {
+    let mut out: [LxWin] = []
+    for line in strings.split(list, "\n") {
+        let m = LX_WMCTRL.first(strings.trimRight(line, "\r"))
+        if m == nil || m.group(2) == "-1" { continue }          // -1: on every desktop, such as a panel
+        let pid = lx_number(m.group(3))
+        push(out, LxWin{win: Win{h: lx_hex(m.group(1)), title: m.group(9), exe: lx_exe(pid, m.group(8))}, pid: pid,
+            area: lx_box(lx_number(m.group(4)), lx_number(m.group(5)), lx_number(m.group(6)), lx_number(m.group(7))), front: lx_hex(m.group(1)) == front})
+    }
+    out
+}
+
+fn lx_window(h: int) -> LxWin {
+    for w in lx_windows() { if w.win.h == h { return w } }
+    LxWin{win: Win{h: h, title: "", exe: ""}, pid: 0, area: lx_box(0, 0, 0, 0), front: false}
+}
+fn lx_front() -> int {
+    for w in lx_windows() { if w.front { return w.win.h } }
+    0
+}
+
+struct LxScreen { name: str, area: Area, main: bool }
+let LX_XRANDR = regex.new(`\+(\*?)\S+ (\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)\s+(\S+)`)
+fn lx_screens() -> [LxScreen] {
+    let mut out: [LxScreen] = []
+    if LX_DESK == "hyprland" {
+        for m in lx_json("hyprctl", ["monitors", "-j"]).items() {
+            let s = max(m.at("scale").float(), 0.1)
+            push(out, LxScreen{name: m.at("name").str(), area: lx_box(m.at("x").int(), m.at("y").int(), int(m.at("width").float() / s), int(m.at("height").float() / s)), main: false})
+        }
+    } else if LX_DESK == "sway" {
+        for m in lx_json("swaymsg", ["-r", "-t", "get_outputs"]).items() {
+            let r = m.at("rect")
+            if m.at("active").bool() { push(out, LxScreen{name: m.at("name").str(), area: lx_box(r.at("x").int(), r.at("y").int(), r.at("width").int(), r.at("height").int()), main: false}) }
+        }
+    } else if LX_DESK == "x11" { out = lx_xrandr(lx_ask("xrandr", ["--listactivemonitors"])) }
+    out
+}
+fn lx_xrandr(list: str) -> [LxScreen] {
+    map(LX_XRANDR.all(list), fn(m: &regex.Match) -> LxScreen { LxScreen{name: m.group(6), area: lx_box(lx_number(m.group(4)), lx_number(m.group(5)), lx_number(m.group(2)), lx_number(m.group(3))), main: m.group(1) != ""} })
+}
+// By role, as pc_monitors: 1 the panel of the laptop, 3 the main one, 2 another one. The main one is NOVA_SCREEN (a name such as DP-1), else the primary one of X11, else the widest.
+let LX_PANEL = regex.new(`^(?:eDP|LVDS|DSI)`)
+fn lx_roles(all: [LxScreen], want: str) -> {int: LxScreen} {
+    let mut out: {int: LxScreen} = {}
+    let mut best = -1
+    let score = fn(s: LxScreen) -> int {
+        let wide = s.area.right - s.area.left
+        if s.name == want { wide + 1000000 } else if s.main { wide + 100000 } else { wide }
+    }
+    for i, s in all {
+        if LX_PANEL.first(s.name) != nil && s.name != want { out[1] = s }
+        else if best < 0 || score(s) > score(all[best]) { best = i }
+    }
+    if best >= 0 { out[3] = all[best] }
+    for i, s in all { if i != best && !(has(out, 1) && out[1].name == s.name) { out[2] = s } }
+    out
+}
+fn lx_monitors() -> {int: Area} {
+    let mut out: {int: Area} = {}
+    let all = lx_roles(lx_screens(), env("NOVA_SCREEN"))
+    for k in keys(all) { out[k] = all[k].area }
+    out
+}
+
+// The functions of user32 that pc_act calls, by the same names.
+fn lx_act(name: str, words: [int]) -> int {
+    match name {
+        "GetForegroundWindow" => { return lx_front() },
+        "SetForegroundWindow" => lx_do(words[0], "focus"),
+        "PostMessageW" => { if words[1] == 0x10 { lx_do(words[0], "close") } },
+        "ShowWindow" => lx_do(words[0], pick(words[1] == 3, "maximize", pick(words[1] == 6, "minimize", "restore"))),
+        "LockWorkStation" => { lx_ask("loginctl", ["lock-session"]) },
+        "mouse_event" => lx_scroll(pick(words[3] > 0x7FFFFFFF, "down", "up"), 5),
+        _ => { },
+    }
+    0
+}
+fn lx_do(h: int, what: str) {
+    let mut c: [str] = []
+    match LX_DESK {
+        "hyprland" => {
+            let at = "address:0x" + fmt.sprintf("%x", h)
+            c = match what {
+                "focus" => ["hyprctl", "dispatch", "focuswindow", at],
+                "close" => ["hyprctl", "dispatch", "closewindow", at],
+                "minimize" => ["hyprctl", "dispatch", "movetoworkspacesilent", "special:minimized," + at],
+                "maximize" => ["hyprctl", "--batch", "dispatch focuswindow {at} ; dispatch fullscreenstate 1"],
+                _ => ["hyprctl", "--batch", "dispatch movetoworkspace e+0,{at} ; dispatch focuswindow {at} ; dispatch fullscreenstate 0"],
+            }
+        },
+        "sway" => {
+            let how: str = match what {
+                "focus" => "focus",
+                "close" => "kill",
+                "minimize" => "move scratchpad",
+                "maximize" => "fullscreen enable",
+                _ => "fullscreen disable, focus",
+            }
+            c = ["swaymsg", "[con_id={h}] {how}"]
+        },
+        "x11" => {
+            let at = "0x" + fmt.sprintf("%x", h)
+            c = match what {
+                "focus" => ["wmctrl", "-i", "-a", at],
+                "close" => ["wmctrl", "-i", "-c", at],
+                "minimize" => ["xdotool", "windowminimize", str(h)],
+                "maximize" => ["wmctrl", "-i", "-r", at, "-b", "add,maximized_vert,maximized_horz"],
+                _ => ["wmctrl", "-i", "-r", at, "-b", "remove,maximized_vert,maximized_horz"],
+            }
+        },
+        _ => { },
+    }
+    if len(c) > 0 { lx_ask(c[0], c[1..]) }
+}
+fn lx_place(h: int, role: int) -> ! {
+    let all = lx_roles(lx_screens(), env("NOVA_SCREEN"))
+    if !has(all, role) { fail "ValueError: Monitor {role} is not connected." }
+    let s = all[role]
+    let hex = fmt.sprintf("%x", h)
+    match LX_DESK {
+        "hyprland" => { lx_ask("hyprctl", ["--batch", "dispatch focuswindow address:0x{hex} ; dispatch movewindow mon:{s.name}"]) },
+        "sway" => { lx_ask("swaymsg", ["[con_id={h}] move container to output {s.name}, focus"]) },
+        _ => { lx_ask("xdotool", ["windowmove", str(h), str(s.area.left + 40), str(s.area.top + 40)]) },
+    }
+}
+fn lx_focus(h: int) -> bool {
+    lx_do(h, "focus")
+    for i in 0..20 {
+        if lx_front() == h { return true }
+        sleep(0.05)
+    }
+    false
+}
+
+// ---------- keys ----------
+
+let LX_KEYS = {"enter": "Return", "esc": "Escape", "tab": "Tab", "space": "space", "backspace": "BackSpace", "delete": "Delete", "insert": "Insert", "home": "Home", "end": "End",
+    "pageup": "Prior", "pagedown": "Next", "left": "Left", "right": "Right", "up": "Up", "down": "Down", "menu": "Menu", "printscreen": "Print", "pause": "Pause", "capslock": "Caps_Lock",
+    "plus": "plus", "minus": "minus", "+": "plus", "-": "minus", "=": "equal", ".": "period", ",": "comma", "/": "slash", ";": "semicolon", "'": "apostrophe", "[": "bracketleft", "]": "bracketright", "\\": "backslash", "`": "grave"}
+let LX_VK = {0x0D: "enter", 0x1B: "esc", 0x20: "space", 0x09: "tab", 0x08: "backspace", 0x2E: "delete", 0x7A: "f11", 0x11: "ctrl", 0x10: "shift", 0x12: "alt", 0x5B: "win",
+    0xAD: "mute", 0xAE: "volumedown", 0xAF: "volumeup", 0xB0: "next", 0xB1: "previous", 0xB2: "stop", 0xB3: "playpause"}
+
+// Keys by the numbers of Windows, as pc_key gets them.
+fn lx_key(keys: [int]) {
+    let names = map(keys, fn(k: int) -> str { if has(LX_VK, k) { LX_VK[k] } else { strings.toLower(fmt.sprintf("%c", k)) } })
+    if equal(names, ["alt"]) { return }                         // on Windows this unlocks the focus; here it would open a menu
+    if equal(names, ["win", "shift", "s"]) { lx_shot_tool(); return }
+    if equal(names, ["win", "d"]) && LX_DESK == "x11" { lx_ask("wmctrl", ["-k", "on"]); return }
+    lx_press(names) catch err { print("keys:", err) }
+}
+fn lx_media(key: str) -> [str] {
+    match key {
+        "mute" => ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"],
+        "volumedown" => ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-4%"],
+        "volumeup" => ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+4%"],
+        "next" => ["playerctl", "next"],
+        "previous" => ["playerctl", "previous"],
+        "stop" => ["playerctl", "stop"],
+        "playpause" => ["playerctl", "play-pause"],
+        _ => [],
+    }
+}
+// One combination, such as ["ctrl", "s"].
+fn lx_press(combo: [str]) -> ! {
+    let c = lx_press_words(combo, lx_typer()?)
+    run_hidden(5.0, c[0], c[1..])?
+}
+fn lx_press_words(combo: [str], typer: str) -> [str] {
+    let main = combo[len(combo) - 1]
+    let media = lx_media(main)
+    if len(media) > 0 { return media }
+    let mods = filter(combo, fn(k: str) -> bool { contains(["ctrl", "alt", "shift", "win"], k) })
+    let mut key = ""
+    if !contains(mods, main) {
+        let rune, _ = utf8.decodeRuneInString(main)
+        key = if has(LX_KEYS, main) { LX_KEYS[main] } else if regex.new(`f\d+`).is(main) { strings.toUpper(main) } else if regex.new(`[a-z0-9]`).is(main) { main } else { "U" + fmt.sprintf("%04X", rune) }
+    }
+    let wide = fn(m: str) -> str { if m != "win" { m } else if typer == "wtype" { "logo" } else { "super" } }
+    if typer == "xdotool" {
+        let mut all = map(mods, wide)
+        if key != "" { push(all, key) }
+        return ["xdotool", "key", "--clearmodifiers", strings.join(all, "+")]
+    }
+    let mut out = ["wtype"]
+    for m in mods { push(out, "-M"); push(out, wide(m)) }
+    if key != "" { push(out, "-k"); push(out, key) }
+    for m in mods { push(out, "-m"); push(out, wide(m)) }
+    out
+}
+fn lx_typer() -> str! {
+    let t: str = if env("WAYLAND_DISPLAY") != "" { "wtype" } else { "xdotool" }
+    if !lx_has(t) { fail "RuntimeError: The program {t} is not installed, without it Nova cannot type here." }
+    t
+}
+// soft: a new line without sending the message.
+fn lx_type(text: str, soft: bool) -> ! {
+    let typer = lx_typer()?
+    let clean = regex.new(`[\x00-\x08\x0b-\x1f\x7f]`).sub(strings.replaceAll(text, "\r\n", "\n"), "")
+    let mut parts = [clean]
+    if soft { parts = strings.split(clean, "\n") }
+    for i, p in parts {
+        if i > 0 { lx_press(["shift", "enter"])? }
+        if p == "" { continue }
+        let words: [str] = if typer == "wtype" { ["-"] } else { ["type", "--clearmodifiers", "--delay", "4", "--file", "-"] }
+        lx_feed(60.0, typer, words, bytes(p))?
+    }
+}
+fn lx_scroll(direction: str, amount: int) {
+    if env("WAYLAND_DISPLAY") == "" { lx_ask("xdotool", ["click", "--repeat", str(amount), str({"up": 4, "down": 5, "left": 6, "right": 7}[direction])]) }
+    else { lx_press([{"up": "pageup", "down": "pagedown", "left": "left", "right": "right"}[direction]]) catch err { print("scroll:", err) } }      // wtype has no mouse
+}
+
+// Runs a program that gets this to read. Gives what it writes.
+fn lx_feed(seconds: float, program: str, words: [str], input: [byte]) -> [byte]! {
+    let mut c = exec.command(program, words...)
+    hide(mut c)
+    c.stdin = strings.newReader(str(input))
+    c.waitDelay = time.Duration(2000000000)
+    let timer = time.afterFunc(time.Duration(int(seconds * 1000000000.0)), fn() { if c.process != nil { c.process.kill() catch { } } })
+    let out, err = c.output()
+    timer.stop()
+    if err != nil { fail "{program}: {err}" }
+    out
+}
+
+// ---------- pictures ----------
+
+fn lx_shot_tool() {
+    let t = lx_first(["spectacle", "flameshot", "hyprshot", "gnome-screenshot", "xfce4-screenshooter"])
+    let words = {"spectacle": ["-r"], "flameshot": ["gui"], "hyprshot": ["-m", "region"], "gnome-screenshot": ["-i"], "xfce4-screenshooter": ["-r"]}
+    if t != "" { lx_start(t, words[t]) catch err { print("screenshot:", err) } }
+}
+// A part of the screens as a PNG file.
+fn lx_grab(a: Area) -> [byte]! {
+    let w = a.right - a.left
+    let h = a.bottom - a.top
+    if w < 1 || h < 1 { fail "RuntimeError: There is nothing to take a picture of." }
+    let tool: str = if env("WAYLAND_DISPLAY") != "" { "grim" } else { "maim" }
+    if !lx_has(tool) { fail "RuntimeError: The program {tool} is not installed, without it Nova cannot take a picture." }
+    let words: [str] = if tool == "grim" { ["-g", "{a.left},{a.top} {w}x{h}", "-"] } else { ["-u", "-g", "{w}x{h}+{a.left}+{a.top}"] }
+    lx_feed(15.0, tool, words, [])?
+}
+
+struct LxWord { line: str, text: str, left: float, top: float, right: float, bottom: float }
+// The words in a picture (w x h points of 3 bytes), read on this PC. An error means that nobody knows what is in it.
+fn lx_read(w: int, h: int, pix: [byte]) -> [LxWord]! {
+    let mut pnm = bytes("P6\n{w} {h}\n255\n")
+    for b in pix { push(pnm, b) }
+    let langs = lx_ask("tesseract", ["--list-langs"])
+    let mut use_langs: [str] = []
+    for l in ["eng", "nld"] { if strings.contains(langs, l) { push(use_langs, l) } }
+    if len(use_langs) == 0 { fail "RuntimeError: Text recognition is missing: install tesseract, tesseract-data-eng and tesseract-data-nld." }
+    lx_words(str(lx_feed(60.0, "tesseract", ["stdin", "stdout", "-l", strings.join(use_langs, "+"), "--psm", "11", "tsv"], pnm)?))?
+}
+// level page block paragraph line word left top width height sureness text
+fn lx_words(tsv: str) -> [LxWord]! {
+    let lines = strings.split(tsv, "\n")
+    if !strings.hasPrefix(lines[0], "level\t") { fail "RuntimeError: tesseract gave something strange." }
+    let mut out: [LxWord] = []
+    for l in lines[1..] {
+        let f = strings.split(strings.trimRight(l, "\r"), "\t")
+        if len(f) < 12 || f[0] != "5" || strings.trimSpace(f[11]) == "" { continue }
+        let x = parse_float(f[6])?
+        let y = parse_float(f[7])?
+        push(out, LxWord{line: strings.join(f[1..5], " "), text: f[11], left: x, top: y, right: x + parse_float(f[8])?, bottom: y + parse_float(f[9])?})
+    }
+    out
+}
+
+// ---------- sound ----------
+
+struct LxMic { index: int, name: str, title: str }
+fn lx_mics() -> [LxMic] {
+    let mut out: [LxMic] = []
+    for s in lx_json("pactl", ["-f", "json", "list", "sources"]).items() {
+        if !strings.hasSuffix(s.at("name").str(), ".monitor") { push(out, LxMic{index: s.at("index").int(), name: s.at("name").str(), title: s.at("description").str()}) }      // a monitor is what the speakers play
+    }
+    out
+}
+struct LxKept { lock: &sync.Mutex, at: float, n: int }
+let lx_mic_count = &LxKept{lock: &sync.Mutex{}, at: 0.0, n: 0}
+let lx_lock = &LxKept{lock: &sync.Mutex{}, at: 0.0, n: 0}
+// The main loop asks this all the time; the answer is kept for so many seconds.
+fn lx_kept(k: &LxKept, seconds: float, look: fn() -> int) -> int {
+    k.lock.lock()
+    if k.at == 0.0 || now() - k.at > seconds {
+        k.n = look()
+        k.at = now()
+    }
+    let n = k.n
+    k.lock.unlock()
+    n
+}
+
+struct LxPipe { c: &exec.Cmd, from: io.Reader, to: io.WriteCloser }
+fn lx_record(source: str) -> &LxPipe! {
+    let mut words = ["--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=40", "--client-name=Nova"]
+    if source != "" { push(words, "--device=" + source) }
+    let mut c = exec.command("parec", words...)
+    hide(mut c)
+    let from = c.stdoutPipe()?
+    c.start()?
+    &LxPipe{c: c, from: from, to: nil}
+}
+fn lx_play(rate: int) -> &LxPipe! {
+    let mut c = exec.command("pacat", "--playback", "--raw", "--rate={rate}", "--channels=1", "--format=s16le", "--latency-msec=60", "--client-name=Nova")
+    hide(mut c)
+    let to = c.stdinPipe()?
+    c.start()?
+    &LxPipe{c: c, from: nil, to: to}
+}
+impl LxPipe {
+    fn end(self) {                      // at once
+        self.c.process.kill() catch { }
+        self.c.wait() catch { }
+    }
+    fn finish(self) {                   // after the last sound
+        self.to.close() catch { }
+        let t = time.afterFunc(time.Duration(5000000000), fn() { self.c.process.kill() catch { } })
+        self.c.wait() catch { }
+        t.stop()
+    }
+}
+
+// Everything of one kind that can be silent: sources (microphones), sinks (loudspeakers) and sink-inputs (programs that play).
+struct LxSound { id: str, name: str, active: bool, muted: bool, program: str, pid: int }
+fn lx_sounds(kind: str) -> [LxSound] {
+    let mut out: [LxSound] = []
+    for s in lx_json("pactl", ["-f", "json", "list", kind]).items() {
+        let p = s.at("properties")
+        let id: str = if s.at("name").str() != "" { s.at("name").str() } else { str(s.at("index").int()) }
+        if strings.hasSuffix(id, ".monitor") { continue }
+        push(out, LxSound{id: id, name: if_empty(s.at("description").str(), p.at("application.name").str()), active: !s.at("corked").bool(), muted: s.at("mute").bool(),
+            program: strings.toLower(p.at("application.process.binary").str()), pid: lx_number(p.at("application.process.id").str())})
+    }
+    out
+}
+fn lx_mute(one: str, id: str, on: bool) -> ! { run_hidden(5.0, "pactl", ["set-{one}-mute", id, pick(on, "1", "0")])? }
+fn lx_is_muted(kind: str, id: str) -> bool! {
+    for s in lx_sounds(kind) { if s.id == id { return s.muted } }
+    fail "this sound is gone"
+}
+
+// ---------- the lock, sleep, who is there ----------
+
+let LX_LOCKERS = ["hyprlock", "swaylock", "gtklock", "waylock", "i3lock", "xsecurelock", "slock", "physlock", "kscreenlocker_g", "xscreensaver-au", "light-locker"]
+// The names of all programs that run, by process. /proc cuts a name off after 15 letters.
+fn lx_procs() -> {int: str} {
+    let mut out: {int: str} = {}
+    for f in filepath.glob("/proc/[0-9]*/comm") catch { [] } { out[lx_number(filepath.base(filepath.dir(f)))] = strings.trimSpace(read_file(f) catch { "" }) }
+    out
+}
+// No answer counts as locked: then a voice could come from anyone.
+fn lx_locked() -> bool {
+    lx_kept(lx_lock, 1.0, fn() -> int {
+        let all = lx_procs()
+        for p in keys(all) { if contains(LX_LOCKERS, all[p]) { return 1 } }
+        let session = strings.trimSpace(lx_ask("loginctl", ["show-user", str(os.getuid()), "-p", "Display", "--value"]))
+        if session != "" && strings.trimSpace(lx_ask("loginctl", ["show-session", session, "-p", "LockedHint", "--value"])) == "no" { 0 } else { 1 }
+    }) != 0
+}
+
+// The screens on or off. false: this desktop cannot.
+fn lx_light(on: bool) -> bool {
+    let how: str = if on { "on" } else { "off" }
+    let c: [str] = if LX_DESK == "hyprland" { ["hyprctl", "dispatch", "dpms", how] } else if LX_DESK == "sway" { ["swaymsg", "output * power " + how] } else if LX_DESK == "x11" { ["xset", "dpms", "force", how] }
+        else if lx_has("kscreen-doctor") { ["kscreen-doctor", "--dpms", how] } else { [] }
+    if len(c) == 0 { return false }
+    run_hidden(10.0, c[0], c[1..]) catch err {
+        print("screens {how}:", err)
+        return false
+    }
+    true
+}
+// Did somebody touch the mouse or a key? The desktop then switches the screens on again.
+fn lx_lit() -> bool {
+    match LX_DESK {
+        "hyprland" => len(filter(lx_json("hyprctl", ["monitors", "-j"]).items(), fn(m: &json.Value) -> bool { m.at("dpmsStatus").bool() })) > 0,
+        "sway" => len(filter(lx_json("swaymsg", ["-r", "-t", "get_outputs"]).items(), fn(m: &json.Value) -> bool { m.at("power").bool() })) > 0,
+        "x11" => strings.contains(lx_ask("xset", ["q"]), "Monitor is On"),
+        _ => false,
+    }
+}
+// The false sleep: the screens go off and the PC stays awake, until Nova closes the input or somebody touches the PC. The microphone stays on, because "wakker worden" is the only way back that always works.
+fn lx_sleep(done: &task.Flag) {
+    let mut c = exec.command("systemd-inhibit", "--what=idle:sleep", "--who=Nova", "--why=Nova listens for wake up", "sleep", "infinity")
+    hide(mut c)
+    c.start() catch err { print("stay awake:", err) }
+    print("disconnect screens: 0")                              // Nova waits for these two lines
+    print("muted mics: 0")
+    let dark = lx_light(false)
+    sleep(2.0)
+    let begin = now()
+    while !done.wait(1.0) { if dark && now() > begin + 3.0 && lx_lit() { break } }
+    if dark { lx_light(true) }
+    if c.process != nil { lx_kill(c.process.pid) }
+}
+
+// ---------- status ----------
+
+let LX_STATES = {"listen": "Nova luistert", "think": "Nova denkt na", "act": "Nova is bezig", "done": "Nova", "error": "Nova: mislukt"}
+// The same lines as the box on Windows gets, as one notification that changes.
+fn lx_status(line: str, id: str) -> str {
+    let j = json.parse(line) catch { return id }
+    let state = j.at("state").str()
+    if !has(LX_STATES, state) {
+        if id != "" { lx_ask("gdbus", ["call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.CloseNotification", id]) }
+        return ""
+    }
+    let mut words = ["--app-name=Nova", "--print-id", "--transient", "--expire-time=" + pick(state == "done" || state == "error", "6000", "60000")]
+    if id != "" { push(words, "--replace-id=" + id) }
+    push(words, LX_STATES[state])
+    push(words, strings.newReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").replace(j.at("text").str()))
+    strings.trimSpace(lx_ask("notify-send", words))
+}
+fn lx_overlay() -> ! {
+    let lines = bufio.newScanner(os.stdin)
+    let mut id = ""
+    while lines.scan() { id = lx_status(lines.text(), id) }
+}
+
+// ---------- programs and files ----------
+
+// Starts a program that goes on by itself.
+fn lx_start(program: str, words: [str]) -> ! {
+    let mut c = exec.command(program, words...)
+    hide(mut c)
+    c.start()?
+    let wrong = task.newFlag()
+    let done = task.newFlag()
+    task.start(fn() {
+        c.wait() catch { wrong.set() }
+        done.set()
+    })
+    if done.wait(1.5) && wrong.isSet() { fail "RuntimeError: {program} could not open this." }
+}
+fn lx_open(target: str) -> ! {
+    if strings.hasSuffix(target, ".desktop") && contains(lx_app_dirs(), lx_app_dir(target)) { lx_start("gio", ["launch", target])? } else { lx_start("xdg-open", [target])? }
+}
+fn lx_app_dirs() -> [str] {
+    let mine = if_empty(env("XDG_DATA_HOME"), filepath.join(user_home(), ".local", "share"))
+    let all = [mine, filepath.join(mine, "flatpak/exports/share"), "/var/lib/flatpak/exports/share"]
+    let mut out: [str] = []
+    for d in slices_join(all, strings.split(if_empty(env("XDG_DATA_DIRS"), "/usr/local/share:/usr/share"), ":")) {
+        let at = filepath.join(d, "applications")
+        if d != "" && !contains(out, at) { push(out, at) }
+    }
+    out
+}
+fn slices_join(a: [str], b: [str]) -> [str] {
+    let mut out = copy(a)
+    for x in b { push(out, x) }
+    out
+}
+// The folder of programs that this file is in, or "".
+fn lx_app_dir(file: str) -> str {
+    for d in lx_app_dirs() { if strings.hasPrefix(filepath.clean(file), d + "/") { return d } }
+    ""
+}
+// The names of a program in its .desktop file; none when it is not for the menu.
+fn lx_app_names(text: str) -> [str] {
+    let mut out: [str] = []
+    let mut head = false
+    for l in strings.split(text, "\n") {
+        let line = strings.trimSpace(l)
+        if strings.hasPrefix(line, "[") { head = line == "[Desktop Entry]" }
+        if !head { continue }
+        if line == "NoDisplay=true" || line == "Hidden=true" || strings.hasPrefix(line, "Type=") && line != "Type=Application" { return [] }
+        for k in ["Name=", "Name[nl]="] { if strings.hasPrefix(line, k) && !contains(out, line[len(k)..]) { push(out, line[len(k)..]) } }
+    }
+    out
+}
+
+// Downloads, Documents and so on have the name that this PC gives them.
+fn lx_folder(name: str) -> str {
+    let key = {"Downloads": "DOWNLOAD", "Documents": "DOCUMENTS", "Desktop": "DESKTOP", "Pictures": "PICTURES", "Music": "MUSIC", "Videos": "VIDEOS"}
+    let plain = filepath.join(user_home(), name)
+    if !has(key, name) { return plain }
+    let at = strings.trimSpace(lx_ask("xdg-user-dir", [key[name]]))
+    if at == "" || at == user_home() { plain } else { at }
+}
+
+// As much of a path as is there with its links followed, the rest behind it.
+fn lx_real(path: str) -> str! {
+    let mut at = filepath.clean(path)
+    let mut tail = ""
+    while true {
+        let real, err = filepath.evalSymlinks(at)
+        if err == nil { return filepath.join(real, tail) }
+        let _, there = os.lstat(at)
+        if there == nil || !os.isNotExist(there) || at == "/" || at == "." { fail "{err}" }        // a link to nothing, or a folder that may not be read
+        tail = filepath.join(filepath.base(at), tail)
+        at = filepath.dir(at)
+    }
+    fail "no path"
+}
+
+let LX_OFF_LIMITS = regex.new(`(?i)/\.|\0|/nova(?:/|$)`)
+// The path that a file step may use: his own files at home and on disks that he plugged in, nothing hidden. secret: is there a private name in it?
+fn lx_path(said: str, secret: fn(str) -> bool) -> str! {
+    let mut p = said
+    let home_at = user_home()
+    if p == "~" || strings.hasPrefix(p, "~/") { p = home_at + p[1..] }
+    p = regex.new(`\$\{(\w+)\}|\$(\w+)`).swap(p, fn(m: &regex.Match) -> str { if_empty(env(m.group(1) + m.group(2)), m.text) })
+    if !filepath.isAbs(p) { p = filepath.join(home_at, p) }
+    if strings.contains(p, "\0") { fail "No: a strange path." }
+    p = lx_real(p)?
+    let own = lx_real(home_at)?
+    let user = filepath.base(own)
+    let mut rel = ""
+    for root in [own, "/run/media/" + user, "/media/" + user, "/mnt"] { if rel == "" && strings.hasPrefix(p, root + "/") { rel = p[len(root)..] } }
+    if rel == "" { fail "No: {p}: only files in the user's own folders." }
+    if secret(rel) || LX_OFF_LIMITS.has(rel) { fail "No: {p}: private or system folder, off limits." }
+    p
+}
+fn lx_keep_out(p: str) -> bool {
+    if filepath.dir(p) == "/mnt" || strings.count(p, "/") < 3 { return true }
+    for n in ["Downloads", "Documents", "Desktop", "Pictures", "Music", "Videos"] { if p == lx_folder(n) { return true } }
+    p == user_home() || filepath.dir(p) == "/run/media/" + filepath.base(user_home()) || filepath.dir(p) == "/media/" + filepath.base(user_home())
+}
+fn lx_copy(src: str, dst: str) -> ! { run_hidden(600.0, "cp", ["-a", "--update=none-fail", "-T", "--", src, dst])? }      // never over something else
+fn lx_move(src: str, dst: str) -> ! { run_hidden(600.0, "mv", ["--update=none-fail", "-T", "--", src, dst])? }
+fn lx_free(dir: str) -> float! {
+    let l = strings.fields(run_hidden(10.0, "df", ["--output=avail", "-B1", dir])?)
+    parse_float(l[len(l) - 1])?
+}
+// Does somebody else than the user own this process? Not known means yes.
+fn lx_foreign(pid: int) -> bool {
+    let me = "{os.getuid()}"
+    for l in strings.split(read_file("/proc/{pid}/status") catch { "" }, "\n") { if strings.hasPrefix(l, "Uid:") { return len(filter(strings.fields(l)[1..], fn(u: str) -> bool { u != me })) > 0 } }
+    true
+}
+
+// ---------- commands ----------
+
+// These only show something, whatever is behind them. Everything else is asked first. ps has no other words, because "ps e" shows the keys in the environment.
+let LX_READS = regex.new(`(?:df|free|uptime|lsblk|lscpu|sensors|date|cal|nproc|uname|pwd|whoami|nvidia-smi)(?: -[a-zA-Z]+)*|ps(?: aux| -ef)?|ls(?: -[a-zA-Z0-9]+)*(?: [\w./~-]+)?|du -sh [\w./~-]+|pacman -Q[ieqmnt]*(?: [\w.+-]+)?`)
+let LX_ROOT = regex.new(`(?i)(?<![\w-])(?:sudo|su|doas|pkexec|run0|setpriv|chroot|nsenter|machinectl)(?![\w-])`)
+let LX_OWN = regex.new(`(?i)share/nova|config/nova|voiceid|nova_(?:agent|key)|/proc/[^/\s]+/(?:environ|mem|fd|cmdline)|nova\.service`)
+struct LxJudged { what: str, why: str }
+// ok: runs at once. confirm: the user must say yes to exactly this. deny: never.
+fn lx_judge(script: str, secret: fn(str) -> bool) -> LxJudged {
+    let s = strings.trimSpace(script)
+    if s == "" || len(s) > 4000 || strings.contains(s, "\0") { return LxJudged{what: "deny", why: "empty, too long or strange"} }
+    if LX_ROOT.has(s) { return LxJudged{what: "deny", why: "nothing with administrator rights"} }
+    if LX_OWN.has(s) || secret(s) { return LxJudged{what: "deny", why: "private files and Nova's own files are off limits"} }
+    if LX_READS.is(s) { LxJudged{what: "ok", why: ""} } else { LxJudged{what: "confirm", why: strings.join(strings.fields(s), " ")} }
+}
+// Runs it in a bash without the keys of Nova. Stops it with everything that it started when it takes too long.
+fn lx_bash(script: str, seconds: float) -> LxJudged {
+    let mut c = exec.command("bash", "--noprofile", "--norc", "-c", script)
+    hide(mut c)
+    c.dir = user_home()
+    c.env = filter(os.environ(), fn(x: str) -> bool { contains(["HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "DBUS_SESSION_BUS_ADDRESS"], strings.splitN(x, "=", 2)[0]) })
+    let mut out = strings.Builder{}
+    let mut errs = strings.Builder{}
+    c.stdout = &out
+    c.stderr = &errs
+    c.waitDelay = time.Duration(1000000000)
+    c.start() catch err { return LxJudged{what: "error", why: "{err}"} }
+    let late = task.newFlag()
+    let timer = time.afterFunc(time.Duration(int(seconds * 1000000000.0)), fn() {
+        late.set()
+        lx_kill(c.process.pid)
+    })
+    let mut bad = false
+    c.wait() catch { bad = true }
+    timer.stop()
+    let clip = fn(t: str, most: int) -> str {
+        let ch = chars(strings.toValidUTF8(strings.trimSpace(t), "?"))
+        if len(ch) <= most { strings.join(ch, "") } else { strings.join(ch[..most], "") + "\n... cut off, {len(ch)} characters in total" }
+    }
+    let mut text = clip(out.string(), 6000)
+    if strings.trimSpace(errs.string()) != "" { text = strings.trimSpace(text + "\nerrors:\n" + clip(errs.string(), 1500)) }
+    if late.isSet() { LxJudged{what: "timeout", why: "stopped after {seconds:.0} s, with everything it had started\n" + text} } else { LxJudged{what: pick(bad, "error", "ok"), why: text} }
+}
+
+// ---------- who is it ----------
+
+// The password of the user, asked by the desktop itself (polkit). The rule is in packaging/arch/io.github.bent_syntax.nova.policy. No agent, no rule or any error: no.
+fn lx_password() -> bool {
+    let _, err = run_hidden(120.0, "pkcheck", ["--action-id", "io.github.bent_syntax.nova.owner", "--process", str(os.getpid()), "--allow-user-interaction"])
+    if err != nil { print("password prompt:", err) }
+    err == nil
+}
+
+// ---------- what the model is told ----------
+
+// Each pair: what stands in the text for Windows, and what Linux needs there. An empty first one never happens: the test looks whether every one is still found.
+// The text for this system.
+fn lx_words_for(text: str, pairs: [[str]]) -> str { if LINUX { lx_said(text, pairs) } else { text } }
+fn lx_said(text: str, pairs: [[str]]) -> str {
+    let mut t = text
+    for p in pairs { t = strings.replaceAll(t, p[0], p[1]) }
+    t
+}
+let LX_SYSTEM = [["the user's Windows 11 laptop", "the user's Linux PC (Arch Linux)"],
+    [`Also in an app you know: click by the text on its buttons, in both languages. A click waits until that text is there, so no look or wait in between:`, `You cannot click and you cannot read what is inside a window: work with url, open, keys, type and ps. Example:`],
+    [`do(steps=[{"do":"open","name":"localsend"},{"do":"click","on":"Send|Verzenden"},{"do":"click","on":"File|Bestand"},{"do":"type","text":"C:\...\photo.jpg
+"},{"do":"click","on":"Living room"},{"do":"wait","text":"Finished|Voltooid"}], say="De foto is verstuurd.")
+Guess boldly where a button is: when it is not there, the steps stop and you see the window. But a person, a device or a file is only what the user named. Look first only when you have no idea what the window shows. You never know the titles on a page with search results: make that url the last step, you then get the page back and click the right one by its number.
+`, `do(steps=[{"do":"url","text":"https://www.youtube.com/results?search_query=..."}], say="Ik zoek het op YouTube.")
+A person, a device or a file is only what the user named. When something can only be done by clicking, say so.
+`],
+    ["there can be the front window as it is now (use those numbers, no look needed) and the steps", "there can be the steps"],
+    [`{"do":"open","name":"notepad"}`, `{"do":"open","name":"text editor"}`], ["open a notepad and type", "open an editor and type"], ["open Notepad and type", "open a text editor and type"], ["in Kladblok gezet", "in de teksteditor gezet"],
+    [" , instead of clicking there)", ")"],
+    [`look [name] [text = filter]: numbered elements of the window | click on = number from the last look, or the visible text | type text [on] [clear] | keys`, `look [text = filter]: the windows that are open | type text (goes to the window in front) | keys`],
+    [`wait text = until it is visible, "A|B" = one of the two`, `wait text = until a window with that title is there`],
+    ["End with a look step only when you need another window or a filter. Prefer look to screenshot. ", "Use screenshot when you must know what a window shows. "],
+    [` (Notepad: in a new empty tab)`, ""],
+    ["Use ps for information about the PC and its files", "Use ps (it runs bash) for information about the PC and its files"]]
+let LX_TOOLS = [[`"look", "click", "type"`, `"look", "type"`], [`, "clear": {"type": "boolean"}, "double": {"type": "boolean"}, "right": {"type": "boolean"}`, ""], [`"on": {"type": "string"}, "to": {"type": "string"}, "screen"`, `"to": {"type": "string"}, "screen"`],
+    [`Run a PowerShell script and get its text output. Ordinary commands run at once; dangerous ones (admin rights, deleting, overwriting, installing, network) ask the user first.`,
+     `Run a bash script on Arch Linux and get its text output. One plain command that only shows something runs at once (ls, df, free, ps aux, pacman -Q, sensors, date); everything else asks the user first. Never with sudo.`],
+    ["Only when look is not enough.", "The only way to see what a window shows."]]
+
+// ---------- tests: with what the programs really write ----------
+test "linux: windows" {
+    let h = json.parse(`[{"address":"0x55d0c1a2b3c0","mapped":true,"hidden":false,"at":[12,60],"size":[800,600],"class":"kitty","title":"~","pid":0},{"address":"0x1","mapped":false,"title":"x"}]`)?
+    let a = lx_hypr(h, "0x55d0c1a2b3c0")
+    assert len(a) == 1 && a[0].win.h == 0x55d0c1a2b3c0 && a[0].win.exe == "kitty" && a[0].front && a[0].area == lx_box(12, 60, 800, 600)
+    let s = json.parse(`{"id":1,"name":"root","nodes":[{"id":5,"name":"DP-1","nodes":[{"id":9,"name":"Mail","pid":7,"app_id":"org.mozilla.Thunderbird","focused":true,"rect":{"x":1,"y":2,"width":30,"height":40},"nodes":[]}],"floating_nodes":[{"id":10,"name":"Calc","pid":8,"app_id":null,"window_properties":{"class":"Gcalc"},"rect":{"x":0,"y":0,"width":3,"height":4}}]}]}`)?
+    let b = lx_sway(s)
+    assert len(b) == 2 && b[0].win.exe == "thunderbird" && b[0].front && b[1].win.h == 10 && b[1].win.exe == "gcalc"
+    let c = lx_x11("0x03a00007  0 0      10 20 800 600  Navigator.firefox  arch  Home - Mozilla Firefox\n0x01000003 -1 0 0 0 1920 30 panel.Panel arch panel\n", 0x3a00007)
+    assert len(c) == 1 && c[0].win.title == "Home - Mozilla Firefox" && c[0].win.exe == "firefox" && c[0].front && c[0].area == lx_box(10, 20, 800, 600)
+}
+
+test "linux: screens" {
+    let x = lx_xrandr("Monitors: 3\n 0: +*DP-1 2560/597x1440/336+1920+0  DP-1\n 1: +eDP-1 1920/344x1080/193+0+0  eDP-1\n 2: +HDMI-1 3840/344x2160/193+4480+0  HDMI-1\n")
+    let r = lx_roles(x, "")
+    assert len(x) == 3 && r[3].name == "DP-1" && r[1].name == "eDP-1" && r[2].name == "HDMI-1" && r[3].area == lx_box(1920, 0, 2560, 1440)
+    assert lx_roles(x, "HDMI-1")[3].name == "HDMI-1" && equal(keys(lx_roles(x[1..2], "")), [1]) && equal(keys(lx_roles(x[..1], "")), [3])
+}
+
+test "linux: keys" {
+    assert equal(lx_press_words(["ctrl", "shift", "t"], "wtype"), ["wtype", "-M", "ctrl", "-M", "shift", "-k", "t", "-m", "ctrl", "-m", "shift"])
+    assert equal(lx_press_words(["win", "enter"], "xdotool"), ["xdotool", "key", "--clearmodifiers", "super+Return"])
+    assert lx_press_words(["f11"], "wtype")[2] == "F11" && lx_press_words(["é"], "xdotool")[3] == "U00E9" && lx_press_words(["volumeup"], "wtype")[0] == "pactl"
+}
+
+test "linux: what may run without a question" {
+    let secret = fn(s: str) -> bool { strings.contains(s, ".ssh") }
+    for s in ["df -h", "ls", "ls -la Documents", "ps aux", "free -h", "pacman -Qi firefox", "du -sh ~/Downloads", "date"] { assert lx_judge(s, secret).what == "ok" }
+    for s in ["ls; rm -rf x", "ls && x", "ls $(rm x)", "ls `rm x`", "ls | sh", "ls > x", "ls\nrm x", "ps auxe", "ps e", "rm x", "cat x", "pacman -Syu", "pacman -Qi x; y", "curl x", "df -h\n\nrm x", "date & rm x"] { assert lx_judge(s, secret).what == "confirm" }
+    for s in ["sudo ls", "ls; su", "x | sudo tee y", "ls ~/.ssh", "cat ~/.local/share/nova/x", "cat /proc/self/environ", "echo $NOVA_KEY", ""] { assert lx_judge(s, secret).what == "deny" }
+}
+
+test "linux: the menu and the words in a picture" {
+    assert equal(lx_app_names("[Desktop Entry]\nType=Application\nName=Files\nName[nl]=Bestanden\nName[de]=Dateien\n[Desktop Action x]\nName=New\n"), ["Files", "Bestanden"])
+    assert len(lx_app_names("[Desktop Entry]\nName=x\nNoDisplay=true\n")) == 0
+    let w = lx_words("level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n4\t1\t1\t1\t1\t0\t5\t6\t70\t8\t-1\t\n5\t1\t1\t1\t1\t1\t5\t6\t30\t8\t96.1\thello\n5\t1\t1\t1\t1\t2\t40\t6\t35\t8\t91\tyou\n")?
+    assert len(w) == 2 && w[0].line == w[1].line && w[1].left == 40.0 && w[1].right == 75.0 && w[1].bottom == 14.0
+}
+
+test "linux: files" {
+    if !LINUX { return }
+    let none = fn(s: str) -> bool { strings.contains(s, "secret") }
+    let was = env("HOME")
+    let dir = lx_real(os.mkdirTemp("", "nova")?)?
+    os.setenv("HOME", dir)?
+    os.mkdirAll(dir + "/Documents/.git", 448)?
+    os.symlink("/etc", dir + "/Documents/out")?
+    os.symlink("/nowhere", dir + "/Documents/dead")?
+    write_file(dir + "/Documents/a.txt", "a")?
+    write_file(dir + "/Documents/b.txt", "b")?
+    assert lx_path("~/Documents/a.txt", none)? == dir + "/Documents/a.txt"
+    assert lx_path("Documents/new/x", none)? == dir + "/Documents/new/x"
+    for bad in ["/etc/passwd", "~", "~/.bashrc", "Documents/.git/x", "Documents/out/passwd", "Documents/dead", "Documents/../../x", "Documents/secret.txt", "~root/x", "nova/x", "Documents/a\0b"] {
+        let _, err = lx_path(bad, none)
+        assert err != nil
+    }
+    let mut over = false
+    lx_copy(dir + "/Documents/a.txt", dir + "/Documents/b.txt") catch { over = true }
+    assert over
+    assert read_file(dir + "/Documents/b.txt")? == "b"
+    lx_move(dir + "/Documents/a.txt", dir + "/Documents/c.txt")?
+    assert read_file(dir + "/Documents/c.txt")? == "a"
+    assert lx_free(dir)? > 0.0 && !exists(dir + "/Documents/a.txt")
+    assert lx_keep_out(dir) && lx_keep_out(dir + "/Downloads") && lx_keep_out("/home/x") && !lx_keep_out(dir + "/Documents/b.txt")
+    os.setenv("HOME", was)?
+    os.removeAll(dir)?
+}
+
+test "linux: a command" {
+    if !LINUX { return }
+    os.setenv("NOVA_KEY", "made-up")?
+    assert lx_bash("echo hi; echo \"[$NOVA_KEY]\"", 5.0).why == "hi\n[]" && lx_bash("exit 3", 5.0).what == "error"
+    let t = now()
+    let r = lx_bash("sleep 30 & sleep 30", 0.5)
+    assert r.what == "timeout" && now() - t < 4.0
+    os.unsetenv("NOVA_KEY")?
+    assert !lx_foreign(os.getpid()) && lx_foreign(0)
+}

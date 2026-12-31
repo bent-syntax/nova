@@ -149,6 +149,7 @@ fn session_copy_real(text: str) -> ! {
 
 // Does it, and gives the sentence that Nova speaks.
 fn session_send(spoken: str) -> str {
+    if LINUX { return "Een Claude-sessie een opdracht geven kan ik op Linux nog niet." }
     session_try(spoken) catch e {
         print("task failed:", e)
         "Dat is niet gelukt."
@@ -178,7 +179,7 @@ fn session_try(spoken: str) -> str! {
 }
 
 // ---------- tell the user when that session has finished ----------
-fn session_logs() -> str { filepath.join(if_empty(env("NOVA_SESSIONS"), filepath.join(env("USERPROFILE"), ".claude", "projects")), "*", "*.jsonl") }     // NOVA_SESSIONS is for tests
+fn session_logs() -> str { filepath.join(if_empty(env("NOVA_SESSIONS"), filepath.join(user_home(), ".claude", "projects")), "*", "*.jsonl") }     // NOVA_SESSIONS is for tests
 
 fn session_flat(c: &json.Value) -> str {
     let mut t = c.str()

@@ -17,6 +17,7 @@ use "camera"
 use "bufio"
 use "encoding/base64"
 use "io"
+use "net"
 use "runtime"
 
 let SSH_HOST = "user@100.64.0.2"
@@ -29,7 +30,7 @@ let mut eyes: &Sight = nil      // her eyes: where the user is, and is it really
 let mut last_audio = 0.0
 let mut strikes = 0             // failed proofs; three (or one without the phone) and only the PIN helps
 
-fn kernel(name: str, x: int) -> int { dll.of("kernel32.dll").call(name, x) }
+fn kernel(name: str, x: int) -> int { if LINUX { 0 } else { dll.of("kernel32.dll").call(name, x) } }
 
 // ---------- good night ----------
 
@@ -39,6 +40,7 @@ let mut before_monitors: {int: Area} = {}
 let mut before_places: [Placement] = []
 
 fn cpu_most(percent: int) {
+    if LINUX { return }
     for power in ["setacvalueindex", "setdcvalueindex"] {
         run_hidden(20.0, "powercfg", ["/" + power, "SCHEME_CURRENT", "SUB_PROCESSOR", "PROCTHROTTLEMAX", str(percent)]) catch e { print("processor:", e) }
     }
@@ -148,7 +150,7 @@ fn hermes_ask(question: str, changes: bool) -> str {
     let tools = pick(changes, "", " -t connections,file")       // a question gets the calendar and the notes, no terminal
     let ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; hermes -z ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + base64.stdEncoding.encodeToString(bytes(prompt)) + "'))) -m " + AGENT_MODEL + tools
     let wide = dll.wide(ps)
-    let mut c = exec.command(`C:\Windows\System32\OpenSSH\ssh.exe`, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", SSH_HOST, "powershell", "-NoProfile", "-EncodedCommand", base64.stdEncoding.encodeToString(wide[..len(wide) - 2]))
+    let mut c = exec.command(LINK_SSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", SSH_HOST, "powershell", "-NoProfile", "-EncodedCommand", base64.stdEncoding.encodeToString(wide[..len(wide) - 2]))
     hide(mut c)
     let late = task.newFlag()
     let timer = time.afterFunc(180 * time.Second, fn() {
@@ -368,6 +370,7 @@ fn train_or_link(n: str, t: Trainer) -> str {
 
 // Asks the sign-in add-on (unlock\) to sign in. Called after the proof only. The add-on answers only while this session is locked.
 fn unlock() -> str {
+    if LINUX { return "Ontgrendelen kan ik op Linux niet." }
     let b = dll.bytes(4)
     dll.of("kernel32.dll").call("ProcessIdToSessionId", os.getpid(), b)
     let pipe = `\\.\pipe\NovaUnlock-` + str(dll.get32(b, 0))
@@ -1197,8 +1200,12 @@ fn game_stop() -> str {
     "Gaming mode uit."
 }
 
+let mut nova_only: net.Listener = nil
 fn listen_for_ever() -> ! {
-    if dll.of("shell32.dll").call("IsUserAnAdmin") != 0 { fail "not started: Nova must not run as administrator. Start it with the Nova shortcut from a normal window." }
+    if LINUX {
+        if os.getuid() == 0 { fail "not started: Nova must not run as root" }
+        nova_only = net.listen("unix", "@nova-{os.getuid()}") catch { fail "not started: Nova already runs" }       // the system takes this name back when she ends
+    } else if dll.of("shell32.dll").call("IsUserAnAdmin") != 0 { fail "not started: Nova must not run as administrator. Start it with the Nova shortcut from a normal window." }
     runtime.lockOSThread()                      // the execution state of fake_sleep belongs to this thread
     if pc_was_frozen() {                        // crashed or restarted while asleep: the processor is still slow, and the screens can be off
         cpu_most(100)
@@ -1317,7 +1324,7 @@ fn listen_for_ever() -> ! {
     }
     print("voice:", pick(speaker_broken, "damaged, nobody can give commands", pick(speaker_me != nil, "trained, others are ignored", "not trained, everybody can give commands")))
     print("ready: zeg 'hey nova'")
-    dll.of("kernel32.dll").call("CreateMutexW", nil, false, TRAY_READY)       // the icon next to the clock sees that she is on; Windows takes it back when she ends
+    if !LINUX { dll.of("kernel32.dll").call("CreateMutexW", nil, false, TRAY_READY) }       // the icon next to the clock sees that she is on; Windows takes it back when she ends
     while true {
         task.try(fn() { nova.step() catch e {
             print("error:", e)
@@ -1332,6 +1339,7 @@ fn listen_for_ever() -> ! {
 
 fn main() -> ! {
     let words = args()
+    if LINUX && contains(["webcam", "tray", "testscreen"], strings.join(words[..min(1, len(words))], "")) { fail "this part of Nova is only for Windows" }
     match if_empty(strings.join(words[..min(1, len(words))], ""), "listen") {
         "listen" => listen_for_ever()?,
         "cover" => cover_main(contains(words, "--listen"))?,
@@ -1343,6 +1351,7 @@ fn main() -> ! {
         "face" => face_main(words[1..])?,       // pair the face phone, or show a state, by hand
         "screens" => cover_restore(),            // by hand, after a crash
         "mics" => mics_unmute()?,
+        "level" => sound_level()?,               // how loud is the microphone
         _ => { fail "there is no part of Nova with that name" },
     }
 }

@@ -128,6 +128,22 @@ fn redact_com() { dll.of("ole32.dll").call("CoIncrementMTAUsage", dll.bytes(8)) 
 
 // The method numbers are from windows.media.ocr.h, windows.graphics.imaging.h, windows.storage.streams.h, robuffer.h and asyncinfo.h of SDK 10.0.26100. 0-2 are IUnknown, 3-5 IInspectable.
 fn redact_ocr(p: &camera.Picture) -> [RedactLine]! {
+    if LINUX {
+        let mut all: [RedactLine] = []
+        let mut at = ""
+        for w in lx_read(p.W, p.H, p.Pix)? {
+            if len(all) == 0 || w.line != at { push(all, RedactLine{text: "", left: w.left, top: w.top, right: w.right, bottom: w.bottom, words: []}) }
+            at = w.line
+            let l = len(all) - 1
+            all[l].text = strings.trimSpace(all[l].text + " " + w.text)
+            push(all[l].words, RedactWord{text: w.text, left: w.left, right: w.right})
+            all[l].left = min(all[l].left, w.left)
+            all[l].top = min(all[l].top, w.top)
+            all[l].right = max(all[l].right, w.right)
+            all[l].bottom = max(all[l].bottom, w.bottom)
+        }
+        return all
+    }
     redact_com()
     let held = &RedactHeld{all: []}
     let out, err = redact_recognize(p, held)

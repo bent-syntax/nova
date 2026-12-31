@@ -1,0 +1,45 @@
+#!/bin/bash
+# Gets everything that Nova needs besides the program (about 1.1 GB), and starts her at login. Run it as yourself; running it again only gets what is missing.
+set -euo pipefail
+[ "$(id -u)" != 0 ] || { echo "Run this as yourself, not as root."; exit 1; }
+data=${NOVA_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/nova}
+umask 077
+mkdir -p "$data"/{voices,models,voiceid,phone/assets} "$HOME/.config/nova"
+
+get() {   # file, sha256, address
+    [ -f "$data/$1" ] && echo "$2  $data/$1" | sha256sum -c --status && return
+    echo "getting $1"
+    curl -fL --retry 3 --progress-bar -o "$data/$1.part" "$3"
+    echo "$2  $data/$1.part" | sha256sum -c --status || { rm "$data/$1.part"; echo "$3 is not the file that Nova expects"; exit 1; }
+    mv "$data/$1.part" "$data/$1"
+}
+own=https://github.com/bent-syntax/nova/releases/download/models-1
+piper=https://huggingface.co/rhasspy/piper-voices/resolve/main/nl/nl_BE/nathalie/medium/nl_BE-nathalie-medium.onnx
+wake=https://github.com/dscripka/openWakeWord/releases/download/v0.5.1
+get voices/nl_BE-nathalie-medium.onnx 2f12aea027806c24a0e9fb00080d2ee4cb0954604cc74e2fcdfe40b5d1015a09 $piper
+get voices/nl_BE-nathalie-medium.onnx.json eb3acc456a61317d72c34a5ca97a047e60a6e7b8b31a9b9cb9318d5217374034 $piper.json
+get phone/assets/melspectrogram.onnx ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f $wake/melspectrogram.onnx
+get phone/assets/embedding_model.onnx 70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f $wake/embedding_model.onnx
+get phone/assets/wake.bin a407360ea911a9748ef816ff13e89d1d04f5b4fe056e0608ba33b8b988bb4327 $own/wake.bin
+get models/silero_vad_v6.onnx 4cbf549b8326f60f80f2536d9eefeb450a9abe83365a098031c89719f1be17d2 https://github.com/SYSTRAN/faster-whisper/raw/v1.2.1/faster_whisper/assets/silero_vad_v6.onnx
+get voiceid/redimnet2-b6.onnx dcc8131ff24d9d35238b168036b17743feb45e56d69fe0e628cb079a89eadcaf $own/redimnet2-b6.onnx
+ratel get --small model voice speech whisper
+
+env=$HOME/.config/nova/env
+if [ ! -f "$env" ]; then
+    printf '%s\n' '# Settings of Nova. After a change: systemctl --user restart nova' '#NOVA_MIC=part of the name of a microphone' '#NOVA_SCREEN=DP-1' > "$env"
+    if [ -t 0 ]; then
+        echo; read -rp "Now your microphone. Press Enter and talk for 5 seconds, from where you will talk to Nova. " _
+        gain=$(nova level | tee /dev/stderr | grep -o 'NOVA_GAIN=[0-9.]*' || true)
+        [ -z "$gain" ] || echo "$gain" >> "$env"
+    fi
+fi
+
+command -v claude > /dev/null || [ -x "$HOME/.local/bin/claude" ] || echo "Claude Code is not here yet. Without it Nova only knows her fixed commands. See https://claude.com/claude-code, and sign in once by running: claude"
+if [ "${1:-}" != --no-start ]; then
+    systemctl --user daemon-reload
+    systemctl --user enable nova
+    systemctl --user restart nova
+    echo; echo "Nova starts now. Wait half a minute and say: hey Nova. What she does: journalctl --user -fu nova"
+    echo 'Then say "hey Nova, leer mijn stem" (learn my voice). Until then she obeys everybody.'
+fi

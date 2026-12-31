@@ -27,7 +27,7 @@ use "unicode/utf8"
 
 struct Verdict { what: str, why: str }
 
-let SHELL_HOME = if_empty(env("USERPROFILE"), env("HOMEDRIVE") + env("HOMEPATH"))
+let SHELL_HOME = if_empty(user_home(), env("HOMEDRIVE") + env("HOMEPATH"))
 let SHELL_CLIP = 6000
 let SHELL_MAXLEN = 20000
 let SHELL_DEEP = 980         // lists and nodes inside each other. Python stopped (and refused) at about a thousand; the parser of PowerShell crashes on more.
@@ -436,6 +436,8 @@ let SHELL_KEEP = shell_re(`[a-z]:\\[^:]+$`)
 let SHELL_DELETES = shell_re(`(?i)::delete|\.delete\(`)
 let SHELL_LOADS = shell_re(`(?i)(?s)` + strings.replaceAll(`\busing~(module|assembly|namespace|type|command)\b|(?<![\\/.\w$-])configuration~["'\w$({]`, "~", `(\s|<#(?:(?!#>).)*#>|#[^\n]*\n)+`))
 
+let HANDS_SECRET = shell_re(`(?i)\.env\b|token|passw|wachtwoord|secret|credential|\.ssh|\.aws|\.gnupg|\.claude|whatsapp_to|private_terms|\.keystore|\.kdbx|\.pem$|id_rsa|\.jks|cookies|logins\.json|key4\.db`)
+fn shell_private(s: str) -> bool { shell_secret(s) || shell_has(HANDS_SECRET, s) }
 fn shell_secret(s: str) -> bool {
     if shell_has(SHELL_PIPE, s) { return true }        // the sign-in add-on: only the voice proof may talk to it
     if shell_has(SHELL_SHARP, s) { return true }
@@ -450,6 +452,7 @@ fn shell_holds(dir: str, name: str) -> bool {
 
 // Folders that may never be deleted as a whole.
 fn shell_keep_out(path: str) -> bool {
+    if LINUX { return lx_keep_out(path) }
     let p = strings.trimRight(shell_norm_case(path), `\`)
     let home = shell_norm_case(SHELL_HOME)
     if SHELL_KEEP.start(p) == nil || RISK_WILD.has(p) || strings.hasPrefix(home + `\`, p + `\`) { return true }
@@ -487,6 +490,7 @@ fn shell_root(p: str) -> ShellRoot {
 }
 
 fn shell_join(a: str, b: str) -> str {
+    if LINUX { return if filepath.isAbs(b) { b } else { filepath.join(a, b) } }
     let mut x = shell_root(a)
     let y = shell_root(b)
     if y.root != "" {
@@ -536,17 +540,19 @@ fn shell_there(p: str) -> bool {
 struct ShellFinal { path: str, err: error }
 
 fn shell_final(path: str) -> ShellFinal {
-    let wide = syscall.UTF16PtrFromString(path) catch err { return ShellFinal{path: "", err: err} }
-    let h = syscall.createFile(wide, 0, 0, nil, syscall.OPEN_EXISTING, 0x02000000, 0) catch err { return ShellFinal{path: "", err: err} }       // FILE_FLAG_BACKUP_SEMANTICS: folders too
+    if strings.contains(path, "\0") { return ShellFinal{path: "", err: syscall.EINVAL} }
+    let h, code = dll.of("kernel32.dll").ask("CreateFileW", path, 0, 0, nil, 3, 0x02000000, 0)         // OPEN_EXISTING; FILE_FLAG_BACKUP_SEMANTICS: folders too
+    if h == -1 { return ShellFinal{path: "", err: syscall.Errno(code)} }
     let b = dll.bytes(65536)
-    let n, err = dll.of("kernel32.dll").try("GetFinalPathNameByHandleW", int(h), b, 32768, 0)
-    syscall.closeHandle(h) catch { }
+    let n, err = dll.of("kernel32.dll").try("GetFinalPathNameByHandleW", h, b, 32768, 0)
+    dll.of("kernel32.dll").call("CloseHandle", h)
     if err == nil && n >= 32768 { return ShellFinal{path: "", err: syscall.Errno(206)} }
     ShellFinal{path: dll.text(b), err: err}
 }
 
 // os.path.realpath: as much of the path as is there is followed, the rest is put behind it.
 fn shell_real(path: str) -> str! {
+    if LINUX { return lx_real(path)? }
     let clean = filepath.clean(path)
     if shell_lower(clean) == "nul" { return `\\.\NUL` }
     let first = shell_final(clean)
@@ -595,6 +601,7 @@ fn shell_link(start: str) -> str {
 
 // shutil.which
 fn shell_which(name: str, path: str) -> str {
+    if LINUX { return exec.lookPath(name) catch { "" } }
     let s = shell_split(name)
     let mut dirs = [s.dir]
     if s.dir == "" {
@@ -1580,6 +1587,7 @@ fn shell_renew(kill: bool) {
 
 // Start PowerShell, so that the first command is fast too. Returns at once: it gets ready in the background.
 fn shell_warm() {
+    if LINUX { return }                         // no warm bash: it starts fast enough
     shell_lock.lock()
     shell_ready() catch err { print("powershell:", err) }
     shell_lock.unlock()
@@ -1624,6 +1632,10 @@ fn shell_clean(script: str) -> str { strings.toValidUTF8(script, "�") }
 
 // ok = harmless; go = ordinary, runs without a question; confirm = the user must say yes to exactly this script; deny = never.
 fn shell_classify(script: str) -> Verdict {
+    if LINUX {
+        let l = lx_judge(script, shell_private)
+        return Verdict{what: l.what, why: l.why}
+    }
     let v = shell_view(shell_clean(script))
     Verdict{what: v.what, why: v.why}
 }
@@ -1633,6 +1645,12 @@ let SHELL_EMPTY = regex.new(`\n{3,}`)
 
 // approved only after the user said yes to exactly this script; "deny" stays deny.
 fn shell_run(asked: str, timeout: float, approved: bool) -> Verdict {
+    if LINUX {
+        let l = shell_classify(asked)
+        if l.what == "deny" || l.what == "confirm" && !approved { return l }
+        let r = lx_bash(asked, timeout)
+        return Verdict{what: r.what, why: r.why}
+    }
     let script = shell_clean(asked)
     let v = shell_view(script)
     if v.what == "deny" { return Verdict{what: "deny", why: v.why} }

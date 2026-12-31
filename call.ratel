@@ -28,10 +28,10 @@ let CALL_LOCAL = 0.4                                    // how loud the user hea
 let CALL_PICTURES = [".jpg", ".jpeg", ".png", ".gif", ".webp"]
 let CALL_SOUNDS = [".wav", ".mp3", ".ogg", ".m4a", ".flac", ".opus"]
 // These use a microphone too, but it is no call.
-let CALL_NOT = ["nova", "ratel", "ffmpeg", "ffplay", "python", "obs64", "wispr flow", "voicestudio", "lodica", "steam", "steamwebhelper", "robloxplayerbeta", "javaw", "windows.immersivecontrolpanel"]
+let CALL_NOT = ["parec", "nova", "ratel", "ffmpeg", "ffplay", "python", "obs64", "wispr flow", "voicestudio", "lodica", "steam", "steamwebhelper", "robloxplayerbeta", "javaw", "windows.immersivecontrolpanel"]
 
 // The user puts his files in Downloads\memes and Downloads\sounds.
-fn call_dir(what: str) -> str { if env("NOVA_DATA") != "" { home(what) } else { filepath.join(env("USERPROFILE"), "Downloads", what) } }
+fn call_dir(what: str) -> str { if env("NOVA_DATA") != "" { home(what) } else { filepath.join(user_home(), "Downloads", what) } }
 fn call_files(what: str) -> [str] {
     let kinds: [str] = if what == "memes" { CALL_PICTURES } else { CALL_SOUNDS }
     let mut out: [str] = []
@@ -55,6 +55,7 @@ fn call_tell(m: &json.Value) {
 // The programs that use a microphone now, as Windows shows them in its privacy settings. Discord, WhatsApp, a browser: all the same.
 let mut call_apps = call_real_apps
 fn call_real_apps() -> [str] {
+    if LINUX { return filter(map(lx_sounds("source-outputs"), fn(s: LxSound) -> str { s.program }), fn(x: str) -> bool { x != "" && !contains(CALL_NOT, x) }) }
     let root = `Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone`
     let mut out: [str] = []
     for x in call_using(root) { push(out, strings.toLower(x[..max(0, strings.index(x, "_"))])) }        // apps of the store: name_code
@@ -183,6 +184,7 @@ impl CallMix {
 }
 
 fn call_cable() -> int {
+    if LINUX { return -1 }
     for i in 0..dll.i32(sound_card("waveOutGetNumDevs", [])) {
         let b = dll.bytes(84)
         if dll.i32(sound_card("waveOutGetDevCapsW", [i, dll.address(b), 84])) == 0 && strings.hasPrefix(dll.text(b[8..72]), CALL_CABLE) { return i }

@@ -32,7 +32,8 @@ let AGENT_TIMEOUT = 900.0            // seconds for one request; "stop" cancels 
 let mut agent_fresh_tokens = 15000   // a longer conversation is replaced by a new process: every step would pay for the old screens again
 let AGENT_FRESH_IDLE = 300.0         // so is one that was idle this long (its prompt cache is cold by then)
 
-let AGENT_SYSTEM = `You are Nova, a voice assistant that controls the user's Windows 11 laptop. Requests come from speech recognition (Dutch or English) and may contain wrong words: names and commands can be written the way they sound ("kloos" = close, "S2L" = STL).
+let AGENT_SYSTEM = lx_words_for(AGENT_ON_WINDOWS, LX_SYSTEM)
+let AGENT_ON_WINDOWS = `You are Nova, a voice assistant that controls the user's Windows 11 laptop. Requests come from speech recognition (Dutch or English) and may contain wrong words: names and commands can be written the way they sound ("kloos" = close, "S2L" = STL).
 Work out what the user most likely means and do it at once: all of it, nothing extra. Do not ask what you can sensibly decide. Ask only when you really cannot tell what is wanted.
 If they want something written, thought up or looked up, make the content yourself. "open a notepad and type what I can do today" = open Notepad and type a good, concrete list there.
 
@@ -658,7 +659,7 @@ impl Agent {
         if past != "" { past = "Earlier (context only):\n{past}\n" }
         if self.doubt == "?" { more = "\n[badly heard: wrong words are likely]" + more } else if self.doubt != "" { more = "\n[badly heard, it could also be: \"{agent_cut(self.doubt, 200)}\"]" + more }
         self.doubt = ""
-        let front = dll.of("user32.dll").call("GetForegroundWindow")
+        let front = pc_act("GetForegroundWindow", [])
         let mut window = ""
         for w in pc_windows() { if w.h == front && window == "" { window = "; front window: {w.exe} \"" + agent_cut(redact_text(w.title), 60) + "\"" } }
         if self.told != self.p {
@@ -922,7 +923,7 @@ fn agent_json(line: str) -> &json.Value { json.parse(line) catch { nil } }
 // Stops a process and everything that it started (the hands too).
 fn agent_kill(p: &AgentProc) {
     if p.ended.isSet() { return }
-    run_hidden(10.0, "taskkill", ["/T", "/F", "/PID", "{p.cmd.process.pid}"]) catch { }
+    if LINUX { lx_kill(p.cmd.process.pid) } else { run_hidden(10.0, "taskkill", ["/T", "/F", "/PID", "{p.cmd.process.pid}"]) catch { } }
 }
 
 fn agent_step(s: Step) -> &json.Value {

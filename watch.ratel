@@ -130,7 +130,7 @@ fn watch_start(tell: fn(str), ask: fn(str) -> str, awake: fn() -> bool) {
     let half: {str: float} = {}
     let seen: {str: bool} = {}
     let d = &Downloads{half: half, seen: seen, first: true}
-    let dir = filepath.join(env("USERPROFILE"), "Downloads")
+    let dir = pc_folder("downloads")
     every(3.0, "downloads", fn() -> ! { say(watch_downloads(d, watch_files(dir)?, now())) })
     every(60.0, "screens", fn() -> ! {
         if !awake() || pc_locked() { return }

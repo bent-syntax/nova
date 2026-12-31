@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <!-- Nova asks this before she learns or forgets a voice or a face. It gives no rights, it only proves that it is you. -->
+  <action id="io.github.bent_syntax.nova.owner">
+    <description>Prove to Nova that it is you</description>
+    <description xml:lang="nl">Bewijs aan Nova dat jij het bent</description>
+    <message>Nova wants to know that it is really you</message>
+    <message xml:lang="nl">Nova wil weten dat jij het echt bent</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

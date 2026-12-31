@@ -30,6 +30,14 @@ fn cover_laptop(level: str) -> str {
 fn cover_step(what: str, work: fn()) { task.try(work) catch err { print("{what} failed:", err) } }
 
 fn cover_main(listen: bool) -> ! {
+    if LINUX {
+        task.start(fn() {
+            io.copy(io.discard, os.stdin) catch { }
+            cover_closing.set()
+        })
+        lx_sleep(cover_closing)
+        return
+    }
     // Ctrl+C, or the window of Nova is closed: first connect the screens again.
     dll.of("kernel32.dll").call("SetConsoleCtrlHandler", dll.callback(1, fn(p: [int]) -> int {
         cover_closing.set()
@@ -50,6 +58,10 @@ fn cover_main(listen: bool) -> ! {
 }
 // Everything back as it was. Nova already let the programs go on, unless she crashed or was killed; and she needs this herself when the cover was killed.
 fn cover_restore() {
+    if LINUX {
+        lx_light(true)
+        return
+    }
     cover_step("go on", fn() { pc_resume() })
     cover_step("unmute", fn() { mics_unmute() catch err { print("unmute failed:", err) } })
     cover_step("monitor on", fn() { if !screens_panel() { screens_power(1) } })

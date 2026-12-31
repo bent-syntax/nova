@@ -1,0 +1,43 @@
+#!/bin/bash
+# Checks an installed Nova on a machine without a screen, a microphone or a user: its own X server, window manager and sound server, and a voice that talks to her. For .github/workflows/arch.yml.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+export DISPLAY=:9 HOME; unset WAYLAND_DISPLAY; bad=0
+step() { echo; echo "=== $*"; }
+Xvfb :9 -screen 0 1600x900x24 > /dev/null 2>&1 & sleep 2
+export XDG_RUNTIME_DIR=/tmp/run-$(id -u); mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+eval "$(dbus-launch --sh-syntax)"
+openbox > /dev/null 2>&1 &
+pulseaudio --start --exit-idle-time=-1
+pactl load-module module-null-sink sink_name=room > /dev/null
+pactl load-module module-null-sink sink_name=speaker > /dev/null
+pactl load-module module-remap-source master=room.monitor source_name=mic source_properties=device.description=Mic > /dev/null
+pactl set-default-source mic; pactl set-default-sink speaker
+mkdir -p fake "$HOME"/{Downloads,Documents}
+printf '#!/bin/sh\ncase "$*" in *Display*) echo 1;; *LockedHint*) cat %s/fake/locked;; esac\n' "$PWD" > fake/loginctl; echo no > fake/locked; chmod +x fake/loginctl   # there is no login here
+export PATH=$PWD/fake:$PATH
+(cd "$HOME" && exec xterm > /dev/null 2>&1) & sleep 2
+
+step 'the checks on the desktop'
+export NOVA_SHOTS=$PWD/fake
+magick -size 900x200 xc:white -fill black -font DejaVu-Sans -pointsize 20 -annotate +30+60 'Plain words stay' -annotate +30+130 'mail jan.peeters@example.com' fake/light.png
+magick fake/light.png -negate fake/dark.png
+ratel test test/arch.ratel 2>&1 | grep -v 'no leak check'; [ "${PIPESTATUS[0]}" = 0 ] || bad=1
+
+step 'the whole program'
+ratel build test/speak.ratel -o fake/speak || bad=1
+nova > fake/nova.log 2>&1 & nova=$!
+for i in $(seq 90); do grep -q 'ready: zeg' fake/nova.log && break; sleep 1; done
+sleep 3
+volume() { pactl get-sink-volume speaker | grep -o '[0-9]*%' | head -1; }
+say() { PULSE_SINK=room fake/speak "$@"; }
+v=$(volume); say 'Hey Nova.' - 'Volume omlaag.'; sleep 12
+echo "volume: $v, then $(volume)"; [ "$v" != "$(volume)" ] || { echo 'FAILED: she did not do it'; bad=1; }
+echo yes > fake/locked; sleep 2; v=$(volume); say 'Hey Nova.' - 'Volume omlaag.'; sleep 12
+echo "locked: $v, then $(volume)"; [ "$v" = "$(volume)" ] || { echo 'FAILED: she obeys on a locked PC'; bad=1; }
+echo no > fake/locked
+timeout 5 nova 2>&1 | grep -q 'already runs' || { echo 'FAILED: a second Nova starts'; bad=1; }
+kill -0 $nova || { echo 'FAILED: Nova stopped'; bad=1; }
+kill $nova; sleep 2; pgrep -a parec && { echo 'FAILED: the microphone stays open'; bad=1; }
+step log; cut -c1-300 fake/nova.log | tail -60
+exit $bad

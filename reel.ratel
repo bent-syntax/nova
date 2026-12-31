@@ -103,7 +103,7 @@ fn reel_encoded(script: str) -> str {
 // His own notes about himself, his ideas and projects. Nothing about other people, his address list, his devices' addresses or guests.
 fn reel_notes() -> str! {
     let limit, stop = context.withTimeout(context.background(), time.Duration(40000000000))
-    let mut c = exec.commandContext(limit, `C:\Windows\System32\OpenSSH\ssh.exe`, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", REEL_HOST, "powershell", "-NoProfile", "-EncodedCommand", reel_encoded(strings.replaceAll(reel_notes_script(), "VAULT", REEL_VAULT)))
+    let mut c = exec.commandContext(limit, LINK_SSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", REEL_HOST, "powershell", "-NoProfile", "-EncodedCommand", reel_encoded(strings.replaceAll(reel_notes_script(), "VAULT", REEL_VAULT)))
     hide(mut c)
     c.waitDelay = time.Duration(2000000000)
     let out, err = c.output()              // the code does not count: one note that cannot be read gives an error too

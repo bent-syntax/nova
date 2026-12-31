@@ -192,11 +192,13 @@ fn ui_rect(h: int) -> Area {
     pc_rect(b, 0)
 }
 fn ui_class(h: int) -> str {
+    if LINUX { return "" }
     let b = dll.bytes(256)
     ui_user("GetClassNameW", [h, b, 128])
     dll.text(b)
 }
 fn ui_info(h: int) -> Win {
+    if LINUX { return lx_window(h).win }
     let b = dll.bytes(512)
     ui_user("GetWindowTextW", [h, b, 256])
     let mut exe = pc_exe(pc_pid(h))
@@ -206,13 +208,15 @@ fn ui_info(h: int) -> Win {
     }
     Win{h: h, title: dll.text(b), exe: exe}
 }
-let mut ui_front = fn() -> int { ui_user("GetForegroundWindow", []) }
+let mut ui_front = fn() -> int { if LINUX { lx_front() } else { ui_user("GetForegroundWindow", []) } }
 let mut ui_active = fn() -> Win! {
     let h = ui_front()
     if h == 0 { fail "RuntimeError: No window is in front (the PC may be locked)." }
     ui_info(h)
 }
 fn ui_alive(h: int) -> int! {
+    if LINUX && lx_window(h).pid != 0 { return h }
+    if LINUX { fail "LookupError: That window is closed." }
     if h == 0 || !ui_yes("IsWindow", h) { fail "LookupError: That window is closed." }
     h
 }
@@ -267,7 +271,10 @@ fn ui_to_front(h: int) -> bool! {
     }
     false
 }
-let mut ui_focus = fn(h: int) -> bool! { ui_to_front(h)? }
+let mut ui_focus = fn(h: int) -> bool! {
+    if LINUX { return lx_focus(h) }
+    ui_to_front(h)?
+}
 // The main window at that pixel.
 fn ui_top(x: int, y: int) -> int { ui_user("GetAncestor", [ui_user("WindowFromPoint", [ui_point(x, y)]), 2]) }
 
@@ -281,6 +288,7 @@ fn ui_need_front(h: int) -> ! {
 
 fn ui_known_screen(mons: {int: Area}, role: int) -> str { "ValueError: Monitor {role} is not connected, only [" + strings.join(map(keys(mons), fn(k: int) -> str { str(k) }), ", ") + "]" }
 let mut ui_place = fn(h: int, role: int) -> ! {
+    if LINUX { lx_place(h, role)?; return }
     let mons = pc_monitors()
     ui_alive(h)?
     if !has(mons, role) { fail ui_known_screen(mons, role) + " (1 laptop, 2 side, 3 main)." }
@@ -586,7 +594,21 @@ fn ui_real_look(h: int, find: str, limit: int) -> str! {
     ui_looked = w.h
     ui_page(w, scan, numbers, find, limit)
 }
-let mut ui_look = fn(h: int, find: str, limit: int) -> str! { ui_real_look(h, find, limit)? }
+let mut ui_look = fn(h: int, find: str, limit: int) -> str! {
+    if LINUX { return ui_linux_look(find) }
+    ui_real_look(h, find, limit)?
+}
+// Linux: only which windows there are. What is in them cannot be read there.
+fn ui_linux_look(find: str) -> str {
+    let words = strings.split(strings.toLower(find), "|")
+    let front = ui_front()
+    let mut out: [str] = []
+    for i, w in pc_windows() {
+        let line = "{w.exe} \"{w.title}\"" + pick(w.h == front, " (in front)", "")
+        if find == "" || len(filter(words, fn(x: str) -> bool { strings.contains(strings.toLower(line), strings.trimSpace(x)) })) > 0 { push(out, "{i + 1} window {line}") }
+    }
+    if len(out) == 0 { "no window" } else { strings.join(out, "\n") }
+}
 
 fn ui_page(w: Win, scan: UiScan, numbers: [int], find: str, limit: int) -> str {
     let words = filter(map(strings.split(strings.toLower(find), "|"), fn(x: str) -> [str] { strings.fields(x) }), fn(x: [str]) -> bool { len(x) > 0 })
@@ -799,11 +821,18 @@ fn ui_describe(ref: str, e: &UiEl) -> UiTarget {
     UiTarget{ref: ref, name: e.name, kind: e.kind, exe: w.exe, title: w.title, hwnd: w.h, password: contains(e.state, "password")}
 }
 let mut ui_target = fn(ref: str, edit: bool) -> UiTarget! {
+    if LINUX { fail "RuntimeError: on Linux Nova cannot see what is in a window. Use keys, or type without on." }
     let hit = ui_find(ref, edit)?
     ui_describe(str(hit.n), hit.e)
 }
 // The same for whatever has the keyboard now: where typed text and keys would land.
-let mut ui_focused = fn() -> UiTarget! { ui_describe("", ui_keyboard()?) }
+let mut ui_focused = fn() -> UiTarget! {
+    if LINUX {
+        let w = ui_active()?
+        return UiTarget{ref: "", name: "", kind: "unknown", exe: w.exe, title: w.title, hwnd: w.h, password: false}
+    }
+    ui_describe("", ui_keyboard()?)
+}
 
 // The handle of the control with the keyboard.
 fn ui_control(h: int) -> int {
@@ -1063,6 +1092,11 @@ fn ui_typing(cs: [str], soft: bool) -> [[byte]] {
 
 // ref "": where the keyboard is now.
 let mut ui_type_text = fn(raw: str, ref: str, clear: bool, soft: bool) -> str! {
+    if LINUX {
+        if ref != "" || clear { fail "RuntimeError: on Linux Nova can only type where the cursor is." }
+        lx_type(raw, soft)?
+        return "typed {len(chars(raw))} characters"
+    }
     if ref != "" {
         let hit = ui_find(ref, true)?
         if hit.e.el == nil { fail "RuntimeError: \"{hit.e.name}\" is only text in the picture. Click there first, then type without on." }
@@ -1214,10 +1248,21 @@ fn ui_press_keys(text: str, field: &UiEl) -> str! {
     "pressed " + strings.join(map(todo, fn(ks: [str]) -> str { strings.join(ks, "+") }), " ")
 }
 fn ui_pause(slow: bool) -> float { if slow { 0.25 } else { 0.03 } }
-let mut ui_keys = fn(text: str) -> str! { ui_press_keys(text, nil)? }
+let mut ui_keys = fn(text: str) -> str! {
+    if LINUX {
+        let all = ui_combos(text)?
+        for c in all {
+            lx_press(c)?
+            sleep(0.1)
+        }
+        return "pressed {len(all)}"
+    }
+    ui_press_keys(text, nil)?
+}
 
 let mut ui_scroll = fn(direction: str, amount: int) -> str! {
     if !contains(["up", "down", "left", "right"], direction) { fail "ValueError: Scroll up, down, left or right." }
+    if LINUX { lx_scroll(direction, amount); return "scrolled {direction}" }
     let h = ui_active()?.h
     let r = ui_rect(h)
     ui_hit(h, h, pc_half(r.left + r.right), pc_half(r.top + r.bottom), nil, false)?
@@ -1233,6 +1278,7 @@ let mut ui_scroll = fn(direction: str, amount: int) -> str! {
 // ---------- pictures ----------
 // h 0: that part of the screens. Else the window itself, also when something covers it: PrintWindow with PW_RENDERFULLCONTENT, without it terminals, browsers and UWP come out blank.
 fn ui_grab(h: int, a: Area) -> &camera.Picture! {
+    if LINUX { return camera.decode(lx_grab(a)?)? }
     let w = a.right - a.left
     let t = a.bottom - a.top
     if w < 1 || t < 1 || w * t > 100000000 { fail "RuntimeError: There is nothing to take a picture of." }
@@ -1270,6 +1316,10 @@ fn ui_one_colour(p: &camera.Picture) -> bool {
     true
 }
 fn ui_grab_window(h: int) -> &camera.Picture! {
+    if LINUX {
+        if ui_front() != h { ui_focus(h)? }                     // the picture shows whatever is on top
+        return ui_grab(h, lx_window(h).area)?
+    }
     ui_answers(h, 1000)?
     let r = ui_rect(h)
     let b = dll.bytes(16)
@@ -1313,7 +1363,7 @@ let mut ui_screenshot = fn(h: int, role: int, whole: bool) -> [byte]! {
     }
     let w: int = if h != 0 { h } else { ui_active()?.h }
     ui_alive(w)?
-    if ui_yes("IsIconic", w) { fail "RuntimeError: That window is minimised. Focus it first." }
+    if !LINUX && ui_yes("IsIconic", w) { fail "RuntimeError: That window is minimised. Focus it first." }
     ui_send_picture(ui_grab_window(w)?)?
 }
 

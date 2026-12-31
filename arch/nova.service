@@ -1,0 +1,16 @@
+[Unit]
+Description=Nova, the voice assistant
+PartOf=graphical-session.target
+After=graphical-session.target pipewire-pulse.service pulseaudio.service
+
+[Service]
+ExecStart=/usr/bin/nova
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+EnvironmentFile=-%h/.config/nova/env
+Restart=on-failure
+RestartSec=5
+# the programs that she opened stay when she stops
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

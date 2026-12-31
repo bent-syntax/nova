@@ -1,0 +1,52 @@
+# Nova and the language Ratel that she is written in. Build and install: makepkg -si, then run nova-setup.
+pkgname=nova-voice-git
+pkgver=r0
+pkgrel=1
+pkgdesc='Voice assistant with a wake word ("hey Nova"), in Dutch and English'
+arch=(x86_64)
+url=https://github.com/bent-syntax/nova
+license=(GPL-3.0-only MIT)
+depends=(curl gcc-libs glib2 libnotify libpulse libsonic pcaudiolib polkit systemd xdg-user-dirs xdg-utils)
+makedepends=(git go)
+optdepends=('claude-code: everything that is not a fixed command (AUR, or the installer of Anthropic)'
+            'wtype: typing and keys on Wayland'
+            'grim: screenshots on Wayland'
+            'xdotool: typing, keys and windows on X11'
+            'wmctrl: windows on X11'
+            'xorg-xrandr: screens on X11'
+            'xorg-xset: dark screens on X11'
+            'maim: screenshots on X11'
+            'tesseract: finds private text in a screenshot before it goes to Claude'
+            'tesseract-data-eng: the same'
+            'tesseract-data-nld: the same'
+            'playerctl: music'
+            'android-tools: her face on an old phone'
+            'openssh: a home server')
+provides=(nova-voice ratel)
+conflicts=(nova-voice ratel)
+options=(!debug !strip)
+source=("nova::git+$url" "ratel::git+https://github.com/bent-syntax/ratel")
+sha256sums=(SKIP SKIP)
+
+pkgver() { printf 'r%s.%s' "$(git -C nova rev-list --count HEAD)" "$(git -C nova rev-parse --short HEAD)"; }
+
+build() {
+    export GOPATH="$srcdir/go" GOCACHE="$srcdir/go-cache" XDG_CACHE_HOME="$srcdir/cache"
+    cd ratel && go build -trimpath -o ratel .
+    cd ../nova && ../ratel/ratel build nova.ratel -o nova
+}
+
+check() {
+    export GOPATH="$srcdir/go" GOCACHE="$srcdir/go-cache" XDG_CACHE_HOME="$srcdir/cache"
+    cd nova && ../ratel/ratel test linux.ratel
+}
+
+package() {
+    install -Dm755 ratel/ratel "$pkgdir/usr/bin/ratel"
+    install -Dm755 nova/nova "$pkgdir/usr/bin/nova"
+    cd nova/arch
+    install -Dm755 nova-setup "$pkgdir/usr/bin/nova-setup"
+    install -Dm644 nova.service "$pkgdir/usr/lib/systemd/user/nova.service"
+    install -Dm644 io.github.bent_syntax.nova.policy "$pkgdir/usr/share/polkit-1/actions/io.github.bent_syntax.nova.policy"
+    install -Dm644 ../../ratel/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE.ratel"
+}

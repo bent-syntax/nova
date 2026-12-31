@@ -35,6 +35,7 @@ fn webcam_say(what: str) { print(time.now().format("15:04:05"), what) }
 // OBS is open.
 let mut webcam_obs = webcam_obs_real
 fn webcam_obs_real() -> bool {
+    if LINUX { return false }
     let k = dll.of("kernel32.dll")
     let h = k.call("OpenMutexW", 0x100000, false, "OBSStudioCore")
     if h != 0 { k.call("CloseHandle", h) }

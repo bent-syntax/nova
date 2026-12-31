@@ -606,6 +606,7 @@ fn overlay_give(q: &task.Queue<Show>, c: Show, seconds: float) -> bool {
 }
 
 fn overlay_main() -> ! {
+    if LINUX { lx_overlay()?; return }
     let none: [Show] = []
     let q = task.newQueue(none)
     task.start(fn() {

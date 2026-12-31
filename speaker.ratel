@@ -55,6 +55,7 @@ fn speaker_locked(lock: &sync.Mutex, f: fn() -> !) -> ! {
 // Windows encrypts it with a key of this account: useless on another PC, for another user, or on a disk that was taken out.
 fn speaker_dpapi(name: str, data: [byte]) -> [byte]! {
     if len(data) == 0 { fail "this file is empty" }
+    if LINUX { return copy(data) }                                  // not encrypted there: only the rights on the file (0600) keep it private
     let a = dll.bytes(16)                                           // DATA_BLOB: size at 0, address at 8
     let b = dll.bytes(16)
     dll.put32(a, 0, len(data))
@@ -546,6 +547,7 @@ fn speaker_apart(f: fn() -> bool!, what: str) -> bool {
 }
 
 fn speaker_pin_real(why: str, wait: float) -> bool {
+    if LINUX { return lx_password() }
     speaker_apart(fn() -> bool! {
         let u = dll.of("user32.dll")
         let old = speaker_prompts()

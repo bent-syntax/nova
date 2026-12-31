@@ -72,8 +72,6 @@ fn behind(text: str, said: str) -> str {
     strings.join(w, " ")
 }
 
-fn pick(first: bool, a: str, b: str) -> str { if first { a } else { b } }
-
 fn few_words(text: str, most: int) -> bool { len(strings.fields(text)) <= most }
 // A short sentence with stop in it: anybody may say that.
 fn says_stop(text: str) -> bool { few_words(text, 3) && STOP.has(strings.toLower(text)) }

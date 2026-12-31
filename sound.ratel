@@ -4,6 +4,7 @@ use "./base.ratel"
 use "./speaker.ratel"
 use "dll"
 use "encoding/binary"
+use "io"
 use "math"
 use "model"
 use "os"
@@ -37,6 +38,7 @@ struct SoundDevice { id: int, name: str }       // id -1: what Windows uses
 
 // The names that Windows cuts off at 31 characters. The first one is Windows' own choice, so that NOVA_MIC=<number> means the same as in the Python version.
 fn sound_mics() -> [SoundDevice] {
+    if LINUX { return map(lx_mics(), fn(m: LxMic) -> SoundDevice { SoundDevice{id: m.index, name: m.title} }) }
     let mut out = [SoundDevice{id: -1, name: "Microsoft Sound Mapper - Input"}]
     for i in 0..sound_mic_count() {
         let b = dll.bytes(80)                   // WAVEINCAPSW: name at 8 (32 letters), channels at 76
@@ -44,12 +46,13 @@ fn sound_mics() -> [SoundDevice] {
     }
     out
 }
-fn sound_mic_count() -> int { dll.i32(sound_card("waveInGetNumDevs", [])) }     // the list of now, also when a microphone came later
+fn sound_mic_count() -> int { if LINUX { return lx_kept(lx_mic_count, 3.0, fn() -> int { len(lx_mics()) }) }; dll.i32(sound_card("waveInGetNumDevs", [])) }     // the list of now, also when a microphone came later
 
 struct SoundPick { id: int, name: str, gain: float }
 
 // want wins (a number or part of a name); else an external mic; else the laptop's built-in array (less gain: it is not quiet).
 fn sound_pick_mic(all: [SoundDevice], want: str) -> SoundPick {
+    if LINUX && want == "" { return SoundPick{id: -1, name: "default input", gain: 1.0} }        // the one of the desktop; "nova level" tells which NOVA_GAIN it needs
     for i, d in all { if want != "" && (want == str(i) || strings.contains(strings.toLower(d.name), strings.toLower(want))) { return SoundPick{id: d.id, name: d.name, gain: 25.0} } }
     for d in all { if !regex.new(`(?i)array|steam|mapper|stereo mix|mix`).has(d.name) { return SoundPick{id: d.id, name: d.name, gain: 25.0} } }     // the external mic is very quiet (speech ~30 of 32768)
     for d in all { if regex.new(`(?i)array`).has(d.name) { return SoundPick{id: d.id, name: d.name, gain: 1.0} } }
@@ -98,17 +101,50 @@ struct Mic {
     ring: [&SoundBuffer],
     stop: &task.Flag,
     ended: &task.Flag,
+    pipe: &LxPipe,                              // Linux: the program that records
 }
 
 // want: a number or part of a name; "" chooses (NOVA_MIC, then an external one, then the laptop's own). heard gets every block too, in the task of the microphone: it must be quick.
+fn sound_linux_mic(p: SoundPick, heard: fn([i16])) -> &Mic! {
+    let mut source = ""                         // "": what the desktop chose
+    for m in lx_mics() { if m.index == p.id { source = m.name } }
+    let m = &Mic{blocks: task.newQueue(SOUND_NONE), name: p.name, gain: p.gain, handle: 0, event: 0, ring: [], stop: task.newFlag(), ended: task.newFlag(), pipe: lx_record(source)?}
+    task.start(fn() {
+        let b = dll.bytes(2 * SOUND_BLOCK)
+        while !m.stop.isSet() {
+            io.readFull(m.pipe.from, b) catch { break }
+            let mut x: [i16] = []
+            for i in 0..SOUND_BLOCK { push(x, sound_louder(dll.get16(b, 2 * i), m.gain)) }
+            m.blocks.put(x)
+            while m.blocks.size() > SOUND_KEEP { m.blocks.take() catch { break } }
+            heard(x)
+        }
+        m.pipe.end()
+        m.ended.set()
+    })
+    m
+}
+// "nova level": how loud somebody is, and the NOVA_GAIN that goes with it.
+fn sound_level() -> ! {
+    os.setenv("NOVA_GAIN", "1")?
+    print("Say something for 5 seconds, from where you will talk to Nova.")
+    let mut top: [int] = []
+    let m = sound_open_mic("", fn(x: [i16]) { push(top, slices.max(map(x, fn(v: i16) -> int { abs(int(v)) }))) })?
+    sleep(5.0)
+    m.close()
+    if len(top) == 0 { fail "no sound: is this the right microphone? NOVA_MIC=<part of its name> takes another one" }
+    let most = slices.max(top)
+    print("loudest: {most} of 32767. Good for this microphone: NOVA_GAIN={min(max(12000.0 / float(max(most, 1)), 1.0), 40.0):.1}")
+}
 fn sound_open_mic(want: str, heard: fn([i16])) -> &Mic! {
     let mut p = sound_pick_mic(sound_mics(), if_empty(want, env("NOVA_MIC")))
     if env("NOVA_GAIN") != "" { p.gain = parse_float(strings.trimSpace(env("NOVA_GAIN")))? }
     print("mic:", p.name)
     speaker_mic = p.name
+    if LINUX { return sound_linux_mic(p, heard)? }
     let handle = dll.bytes(8)
     let event = dll.of("kernel32.dll").try("CreateEventW", nil, 0, 0, nil)?
-    let m = &Mic{blocks: task.newQueue(SOUND_NONE), name: p.name, gain: p.gain, handle: 0, event: event, ring: [], stop: task.newFlag(), ended: task.newFlag()}
+    let m = &Mic{blocks: task.newQueue(SOUND_NONE), name: p.name, gain: p.gain, handle: 0, event: event, ring: [], stop: task.newFlag(), ended: task.newFlag(), pipe: nil}
     let format = sound_format(16000)
     let code = sound_card("waveInOpen", [dll.address(handle), dll.u32(p.id), dll.address(format), event, 0, 0x50000])     // 0x50000: tell it with an event
     dll.keep(handle, format)
@@ -170,6 +206,7 @@ impl Mic {
 
     fn close(mut self) {
         self.stop.set()
+        if self.pipe != nil { self.pipe.c.process.kill() catch { } }
         if !self.ended.wait(3.0) { print("mic error: Windows does not let go of", self.name) }
     }
 }
@@ -178,16 +215,18 @@ impl Mic {
 fn sound_louder(x: int, gain: float) -> i16 { i16(min(f32(32767.0), max(f32(-32768.0), f32(x) * f32(gain)))) }
 
 // One task uses a Speaker. write gives an error when the loudspeaker is gone.
-struct Speaker { rate: int, handle: int, out: [&SoundBuffer] }
+// Linux: pipe is the program that plays, and until is when it has played everything.
+struct Speaker { rate: int, handle: int, out: [&SoundBuffer], pipe: &LxPipe, until: float }
 
 fn sound_open_speaker(rate: int) -> &Speaker! { sound_open_on(sound_pick_speaker(), rate)? }        // the laptop's own speakers first
 fn sound_open_on(id: int, rate: int) -> &Speaker! {
+    if LINUX { return &Speaker{rate: rate, handle: 1, out: [], pipe: lx_play(rate)?, until: 0.0} }
     let handle = dll.bytes(8)
     let format = sound_format(rate)
     let code = sound_card("waveOutOpen", [dll.address(handle), dll.u32(id), dll.address(format), 0, 0, 0])
     dll.keep(handle, format)
     sound_ok("waveOutOpen", code)?
-    &Speaker{rate: rate, handle: dll.get64(handle, 0), out: []}
+    &Speaker{rate: rate, handle: dll.get64(handle, 0), out: [], pipe: nil, until: 0.0}
 }
 
 impl Speaker {
@@ -200,6 +239,14 @@ impl Speaker {
     fn play(mut self, pcm: [i16]) -> ! {
         if self.handle == 0 { fail "this loudspeaker is closed" }
         if len(pcm) == 0 { return }
+        if self.pipe != nil {
+            let raw = dll.bytes(2 * len(pcm))
+            for i, x in pcm { dll.put16(raw, 2 * i, int(x)) }
+            self.pipe.to.write(raw)?
+            self.until = max(self.until, now() + 0.06) + float(len(pcm)) / float(self.rate)
+            self.wait(SOUND_AHEAD)?
+            return
+        }
         let b = sound_buffer(2 * len(pcm))
         for i, x in pcm { dll.put16(b.data, 2 * i, int(x)) }
         sound_ok("waveOutPrepareHeader", sound_card("waveOutPrepareHeader", [self.handle, dll.address(b.head), 48]))?
@@ -217,6 +264,7 @@ impl Speaker {
         }
     }
     fn left(mut self) -> float {
+        if self.pipe != nil { return max(self.until - now(), 0.0) }
         while len(self.out) > 0 && self.out[0].done() {
             self.drop(self.out[0])
             self.out = self.out[1..]
@@ -230,10 +278,12 @@ impl Speaker {
     fn close(mut self) {                                                // after the last sound is out
         if self.handle == 0 { return }
         self.wait(0.0) catch err { print("voice:", err) }
+        if self.pipe != nil { self.pipe.finish(); self.handle = 0; return }
         self.abort()
     }
     fn abort(mut self) {                                                // silent at once
         if self.handle == 0 { return }
+        if self.pipe != nil { self.pipe.end(); self.handle = 0; return }
         sound_card("waveOutReset", [self.handle])
         for b in self.out { self.drop(b) }
         self.out = []

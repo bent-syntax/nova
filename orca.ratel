@@ -16,7 +16,7 @@ use "strings"
 use "sync"
 use "time"
 
-let mut orca_downloads = filepath.join(env("USERPROFILE"), "Downloads")
+let mut orca_downloads = filepath.join(user_home(), "Downloads")
 let ORCA_EXE = filepath.join(env("LOCALAPPDATA"), `Microsoft\WindowsApps\orca-slicer.exe`)
 fn orca_state() -> str { home("orca_state.json") }
 
@@ -572,6 +572,7 @@ let ORCA_ZIP = regex.new("(?i)zip|extract|uitpak|uitge|pak .*uit")
 
 // Does it, and gives the sentence that Nova speaks. "\0": it was not about the plate, ask the agent.
 fn orca_run(text: str) -> str {
+    if LINUX { return "Orca Slicer bedienen kan ik op Linux nog niet." }
     let p = orca_wish(text) catch e {
         print("orca plan failed:", e)
         return "Ik begreep dat Orca-commando niet."

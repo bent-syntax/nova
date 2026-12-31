@@ -1,0 +1,71 @@
+// Nova on a real Linux desktop (X11 with a window manager, a sound server and an xterm that is open). Only for arch/test.sh.
+use "../nova.ratel"
+use "camera"
+
+test "arch: the windows, and typing in one" {
+    let ws = pc_match("xterm")
+    assert len(ws) == 1 && ws[0].exe == "xterm" && contains(HANDS_SHELLS, "xterm")
+    assert ui_focus(ws[0].h)? && ui_front() == ws[0].h && len(keys(pc_monitors())) == 1
+    lx_type("echo typed-$((6*7)) > typed.txt", false)?
+    ui_keys("enter")?
+    sleep(1.0)
+    assert strings.trimSpace(read_file(user_home() + "/typed.txt")?) == "typed-42"
+}
+
+test "arch: rules in a terminal" {
+    let mut asked: [str] = []
+    hands_tell = fn(m: &json.Value) -> &json.Value {
+        if m.at("op").str() == "ask" { push(asked, m.at("q").str()) }
+        json.of(false)
+    }
+    let w = pc_match("xterm")[0]
+    ui_focus(w.h)?
+    for x in [`{"do":"type","text":"rm -rf x"}`, `{"do":"keys","text":"enter"}`, `{"do":"keys","text":"win+r"}`] {
+        let _, err = hands_real_step(json.parse(x)?)
+        assert err != nil && strings.hasPrefix("{err}", "No: ")
+    }
+    let _, no = hands_ps("touch asked.txt", "test")
+    assert len(asked) == 4 && no != nil && !exists(user_home() + "/asked.txt")
+    assert strings.contains(hands_ps("ls", "test")?.text, "typed.txt")
+    for x in [`{"do":"write_file","to":"documents/n.txt","text":"hi"}`, `{"do":"copy_file","name":"documents/n.txt","to":"downloads"}`] { hands_real_step(json.parse(x)?)? }
+    assert read_file(lx_folder("Downloads") + "/n.txt")? == "hi"
+    hands_tell = fn(m: &json.Value) -> &json.Value { json.of(true) }
+    hands_real_step(json.parse(`{"do":"trash","name":"downloads/n.txt"}`)?)?
+    assert !exists(lx_folder("Downloads") + "/n.txt")
+}
+
+test "arch: a picture goes out without private text" {
+    for f in ["light.png", "dark.png"] {
+        let p = camera.decode(os.readFile(env("NOVA_SHOTS") + "/" + f)?)?
+        let before = redact_words(p)?
+        let after = redact_words(redact_picture(p)?)?
+        print(f, "|", before, "|", after)
+        assert strings.contains(before, "example.com") && !strings.contains(after, "example.com") && strings.contains(after, "Plain")
+    }
+    assert len(ui_screenshot(0, 0, false)?) > 1000
+}
+
+test "arch: programs" {
+    let a = router_find_game("xterm", false)
+    assert a != nil && strings.hasSuffix(a.target, "/xterm.desktop")
+    let n = len(pc_match("xterm"))
+    router_open(a.target)?
+    let end = now() + 8.0
+    while len(pc_match("xterm")) == n && now() < end { sleep(0.2) }
+    assert len(pc_match("xterm")) == n + 1
+    assert pc_close("xterm") && len(pc_match("xterm")) == 0
+}
+
+test "arch: she speaks and understands herself" {
+    let v = new_voicebox()?
+    let e = new_ears()?
+    for x in ["Verplaats dat venster naar het grote scherm.", "Hoe laat is het?", "Stop.", "Ja."] {
+        let pcm = v.make(x)?
+        let mut a: [f32] = []
+        let n = int(float(len(pcm)) * 16000.0 / float(v.rate))
+        for i in 0..n { push(a, f32(float(pcm[int(float(i) * float(v.rate) / 16000.0)]) / 32768.0)) }
+        let t = now()
+        let w = e.hear(a, listen_all([]))?
+        print("{now() - t:.1} s |", x, "|", w.text, "|", w.lang)
+    }
+}

@@ -111,6 +111,7 @@ fn router_ha_real(service: str, data: str) -> ! {
 
 // Python's os.startfile: a file, a folder, an address or an app.
 fn router_start_file(target: str) -> ! {
+    if LINUX { lx_open(target)?; return }
     let r = dll.of("shell32.dll").call("ShellExecuteW", 0, 0, target, 0, 0, 1)
     if r <= 32 { fail "it does not open ({r})" }
 }
@@ -160,12 +161,13 @@ let ROUTER_ACF_NAME = regex.new(`"name"\s+"([^"]+)"`)
 let ROUTER_ACF_ID = regex.new(`"appid"\s+"(\d+)"`)
 let ROUTER_BOM: [byte] = [239, 187, 191]
 
-fn router_build_index() -> &RouterApps {
-    let idx = &RouterApps{at: now(), all: {}, order: []}
-    let steam = `C:\Program Files (x86)\Steam`
-    let mut libs = [steam]
-    let vdf = read_file(steam + `\steamapps\libraryfolders.vdf`) catch { "" }
-    for m in ROUTER_VDF.all(strings.replaceAll(vdf, `\\`, `\`)) { if !contains(libs, m.group(1)) { push(libs, m.group(1)) } }
+// The games in the libraries of Steam. steam: the folders that Steam itself can be in.
+fn router_steam(idx: &RouterApps, steam: [str]) {
+    let mut libs = steam
+    for s in steam {
+        let vdf = read_file(filepath.join(s, "steamapps", "libraryfolders.vdf")) catch { "" }
+        for m in ROUTER_VDF.all(strings.replaceAll(vdf, `\\`, `\`)) { if !contains(libs, m.group(1)) { push(libs, m.group(1)) } }
+    }
     for lib in libs {
         let dir = filepath.join(lib, "steamapps")
         for f in orca_names(dir) {
@@ -177,6 +179,18 @@ fn router_build_index() -> &RouterApps {
             if n != nil && i != nil { idx.put(n.group(1), "steam://rungameid/" + i.group(1), true) }
         }
     }
+}
+
+fn router_build_index() -> &RouterApps {
+    let idx = &RouterApps{at: now(), all: {}, order: []}
+    if LINUX {
+        for dir in lx_app_dirs() {
+            for f in orca_find(dir, ".desktop", true) { for n in lx_app_names(read_file(f) catch { "" }) { if !ROUTER_UNINSTALL.has(n) { idx.put(n, f, false) } } }
+        }
+        router_steam(idx, [filepath.join(user_home(), ".local/share/Steam"), filepath.join(user_home(), ".var/app/com.valvesoftware.Steam/data/Steam")])
+        return idx
+    }
+    router_steam(idx, [`C:\Program Files (x86)\Steam`])
     router_links(idx, filepath.join(env("APPDATA"), `Microsoft\Windows\Start Menu\Programs`))
     router_links(idx, `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`)
     // packaged apps have no .lnk: Calculator, Spotify (Store), Notepad ...

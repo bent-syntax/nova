@@ -309,7 +309,7 @@ let mut face_run = fn(seconds: float, program: str, words: [str]) -> str! {
     str(out)
 }
 
-let FACE_TAILSCALE = `C:\Program Files\Tailscale\tailscale.exe`
+let FACE_TAILSCALE = pick(LINUX, "tailscale", `C:\Program Files\Tailscale\tailscale.exe`)
 let FACE_NAME = regex.new("(?i)redmi|" + FACE_MODEL)
 
 // The address of the desk phone in Tailscale, or "": the way in when the cable is out or stuck.
@@ -339,6 +339,10 @@ fn face_reach(p: &json.Value, stay: bool, film: bool) -> &FaceLink! {
 // Windows sees a Xiaomi phone on USB.
 let mut face_plugged = face_plugged_real
 fn face_plugged_real() -> bool {
+    if LINUX {
+        for f in filepath.glob("/sys/bus/usb/devices/*/idVendor") catch { [] } { if strings.trimSpace(read_file(f) catch { "" }) == "2717" { return true } }
+        return false
+    }
     let c = dll.of("cfgmgr32.dll")
     let n = dll.bytes(4)
     let how = 0x101                         // the USB devices that are here now
