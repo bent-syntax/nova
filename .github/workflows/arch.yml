@@ -29,4 +29,5 @@ jobs:
         shell: bash
         run: sudo -u tester nova-setup --no-start < /dev/null 2>&1 | tr '\r' '\n' | grep -v '%\|MB'
       - name: Try her
+        timeout-minutes: 9
         run: cd nova && sudo -u tester --preserve-env=GITHUB_WORKSPACE env HOME=/home/tester bash arch/test.sh

@@ -3,6 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export DISPLAY=:9 HOME; unset WAYLAND_DISPLAY; bad=0
+trap 'kill $(jobs -p) 2> /dev/null; pkill -u "$(id -u)" "xterm|openbox|pulseaudio|Xvfb|dbus"' EXIT
 step() { echo; echo "=== $*"; }
 Xvfb :9 -screen 0 1600x900x24 > /dev/null 2>&1 & sleep 2
 export XDG_RUNTIME_DIR=/tmp/run-$(id -u); mkdir -p -m 700 "$XDG_RUNTIME_DIR"
@@ -22,7 +23,9 @@ step 'the checks on the desktop'
 export NOVA_SHOTS=$PWD/fake
 magick -size 900x200 xc:white -fill black -font DejaVu-Sans -pointsize 20 -annotate +30+60 'Plain words stay' -annotate +30+130 'mail jan.peeters@example.com' fake/light.png
 magick fake/light.png -negate fake/dark.png
-ratel test test/arch.ratel 2>&1 | grep -v 'no leak check'; [ "${PIPESTATUS[0]}" = 0 ] || bad=1
+mkdir -p fake/src/test; cp test/arch.ratel fake/src/test/                # without the checks in the files themselves: those are for Windows
+for f in *.ratel; do awk '/^test "/ { skip = 1 } !skip { print } /^}/ { skip = 0 }' "$f" > "fake/src/$f"; done
+timeout -s QUIT -k 5 240 ratel test fake/src/test/arch.ratel > fake/checks.log 2>&1 || bad=1; grep -v 'no leak check' fake/checks.log | cut -c1-300 | head -150
 
 step 'the whole program'
 ratel build test/speak.ratel -o fake/speak || bad=1
@@ -30,7 +33,7 @@ nova > fake/nova.log 2>&1 & nova=$!
 for i in $(seq 90); do grep -q 'ready: zeg' fake/nova.log && break; sleep 1; done
 sleep 3
 volume() { pactl get-sink-volume speaker | grep -o '[0-9]*%' | head -1; }
-say() { PULSE_SINK=room fake/speak "$@"; }
+say() { PULSE_SINK=room timeout -s QUIT -k 5 40 fake/speak "$@" 2>&1 | head -40; }
 v=$(volume); say 'Hey Nova.' - 'Volume omlaag.'; sleep 12
 echo "volume: $v, then $(volume)"; [ "$v" != "$(volume)" ] || { echo 'FAILED: she did not do it'; bad=1; }
 echo yes > fake/locked; sleep 2; v=$(volume); say 'Hey Nova.' - 'Volume omlaag.'; sleep 12
