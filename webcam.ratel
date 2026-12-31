@@ -333,6 +333,7 @@ fn webcam_filter(over: bool) -> str {
 // Windows ends what is in this job when its last handle goes, so also when this program crashes or is killed.
 let webcam_job = webcam_new_job()
 fn webcam_new_job() -> int {
+    if LINUX { return 0 }
     let k = dll.of("kernel32.dll")
     let h = k.call("CreateJobObjectW", nil, nil)
     let b = dll.bytes(144)                              // JOBOBJECT_EXTENDED_LIMIT_INFORMATION

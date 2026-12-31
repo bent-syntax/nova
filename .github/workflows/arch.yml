@@ -19,13 +19,14 @@ jobs:
         run: |
           chown -R tester . && cd nova/arch
           sed -i "s|nova::git+\$url|nova::git+file://$GITHUB_WORKSPACE/nova|" PKGBUILD
-          if git ls-remote --exit-code --heads https://github.com/bent-syntax/ratel "$GITHUB_REF_NAME"; then sed -i "s|ratel\"$|ratel#branch=$GITHUB_REF_NAME\"|; s|syntax/ratel\")|syntax/ratel#branch=$GITHUB_REF_NAME\")|" PKGBUILD; fi
+          if git ls-remote --exit-code --heads https://github.com/bent-syntax/ratel "$GITHUB_REF_NAME"; then sed -i "s|syntax/ratel\")|syntax/ratel#branch=$GITHUB_REF_NAME\")|" PKGBUILD; fi
           sudo -u tester git config --global --add safe.directory '*'
           sudo -u tester makepkg -si --noconfirm
           namcap PKGBUILD 2>/dev/null || true
       - uses: actions/cache@v4
         with: {path: /home/tester/.local/share, key: models-1}
       - name: Models
+        shell: bash
         run: sudo -u tester nova-setup --no-start < /dev/null 2>&1 | tr '\r' '\n' | grep -v '%\|MB'
       - name: Try her
         run: cd nova && sudo -u tester --preserve-env=GITHUB_WORKSPACE env HOME=/home/tester bash arch/test.sh
