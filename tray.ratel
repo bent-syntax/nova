@@ -4,6 +4,7 @@ use "net"
 use "os/exec"
 use "runtime"
 use "task"
+use "tray"
 use "./base.ratel"
 use "./face.ratel"
 use "./words.ratel"
@@ -36,6 +37,11 @@ fn tray_failed(code: int) -> str {
 }
 
 fn tray_there(name: str) -> bool {
+    if LINUX {                              // there such a name is a socket that closes by itself when its program ends
+        let c = net.dial("unix", pick(name == TRAY_READY, "@nova-{os.getuid()}", "@" + name)) catch { return false }
+        c.close() catch { }
+        return true
+    }
     let k = dll.of("kernel32.dll")
     let h = k.call("OpenMutexW", 0x100000, false, name)
     if h == 0 { return false }
@@ -154,9 +160,67 @@ impl Tray {
     }
 }
 
+// The same icon and menu on Linux.
+fn tray_linux() -> ! {
+    let only = net.listen("unix", "@NovaTray") catch { return }                                     // it runs already
+    let folder = "/usr/share/nova"
+    let icon = tray.open("Nova")?
+    let mut busy = ""
+    let mut shown = ""
+    let done = task.newFlag()
+    while true {
+        let k = tray_look(tray_there(TRAY_READY), busy)
+        let s = tray_stand_now()
+        if shown != k.tip + k.icon + s.menu {
+            shown = k.tip + k.icon + s.menu
+            icon.show(k.tip, filepath.join(folder, k.icon))?
+            let mut lines = [tray.Item{Id: 0, Text: k.tip}]
+            if k.menu != "" {
+                push(lines, tray.Item{Id: 0, Text: ""})
+                push(lines, tray.Item{Id: TRAY_SWITCH, Text: k.menu})
+                if k.act != "" { push(lines, tray.Item{Id: TRAY_RESTART, Text: "Herstarten"}) }
+            }
+            push(lines, tray.Item{Id: 0, Text: ""})
+            let does: int = if s.act == "" { 0 } else { TRAY_STAND }
+            push(lines, tray.Item{Id: does, Text: s.menu})
+            icon.menu(lines)?
+        }
+        let hit = icon.next(1.0)
+        if done.isSet() {
+            done.clear()
+            busy = ""
+        }
+        if hit == TRAY_STAND { tray_stand_linux(s.act, folder) }
+        if hit != TRAY_SWITCH && hit != TRAY_RESTART || busy != "" { continue }
+        if strings.trimSpace(run_hidden(5.0, "pgrep", ["-u", str(os.getuid()), "-f", "^/usr/bin/nova cover"]) catch { "" }) != "" {
+            run_hidden(5.0, "notify-send", ["--app-name=Nova", "Nova", tray_failed(2)]) catch { }
+            continue
+        }
+        let how: str = if hit == TRAY_RESTART { "restart" } else if k.act == "" { "start" } else { "stop" }
+        busy = {"restart": "herstart", "start": "gaat aan", "stop": "gaat uit"}[how]
+        task.start(fn() {
+            let _, err = run_hidden(60.0, "systemctl", ["--user", how, "nova"])
+            let until = now() + 60.0                            // loading her models takes a while
+            while err == nil && how != "stop" && !tray_there(TRAY_READY) && now() < until { sleep(0.3) }
+            if err != nil { run_hidden(5.0, "notify-send", ["--app-name=Nova", "Nova", "Dat is niet gelukt. Kijk in: journalctl --user -u nova"]) catch { } }
+            done.set()
+        })
+    }
+    only.close() catch { }
+}
+fn tray_stand_linux(act: str, folder: str) {
+    if act == "start" { lx_start("xdg-terminal-exec", ["sh", "-c", "cd {folder}/stand && python stand.py nova || read -r _"]) catch e { print("stand:", e) } }
+    if act == "stop" {
+        let c = net.dial("udp", FACE_STAND) catch { return }
+        c.write(bytes(`{"quit": true}`)) catch { }
+        c.close() catch { }
+    }
+}
+
 fn pick_grey(yes: bool) -> int { if yes { 3 } else { 0 } }
 
 fn tray_main() -> ! {
+    if LINUX { tray_linux()?; return }
     if tray_there("NovaTray") { return }                       // it runs already
     dll.of("kernel32.dll").call("CreateMutexW", nil, false, "NovaTray")
     runtime.lockOSThread()

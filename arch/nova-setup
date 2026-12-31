@@ -38,8 +38,8 @@ fi
 command -v claude > /dev/null || [ -x "$HOME/.local/bin/claude" ] || echo "Claude Code is not here yet. Without it Nova only knows her fixed commands. See https://claude.com/claude-code, and sign in once by running: claude"
 if [ "${1:-}" != --no-start ]; then
     systemctl --user daemon-reload
-    systemctl --user enable nova
-    systemctl --user restart nova
+    systemctl --user enable nova nova-tray
+    systemctl --user restart nova nova-tray
     echo; echo "Nova starts now. Wait half a minute and say: hey Nova. What she does: journalctl --user -fu nova"
     echo 'Then say "hey Nova, leer mijn stem" (learn my voice). Until then she obeys everybody.'
 fi

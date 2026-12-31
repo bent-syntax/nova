@@ -17,7 +17,8 @@ use "sync"
 use "time"
 
 let mut orca_downloads = filepath.join(user_home(), "Downloads")
-let ORCA_EXE = filepath.join(env("LOCALAPPDATA"), `Microsoft\WindowsApps\orca-slicer.exe`)
+let ORCA_EXE = pick(LINUX, "orca-slicer", filepath.join(env("LOCALAPPDATA"), `Microsoft\WindowsApps\orca-slicer.exe`))
+let ORCA_LOGS = pick(LINUX, filepath.join(user_home(), ".config"), env("APPDATA"))
 fn orca_state() -> str { home("orca_state.json") }
 
 // ---------- files ----------
@@ -482,6 +483,11 @@ let ORCA_EXPORT = 125
 fn orca_windows() -> [Win] { filter(pc_windows(), fn(w: Win) -> bool { strings.contains(w.exe, "orca") }) }
 
 fn orca_front(h: int, seconds: float) {
+    if LINUX {
+        lx_focus(h)
+        sleep(seconds)
+        return
+    }
     pc_key([0x12])                                          // Alt unlocks SetForegroundWindow
     dll.of("user32.dll").call("SetForegroundWindow", h)
     sleep(seconds)
@@ -489,6 +495,11 @@ fn orca_front(h: int, seconds: float) {
 
 // Clicks a button of the top bar (they hang on the right edge of the window); the mouse goes back afterwards.
 fn orca_click(h: int, from_right: int) {
+    if LINUX {
+        let a = lx_window(h).area
+        lx_click(a.right - from_right, a.top + 59) catch e { print("orca:", e) }
+        return
+    }
     let u = dll.of("user32.dll")
     let r = dll.bytes(16)       // RECT: left 0, top 4, right 8, bottom 12
     u.call("GetWindowRect", h, r)
@@ -513,6 +524,7 @@ fn orca_wait_window(seconds: float, title: str) -> int {
 
 // The root of a USB stick that is plugged in ("E:\"), or "".
 fn orca_usb() -> str {
+    if LINUX { return lx_usb() }
     let r = strings.trimSpace(run_hidden(60.0, "powershell", ["-NoProfile", "-Command", `$d=@(Get-Disk | Where-Object BusType -eq 'USB' | Get-Partition | Where-Object DriveLetter | ForEach-Object { $_.DriveLetter });` +
         `$d+=@(Get-Volume | Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter } | ForEach-Object { $_.DriveLetter }); $d | Select-Object -First 1`]) catch { "" })
     if r == "" { "" } else { r[..1] + `:\` }
@@ -521,7 +533,7 @@ fn orca_usb() -> str {
 let ORCA_SLICED = regex.new("step done.*psGCodeExport 1")
 // Presses "Slice plate", and waits until the log of Orca says that the G-code is made.
 fn orca_wait_sliced(h: int) -> bool! {
-    let logs = orca_newest(filepath.glob(filepath.join(env("APPDATA"), "OrcaSlicer", "log", "debug_*.log.0"))?)
+    let logs = orca_newest(filepath.glob(filepath.join(ORCA_LOGS, "OrcaSlicer", "log", "debug_*.log.0"))?)
     if len(logs) == 0 { fail "Orca has no log" }
     let start = int(os.stat(logs[0])?.size())
     orca_click(h, ORCA_SLICE)                               // Ctrl+R was ignored
@@ -550,7 +562,7 @@ fn orca_export(h: int, dir: str) -> bool! {
         sleep(0.3)
     }
     if dialog == 0 { return false }
-    run_hidden(20.0, "powershell", ["-NoProfile", "-Command", "Set-Clipboard -Value '{path}'"])?
+    if LINUX { lx_copy_text(path)? } else { run_hidden(20.0, "powershell", ["-NoProfile", "-Command", "Set-Clipboard -Value '{path}'"])? }
     orca_front(dialog, 0.4)
     pc_key([0x11, 0x41])                                    // Ctrl+A, Ctrl+V, Enter
     pc_key([0x11, 0x56])
@@ -572,7 +584,6 @@ let ORCA_ZIP = regex.new("(?i)zip|extract|uitpak|uitge|pak .*uit")
 
 // Does it, and gives the sentence that Nova speaks. "\0": it was not about the plate, ask the agent.
 fn orca_run(text: str) -> str {
-    if LINUX { return "Orca Slicer bedienen kan ik op Linux nog niet." }
     let p = orca_wish(text) catch e {
         print("orca plan failed:", e)
         return "Ik begreep dat Orca-commando niet."
@@ -604,7 +615,8 @@ fn orca_do(p: OrcaPlan) -> str! {
     if same && len(wins) > 0 { h = wins[0].h }                               // the plate did not change (only slice or export): keep the open Orca
     else {
         if len(wins) > 0 && len(filter(wins, fn(w: Win) -> bool { !strings.contains(w.title, "nova_batch") })) == 0 {      // only our own throw-away project: restart, so that no save dialog appears
-            run_hidden(20.0, "taskkill", ["/IM", "orca-slicer.exe", "/F"]) catch { }
+            if LINUX { for w in wins { lx_pause(lx_window(w.h).pid, false); lx_ask("kill", ["-KILL", str(lx_window(w.h).pid)]) } }
+            else { run_hidden(20.0, "taskkill", ["/IM", "orca-slicer.exe", "/F"]) catch { } }
             sleep(2.0)
             os.removeAll(filepath.join(os.tempDir(), "orcaslicer_model")) catch { }      // else Orca asks to restore the killed session
         }
@@ -625,7 +637,7 @@ fn orca_do(p: OrcaPlan) -> str! {
     }
     if p.export {
         let there = orca_export(h, usb)?
-        return if there { reply + " G-code staat op {usb[..1]}." } else { reply + " Exporteren naar de USB-stick mislukte." }
+        return if there { reply + " G-code staat op {pick(LINUX, "de USB-stick", usb[..1])}." } else { reply + " Exporteren naar de USB-stick mislukte." }
     }
     reply
 }

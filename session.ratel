@@ -9,11 +9,12 @@ use "json"
 use "os"
 use "path/filepath"
 use "regex"
+use "slices"
 use "strings"
 use "task"
 
 let SESSION_TRIGGER = regex.new(`(?i)^\W*(?:(?:can you|could you|please|kan je|kun je|wil je)\s+)?(?:prompt|promt|pront)\w*\b|\b(?:prompt|promt|pront)\w*\b.*\b(?:session|sessie)\b`)
-let SESSION_TERMINALS = ["windowsterminal", "cmd", "powershell", "pwsh", "conhost"]
+let SESSION_TERMINALS = slices.concat(["windowsterminal", "cmd", "powershell", "pwsh", "conhost"], LX_TERMINALS)
 let SESSION_MARK = regex.new(`^[\u2800-\u28ff✳✶✻✽✢·◐◓◑◒]\s*`)      // Claude Code puts one of these in front of the terminal title
 let SESSION_ASKING = regex.new(`(?i)do you want to|esc to cancel|enter to confirm|enter to select|allow once|always allow`)
 let SESSION_WORD = regex.new(`\w+`)
@@ -22,12 +23,17 @@ let mut session_tell = fn(text: str) { print(text) }          // set by nova.rat
 
 // What a session needs from the PC. A test puts fakes here.
 let mut session_windows = pc_windows
-let mut session_front = fn() -> int { dll.of("user32.dll").call("GetForegroundWindow") }
+let mut session_front = fn() -> int { pc_act("GetForegroundWindow", []) }
 let mut session_title = session_title_real
 let mut session_focus = session_focus_real
 let mut session_waiting = session_waiting_real
 let mut session_copy = session_copy_real
-let mut session_key = pc_key
+let mut session_key = fn(keys: [int]) {
+    let exe: str = if LINUX { lx_window(lx_front()).win.exe } else { "" }
+    if LINUX && equal(keys, [0x11, 0x56]) { lx_press(lx_paste(exe)) catch e { print("keys:", e) } }
+    else if LINUX && equal(keys, [0x11, 0x09]) { lx_press(lx_next_tab(exe)) catch e { print("keys:", e) } }
+    else { pc_key(keys) }
+}
 let mut session_wait = fn(seconds: float) { sleep(seconds) }
 let mut session_watch = fn(prompt: str) { task.start(fn() { session_follow(prompt, now()) }) }
 
@@ -51,12 +57,14 @@ fn session_json(out: str) -> &json.Value! {
 }
 
 fn session_title_real(h: int) -> str {
+    if LINUX { return lx_window(h).win.title }
     let t = dll.bytes(512)
     dll.of("user32.dll").call("GetWindowTextW", h, t, 256)
     dll.text(t)
 }
 
 fn session_focus_real(h: int) -> bool {
+    if LINUX { return lx_focus(h) }
     let u = dll.of("user32.dll")
     if u.call("IsIconic", h) != 0 { u.call("ShowWindow", h, 9) }
     u.call("keybd_event", 0x12, 0, 0, 0)                                    // Alt unlocks SetForegroundWindow
@@ -90,7 +98,7 @@ fn session_find(name: str) -> int {
         for i in 0..12 {                                                    // walk the tabs until one comes round again
             let title = session_title(w.h)
             if SESSION_MARK.has(title) && session_score(name, title) >= 0.6 { return w.h }
-            if contains(seen, session_unmark(title)) || w.exe != "windowsterminal" { break }
+            if contains(seen, session_unmark(title)) || !contains(["windowsterminal", "kitty", "konsole", "gnome-terminal-server", "ghostty", "wezterm-gui"], w.exe) { break }
             push(seen, session_unmark(title))
             session_key([0x11, 0x09])                                       // Ctrl+Tab
             session_wait(0.4)
@@ -104,6 +112,7 @@ fn session_grab(a: Area) -> &camera.Picture! {
     let w = a.right - a.left
     let h = a.bottom - a.top
     if w < 1 || h < 1 { fail "nothing to see" }
+    if LINUX { return camera.decode(lx_grab(a)?)? }
     let u = dll.of("user32.dll")
     let g = dll.of("gdi32.dll")
     let screen = u.call("GetDC", 0)
@@ -135,6 +144,12 @@ fn session_grab(a: Area) -> &camera.Picture! {
 
 // Does the window show a question or a permission dialog? Enter would answer it. Read on this PC with the OCR of Windows. An error means: we do not know, so do nothing.
 fn session_waiting_real(h: int) -> bool! {
+    if LINUX {
+        let w = lx_window(h)
+        if w.pid == 0 { fail "the window is gone" }
+        let half = Area{left: w.area.left, top: (w.area.top + w.area.bottom) >> 1, right: w.area.right, bottom: w.area.bottom}
+        return SESSION_ASKING.has(redact_words(session_grab(half)?)?)
+    }
     let r = dll.bytes(16)               // RECT: left 0, top 4, right 8, bottom 12
     if dll.of("user32.dll").call("GetWindowRect", h, r) == 0 { fail "the window is gone" }
     let top = dll.get32(r, 4)
@@ -144,12 +159,12 @@ fn session_waiting_real(h: int) -> bool! {
 }
 
 fn session_copy_real(text: str) -> ! {
+    if LINUX { lx_copy_text(text)?; return }
     run_hidden(20.0, "powershell", ["-NoProfile", "-Command", "Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{base64.stdEncoding.encodeToString(bytes(text))}')))"])?
 }
 
 // Does it, and gives the sentence that Nova speaks.
 fn session_send(spoken: str) -> str {
-    if LINUX { return "Een Claude-sessie een opdracht geven kan ik op Linux nog niet." }
     session_try(spoken) catch e {
         print("task failed:", e)
         "Dat is niet gelukt."

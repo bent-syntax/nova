@@ -56,6 +56,85 @@ test "arch: programs" {
     assert pc_close("xterm") && len(pc_match("xterm")) == 0
 }
 
+test "arch: buttons by their text" {
+    lx_start("zenity", ["--forms", "--title=Naam", "--text=Wie ben je", "--add-entry=Voornaam", "--ok-label=Bewaren", "--cancel-label=Weg"])?
+    let mut h = 0
+    let end = now() + 10.0
+    while h == 0 && now() < end {
+        sleep(0.3)
+        for w in pc_windows() { if w.title == "Naam" { h = w.h } }
+    }
+    assert h != 0
+    assert ui_focus(h)?
+    sleep(1.0)
+    let page = ui_look(0, "", 60)?
+    print(page)
+    assert strings.contains(page, "button \"Bewaren\"") && strings.contains(page, " edit ")
+    let mut field = ""
+    for l in strings.split(page, "\n") { if strings.contains(l, " edit") { field = strings.fields(l)[0] } }
+    print(ui_type_text("Jan én Piet", field, false, false)?)
+    let again = ui_look(0, "", 60)?
+    assert strings.contains(again, "Jan én Piet") && strings.contains(again, "focused")
+    print(ui_type_text("Els", field, true, false)?)
+    assert strings.contains(ui_look(0, "", 60)?, "= \"Els\"")
+    let _, wrong = ui_click("Bestaat niet", false, false)
+    assert wrong != nil && strings.hasPrefix("{wrong}", "LookupError")
+    print(ui_click("Opslaan|Bewaren", false, false)?)
+    sleep(1.0)
+    assert !pc_there(h)
+}
+
+test "arch: the mouse, idle, the clipboard, pausing and windows that go back" {
+    lx_start("xterm", ["-title", "plek", "-geometry", "60x20+100+100"])?
+    sleep(1.5)
+    let mut h = 0
+    for w in pc_windows() { if w.title == "plek" { h = w.h } }
+    assert h != 0
+    let before = pc_where(h)
+    lx_ask("xdotool", ["windowmove", str(h), "500", "400"])
+    sleep(0.5)
+    assert pc_where(h).area != before.area && pc_place([before]) == 1
+    sleep(0.5)
+    print("back:", pc_where(h).area, "was", before.area)
+    assert abs(pc_where(h).area.left - before.area.left) < 3 && abs(pc_where(h).area.top - before.area.top) < 3
+    lx_copy_text("één\ntwee")?
+    assert lx_ask("xclip", ["-selection", "clipboard", "-o"]) == "één\ntwee"
+    lx_mouse(700, 700, false, false)?
+    let idle = away_idle()
+    sleep(2.0)
+    print("idle:", idle, away_idle())
+    assert idle < 1.5 && away_idle() >= 1.5
+    let pid = pc_pid(h)
+    assert abs(pc_born(pid) - now()) < 20.0 && len(filter(pc_procs(), fn(p: PcProc) -> bool { p.pid == pid && p.name == "xterm" })) == 1
+    let state = fn() -> str { strings.fields(read_file("/proc/{pid}/stat") catch { "x x x" })[2] }
+    assert pc_pause(pid, true) && state() == "T" && pc_pause(pid, false)
+    sleep(0.2)
+    assert state() != "T" && pc_close("plek")
+}
+
+test "arch: the bar and the aura" {
+    let shot = fn() -> &camera.Picture! { camera.decode(lx_grab(lx_box(0, 0, 1600, 900))?)? }
+    let at = fn(p: &camera.Picture, x: int, y: int) -> [int] { map(p.Pix[(y * p.W + x) * 3..(y * p.W + x) * 3 + 3], fn(b: byte) -> int { int(b) }) }
+    let clear = shot()?
+    let mut c = exec.command("nova", "overlay")
+    let to = c.stdinPipe()?
+    c.stderr = os.stderr
+    c.stdout = os.stdout
+    c.start()?
+    io.writeString(to, `{"state":"listen","text":"Ik luister","aura":true,"screen":0}` + "\n")?
+    sleep(4.0)
+    let with = shot()?
+    print("bar:", at(clear, 800, 20), at(with, 800, 20), "edge:", at(clear, 2, 450), at(with, 2, 450), "middle:", at(clear, 1200, 600), at(with, 1200, 600))
+    os.writeFile(env("NOVA_SHOTS") + "/bar.png", lx_grab(lx_box(500, 0, 600, 90))?, 420)?
+    assert !equal(at(clear, 800, 20), at(with, 800, 20)) && !equal(at(clear, 2, 450), at(with, 2, 450)) && equal(at(clear, 1200, 600), at(with, 1200, 600))
+    print("reads:", redact_words(with.cut(500, 0, 600, 90).size(1800, 0))?)
+    io.writeString(to, "\{\}\n")?
+    sleep(2.0)
+    assert equal(at(clear, 800, 20), at(shot()?, 800, 20))
+    to.close()?
+    c.wait()?
+}
+
 test "arch: she speaks and understands herself" {
     let v = new_voicebox()?
     let e = new_ears()?

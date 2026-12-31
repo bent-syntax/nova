@@ -4,6 +4,7 @@ use "./pc.ratel"
 use "bufio"
 use "dll"
 use "encoding/binary"
+use "glass"
 use "io"
 use "json"
 use "math"
@@ -155,12 +156,19 @@ fn overlay_strips(w: int, h: int, s: float, noise: fn() -> float) -> [Strip] {
 fn overlay_bgra(c: int) -> [float] { [float(c & 255) / 255.0, float(c >> 8 & 255) / 255.0, float(c >> 16 & 255) / 255.0, 1.0] }
 
 // ---------- text, with GDI ----------
-struct Font { dc: int, font: int, old: int }
+struct Font { dc: int, font: int, old: int, own: &glass.Font }       // own: Linux
 
 fn overlay_font(px: int, weight: int) -> Font {
+    if LINUX {
+        let f = glass.newFont(px, weight) catch e {
+            print("overlay:", e)
+            nil
+        }
+        return Font{dc: 0, font: 0, old: 0, own: f}
+    }
     let g = dll.of("gdi32.dll")
     let dc = g.call("CreateCompatibleDC", nil)
-    let mut f = Font{dc: dc, font: 0, old: 0}
+    let mut f = Font{dc: dc, font: 0, old: 0, own: nil}
     for name in ["Segoe UI Variable Text", "Segoe UI"] {
         f.font = g.call("CreateFontW", -px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 4, 0, name)      // any letters, smooth in grey
         f.old = g.call("SelectObject", dc, f.font)
@@ -174,6 +182,10 @@ fn overlay_font(px: int, weight: int) -> Font {
 }
 impl Font {
     fn close(self) {
+        if LINUX {
+            if self.own != nil { self.own.close() }
+            return
+        }
         let g = dll.of("gdi32.dll")
         g.call("SelectObject", self.dc, self.old)
         g.call("DeleteObject", self.font)
@@ -182,6 +194,7 @@ impl Font {
     fn width(self, text: str) -> int { self.fits(text, 1000000).width }
     // How many letters fit in so many pixels, and how wide the whole text is. What pill leaves in a text is always one place in UTF-16.
     fn fits(self, text: str, most: int) -> Fit {
+        if LINUX { return if self.own == nil { Fit{letters: 0, width: 0} } else { Fit{letters: self.own.fits(text, most), width: self.own.width(text)} } }
         let n = dll.bytes(4)
         let size = dll.bytes(8)
         dll.of("gdi32.dll").call("GetTextExtentExPointW", self.dc, text, len(chars(text)), most, n, nil, size)
@@ -189,6 +202,7 @@ impl Font {
     }
     // How high the small x is.
     fn x_height(self) -> int {
+        if LINUX { return if self.own == nil { 0 } else { self.own.tall() } }
         let b = dll.bytes(20)                               // GLYPHMETRICS: size 0 and 4, place 8 and 12
         let same = dll.bytes(16)                            // no turning: 1 0 0 1
         dll.put16(same, 2, 1)
@@ -198,7 +212,11 @@ impl Font {
     }
     // Draws text on a picture; base is where the letters stand on.
     fn write(self, p: &Pic, text: str, left: int, base: int, color: int) {
-        if text == "" { return }
+        if text == "" || LINUX && self.own == nil { return }
+        if LINUX {
+            for i, a in self.own.cover(text, p.w, p.h, left, base) { if a != byte(0) { p.over(i * 4, float(a) / 255.0, color) } }
+            return
+        }
         let g = dll.of("gdi32.dll")
         let bits = dll.bytes(8)
         let bmp = g.call("CreateDIBSection", nil, overlay_head(p.w, p.h), 0, bits, nil, 0)
@@ -344,18 +362,28 @@ let OVERLAY_EX = 0x80000 | 0x20 | 0x8 | 0x80 | 0x8000000    // LAYERED | TRANSPA
 let mut overlay_flags = 0x53                                // NOSIZE | NOMOVE | NOACTIVATE | SHOWWINDOW; a test leaves the last one out
 
 // One window with its own transparency for every pixel.
-struct Layer { hwnd: int, dc: int, bmp: int, bits: int, w: int, h: int, x: int, y: int }
+struct Layer { hwnd: int, dc: int, bmp: int, bits: int, w: int, h: int, x: int, y: int, pane: &glass.Pane, px: [byte], alpha: float }       // the last three: Linux
+let mut overlay_desk: &glass.Desk = nil
 
 fn new_layer() -> &Layer! {
+    if LINUX { return &Layer{hwnd: 0, dc: 0, bmp: 0, bits: 0, w: 0, h: 0, x: 0, y: 0, pane: overlay_desk.pane()?, px: [], alpha: -1.0} }
     let u = dll.of("user32.dll")
     let h = u.try("CreateWindowExW", OVERLAY_EX, "Static", nil, 0x80000000, 0, 0, 0, 0, nil, nil, nil, nil)?
     u.call("SetWindowDisplayAffinity", h, 0x11)             // WDA_EXCLUDEFROMCAPTURE
-    &Layer{hwnd: h, dc: dll.of("gdi32.dll").call("CreateCompatibleDC", nil), bmp: 0, bits: 0, w: 0, h: 0, x: 0, y: 0}
+    &Layer{hwnd: h, dc: dll.of("gdi32.dll").call("CreateCompatibleDC", nil), bmp: 0, bits: 0, w: 0, h: 0, x: 0, y: 0, pane: nil, px: [], alpha: 0.0}
 }
 impl Layer {
     fn put(mut self, px: [byte], w: int, h: int, x: int, y: int) -> ! {
         self.x = x
         self.y = y
+        if LINUX {
+            self.px = copy(px)
+            self.w = w
+            self.h = h
+            self.alpha = -1.0
+            self.pane.put(self.px, w, h, x, y)?
+            return
+        }
         if self.bmp == 0 || self.w != w || self.h != h {
             let g = dll.of("gdi32.dll")
             let bits = dll.bytes(8)
@@ -371,11 +399,23 @@ impl Layer {
         dll.poke(self.bits, px)
     }
     // Changes only a small square in it.
-    fn spot(self, px: [byte], x: int, y: int, n: int) {
+    fn spot(mut self, px: [byte], x: int, y: int, n: int) {
+        if LINUX {
+            let mut to = self.px
+            for j in 0..n { for i in 0..n * 4 { to[((y + j) * self.w + x) * 4 + i] = px[j * n * 4 + i] } }
+            if self.alpha == 1.0 { self.pane.part(1.0, x, y, n, n) catch { } }
+            return
+        }
         for j in 0..n { dll.poke(self.bits + ((y + j) * self.w + x) * 4, px[j * n * 4..(j + 1) * n * 4]) }
     }
     // Shows it, alpha is 0 to 1. Without pixels only the alpha changes.
-    fn push_out(self, alpha: float, pixels: bool) -> bool {
+    fn push_out(mut self, alpha: float, pixels: bool) -> bool {
+        if LINUX {                                          // every step draws it again there, so only steps that show
+            if self.alpha == alpha || alpha > 0.0 && alpha < 1.0 && math.abs(self.alpha - alpha) < 0.02 { return true }
+            self.alpha = alpha
+            self.pane.show(alpha) catch { return false }
+            return true
+        }
         let u = dll.of("user32.dll")
         let blend = [byte(0), byte(0), byte(overlay_round(alpha * 255.0)), byte(1)]
         if !pixels { return dll.i32(u.call("UpdateLayeredWindow", self.hwnd, nil, nil, nil, nil, nil, 0, blend, 2)) != 0 }
@@ -388,6 +428,7 @@ impl Layer {
         dll.i32(u.call("UpdateLayeredWindow", self.hwnd, nil, at, size, self.dc, dll.bytes(8), 0, blend, 2)) != 0
     }
     fn close(self) {
+        if LINUX { self.pane.close(); return }
         dll.of("user32.dll").call("DestroyWindow", self.hwnd)
         dll.of("gdi32.dll").call("DeleteDC", self.dc)
         if self.bmp != 0 { dll.of("gdi32.dll").call("DeleteObject", self.bmp) }
@@ -399,6 +440,12 @@ struct Spot { screen: Area, top: int, scale: float }        // top: of the part 
 // The monitor with this role, else the primary one.
 let mut overlay_where = fn(screen: int) -> Spot {
     let role: int = if screen == 0 { 3 } else { screen }
+    if LINUX {
+        let all = pc_monitors()
+        if len(all) == 0 { return Spot{screen: Area{left: 0, top: 0, right: overlay_desk.W, bottom: overlay_desk.H}, top: 0, scale: 1.0} }
+        let r: int = if has(all, role) { role } else if has(all, 3) { 3 } else { keys(all)[0] }
+        return Spot{screen: all[r], top: all[r].top, scale: 1.0}
+    }
     let a = pc_monitors()[role]                             // 0, 0 when it is not there
     let h = dll.of("user32.dll").call("MonitorFromPoint", dll.u32(a.left) | a.top << 32, 1)
     let b = dll.bytes(40)
@@ -547,7 +594,7 @@ fn overlay_serve(q: &task.Queue<Show>) -> ! {
             for i, a in overlay_icon(state, t - since, n) { p.over(i * 4, a, OVERLAY_COLOR[state]) }
             box.spot(p.bytes(), pill.x, pill.y, n)
             box.push_out(bl, true)
-            if cur.lock && !(there && there_text == cur.text) && t > again {
+            if !LINUX && cur.lock && !(there && there_text == cur.text) && t > again {
                 again = t + 0.5
                 if pc_locked() && overlay_lockscreen(overlay_pipe(), overlay_show_bytes(dll.peek(box.bits, box.w * box.h * 4), box.w, box.h)) {
                     there = true
@@ -569,6 +616,12 @@ fn overlay_serve(q: &task.Queue<Show>) -> ! {
         }
         if cur.state != "" && t > check {       // once a second: stay above windows that came up later; the box stays above the aura
             check = t + 1.0
+            if LINUX {
+                for a in aura { a.pane.raise()? }
+                box.pane.raise()?
+                overlay_desk.ok()?                          // the screens are gone: end, the next show starts a new one
+                continue
+            }
             u.call("SetWindowPos", box.hwnd, -1, 0, 0, 0, 0, overlay_flags)
             let mut above = box.hwnd
             for a in aura {
@@ -590,7 +643,7 @@ fn overlay_serve(q: &task.Queue<Show>) -> ! {
             box.close()
             box = nil
         }
-        while dll.i32(u.call("PeekMessageW", msg, nil, 0, 0, 1)) != 0 { u.call("DispatchMessageW", msg) }
+        while !LINUX && dll.i32(u.call("PeekMessageW", msg, nil, 0, 0, 1)) != 0 { u.call("DispatchMessageW", msg) }
     }
 }
 
@@ -606,7 +659,13 @@ fn overlay_give(q: &task.Queue<Show>, c: Show, seconds: float) -> bool {
 }
 
 fn overlay_main() -> ! {
-    if LINUX { lx_overlay()?; return }
+    if LINUX {
+        overlay_desk = glass.open() catch e {               // no X11 and no XWayland: then as notifications
+            print("overlay:", e)
+            lx_overlay()?
+            return
+        }
+    }
     let none: [Show] = []
     let q = task.newQueue(none)
     task.start(fn() {

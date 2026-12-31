@@ -1,0 +1,2 @@
+# Who sits at this computer may make a mouse and a keyboard: Nova clicks with it on desktops with Wayland. Every program of that user can do it too, as on X11.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

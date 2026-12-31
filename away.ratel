@@ -10,7 +10,7 @@ let WARN = 20.0     // time to say or do something after the warning
 
 // Seconds since the last key, click or movement of the mouse.
 let mut away_idle = fn() -> float {
-    if LINUX { return 0.0 }                 // no desktop tells it in the same way; 0 is: he is there, so she never sleeps by mistake
+    if LINUX { return lx_idle() }
     let b = dll.bytes(8)
     dll.put32(b, 0, 8)
     dll.of("user32.dll").call("GetLastInputInfo", b)

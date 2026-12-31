@@ -40,7 +40,10 @@ let mut before_monitors: {int: Area} = {}
 let mut before_places: [Placement] = []
 
 fn cpu_most(percent: int) {
-    if LINUX { return }
+    if LINUX {
+        if lx_has("powerprofilesctl") { run_hidden(10.0, "powerprofilesctl", ["set", pick(percent < 100, "power-saver", "balanced")]) catch e { print("processor:", e) } }
+        return
+    }
     for power in ["setacvalueindex", "setdcvalueindex"] {
         run_hidden(20.0, "powercfg", ["/" + power, "SCHEME_CURRENT", "SUB_PROCESSOR", "PROCTHROTTLEMAX", str(percent)]) catch e { print("processor:", e) }
     }
@@ -370,7 +373,11 @@ fn train_or_link(n: str, t: Trainer) -> str {
 
 // Asks the sign-in add-on (unlock\) to sign in. Called after the proof only. The add-on answers only while this session is locked.
 fn unlock() -> str {
-    if LINUX { return "Ontgrendelen kan ik op Linux niet." }
+    if LINUX {
+        lx_unlock()
+        for i in 0..10 { if pc_locked() { sleep(0.3) } }
+        return pick(pc_locked(), "Dit vergrendelscherm luistert niet naar mij. Gebruik je wachtwoord.", "Welkom terug.")
+    }
     let b = dll.bytes(4)
     dll.of("kernel32.dll").call("ProcessIdToSessionId", os.getpid(), b)
     let pipe = `\\.\pipe\NovaUnlock-` + str(dll.get32(b, 0))
@@ -1339,7 +1346,7 @@ fn listen_for_ever() -> ! {
 
 fn main() -> ! {
     let words = args()
-    if LINUX && contains(["webcam", "tray", "testscreen"], strings.join(words[..min(1, len(words))], "")) { fail "this part of Nova is only for Windows" }
+    if LINUX && contains(["webcam", "testscreen"], strings.join(words[..min(1, len(words))], "")) { fail "this part of Nova is only for Windows" }
     match if_empty(strings.join(words[..min(1, len(words))], ""), "listen") {
         "listen" => listen_for_ever()?,
         "cover" => cover_main(contains(words, "--listen"))?,

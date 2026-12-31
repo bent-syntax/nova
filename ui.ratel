@@ -1,10 +1,12 @@
 // Fast hands and eyes for Nova: read a window, click, type, keys, screenshot. UI Automation and SendInput. For one user at a time.
 // An error starts with its kind, as in Python ("LookupError: ..."): hands.ratel decides on that what the model sees.
 use "./base.ratel"
+use "./uilinux.ratel"
 use "./pc.ratel"
 use "./redact.ratel"
 use "./shell.ratel"
 use "bytes"
+use "access"
 use "camera"
 use "dll"
 use "errors"
@@ -328,7 +330,7 @@ fn ui_new_window(before: {int: str}, hint: str, was: int, start: float, timeout:
 
 // ---------- reading ----------
 // Something in a window. win is the window that was asked for, hwnd the one it is in: an open menu is a window of its own.
-struct UiEl { kind: str, name: str, raw: str, value: str, state: [str], rect: Area, el: &UiRef, hwnd: int, win: int, id: str, used: int }
+struct UiEl { kind: str, name: str, raw: str, value: str, state: [str], rect: Area, el: &UiRef, at: &access.Item, hwnd: int, win: int, id: str, used: int }      // el on Windows, at on Linux; without both it was read from a picture
 
 let mut ui_woken: {int: bool} = {}
 let mut ui_refs: {int: &UiEl} = {}          // number and element
@@ -465,7 +467,7 @@ fn ui_read(el: &UiRef, root: int, box: Area, term: bool) -> &UiEl! {
     let raw = el.text(55, [])?
     let r = el.area(75)?
     if r.right - r.left < 3 || r.bottom - r.top < 3 || r.right <= box.left || r.left >= box.right || r.bottom <= box.top || r.top >= box.bottom { return nil }
-    let mut e = &UiEl{kind: kind, name: "", raw: raw, value: "", state: [], rect: r, el: el, hwnd: root, win: 0, id: "", used: 0}
+    let mut e = &UiEl{kind: kind, name: "", raw: raw, value: "", state: [], rect: r, el: el, at: nil, hwnd: root, win: 0, id: "", used: 0}
     let toggles = el.cached(UI_TOGGLEP)?.num != 0
     let presses = el.cached(UI_INVOKE)?.num != 0
     if !contains(UI_SHOWN, kind) && !(strings.trimSpace(raw) != "" && (toggles || presses)) { return if kind == "scrollbar" { e } else { nil } }
@@ -499,6 +501,7 @@ fn ui_in(r: Area, x: float, y: float) -> bool { float(r.left) <= x && x <= float
 
 // All useful elements of a window, menus and dialogs first.
 fn ui_scan(h: int) -> UiScan! {
+    if LINUX { return uix_scan(h)? }
     ui_alive(h)?
     ui_answers(h, 1000)?
     if ui_yes("IsIconic", h) { fail "RuntimeError: That window is minimised. Focus it first." }
@@ -595,21 +598,8 @@ fn ui_real_look(h: int, find: str, limit: int) -> str! {
     ui_page(w, scan, numbers, find, limit)
 }
 let mut ui_look = fn(h: int, find: str, limit: int) -> str! {
-    if LINUX { return ui_linux_look(find) }
     ui_real_look(h, find, limit)?
 }
-// Linux: only which windows there are. What is in them cannot be read there.
-fn ui_linux_look(find: str) -> str {
-    let words = strings.split(strings.toLower(find), "|")
-    let front = ui_front()
-    let mut out: [str] = []
-    for i, w in pc_windows() {
-        let line = "{w.exe} \"{w.title}\"" + pick(w.h == front, " (in front)", "")
-        if find == "" || len(filter(words, fn(x: str) -> bool { strings.contains(strings.toLower(line), strings.trimSpace(x)) })) > 0 { push(out, "{i + 1} window {line}") }
-    }
-    if len(out) == 0 { "no window" } else { strings.join(out, "\n") }
-}
-
 fn ui_page(w: Win, scan: UiScan, numbers: [int], find: str, limit: int) -> str {
     let words = filter(map(strings.split(strings.toLower(find), "|"), fn(x: str) -> [str] { strings.fields(x) }), fn(x: [str]) -> bool { len(x) > 0 })
     let mut hits: [int] = []
@@ -659,8 +649,8 @@ fn ui_ocr(h: int, known: [&UiEl]) -> [&UiEl] {
     let none: [&UiEl] = []
     let p = ui_grab_window(h) catch { return none }
     let b = dll.bytes(16)
-    dll.of("dwmapi.dll").call("DwmGetWindowAttribute", h, 9, b, 16)
-    let f = pc_rect(b, 0)
+    if !LINUX { dll.of("dwmapi.dll").call("DwmGetWindowAttribute", h, 9, b, 16) }
+    let f: Area = if LINUX { lx_window(h).area } else { pc_rect(b, 0) }
     let lines = redact_ocr(p) catch e {
         print("ocr:", e)
         return none
@@ -670,7 +660,7 @@ fn ui_ocr(h: int, known: [&UiEl]) -> [&UiEl] {
         let t = ui_squash(l.text)
         if len(chars(t)) < 2 || len(filter(known, fn(e: &UiEl) -> bool { strings.toLower(e.name) == strings.toLower(t) })) > 0 { continue }
         let r = Area{left: f.left + int(l.left), top: f.top + int(l.top), right: f.left + int(l.right), bottom: f.top + int(l.bottom)}
-        push(out, &UiEl{kind: "text", name: t, raw: t, value: "", state: [], rect: r, el: nil, hwnd: h, win: h, id: "ocr {r.left / 40} {r.top / 40}", used: 0})
+        push(out, &UiEl{kind: "text", name: t, raw: t, value: "", state: [], rect: r, el: nil, at: nil, hwnd: h, win: h, id: "ocr {r.left / 40} {r.top / 40}", used: 0})
     }
     out
 }
@@ -703,7 +693,7 @@ fn ui_misread(q: str, n: str) -> bool {
 // The element was read from a picture and says this, with at most two words more: "Rewards 3".
 let mut ui_reads = fn(ref: str, name: str) -> bool {
     let hit = ui_find(ref, false) catch { return false }
-    if hit.e.el != nil { return false }
+    if hit.e.el != nil || hit.e.at != nil { return false }
     let words = fn(t: str) -> [str] { map(UI_WORD.all(strings.toLower(t)), fn(m: &regex.Match) -> str { m.text }) }
     let q = words(name)
     let n = words(hit.e.name)
@@ -741,7 +731,7 @@ fn ui_score(ref: str, e: &UiEl, edit: bool) -> float {
     if n != q {
         let whole = ui_word_at(q, n)
         let each = len(words) > 0 && len(filter(words, fn(x: str) -> bool { !ui_word_at(x, "{n} {e.kind}") })) == 0
-        if e.el == nil && ui_misread(q, n) { return 0.76 }
+        if e.el == nil && e.at == nil && ui_misread(q, n) { return 0.76 }
         if UI_NOT.has(n) != UI_NOT.has(q) || !whole && !each { return alike(q, n) * 0.7 }
         s = if strings.hasPrefix(n, q) { 0.9 } else if whole { 0.85 } else { 0.8 }
     }
@@ -768,7 +758,7 @@ fn ui_find(ref: str, edit: bool) -> UiHit! {
     let mut near_scores: [float] = []
     let front = ui_active()?.h
     for h in [front, ui_looked] {
-        if h == 0 || !ui_yes("IsWindow", h) || ui_yes("IsIconic", h) { continue }
+        if h == 0 || LINUX && !pc_there(h) || !LINUX && (!ui_yes("IsWindow", h) || ui_yes("IsIconic", h)) { continue }
         let els = ui_scan(h)?.els
         let mut best = 0.0
         let mut scores: [float] = []
@@ -821,16 +811,11 @@ fn ui_describe(ref: str, e: &UiEl) -> UiTarget {
     UiTarget{ref: ref, name: e.name, kind: e.kind, exe: w.exe, title: w.title, hwnd: w.h, password: contains(e.state, "password")}
 }
 let mut ui_target = fn(ref: str, edit: bool) -> UiTarget! {
-    if LINUX { fail "RuntimeError: on Linux Nova cannot see what is in a window. Use keys, or type without on." }
     let hit = ui_find(ref, edit)?
     ui_describe(str(hit.n), hit.e)
 }
 // The same for whatever has the keyboard now: where typed text and keys would land.
 let mut ui_focused = fn() -> UiTarget! {
-    if LINUX {
-        let w = ui_active()?
-        return UiTarget{ref: "", name: "", kind: "unknown", exe: w.exe, title: w.title, hwnd: w.h, password: false}
-    }
     ui_describe("", ui_keyboard()?)
 }
 
@@ -843,8 +828,9 @@ fn ui_control(h: int) -> int {
 }
 // el is nil when it cannot be read.
 let mut ui_keyboard = fn() -> &UiEl! {
+    if LINUX { return uix_keyboard()? }
     let h = ui_active()?.h
-    let e = ui_keyboard_el() catch { &UiEl{kind: "unknown", name: "", raw: "", value: "", state: [], rect: Area{left: 0, top: 0, right: 0, bottom: 0}, el: nil, hwnd: h, win: h, id: "", used: 0} }
+    let e = ui_keyboard_el() catch { &UiEl{kind: "unknown", name: "", raw: "", value: "", state: [], rect: Area{left: 0, top: 0, right: 0, bottom: 0}, el: nil, at: nil, hwnd: h, win: h, id: "", used: 0} }
     e.win = h
     e
 }
@@ -854,7 +840,7 @@ fn ui_keyboard_el() -> &UiEl! {
     if el == nil { fail "COMError: nothing has the keyboard" }
     let mut state: [str] = []
     if el.cached(UI_PASSWORD)?.num != 0 { push(state, "password") }
-    &UiEl{kind: ui_kind(el.num(53)?), name: ui_squash(el.text(55, [])?), raw: "", value: "", state: state, rect: Area{left: 0, top: 0, right: 0, bottom: 0}, el: el, hwnd: 0, win: 0, id: "", used: 0}
+    &UiEl{kind: ui_kind(el.num(53)?), name: ui_squash(el.text(55, [])?), raw: "", value: "", state: state, rect: Area{left: 0, top: 0, right: 0, bottom: 0}, el: el, at: nil, hwnd: 0, win: 0, id: "", used: 0}
 }
 
 // ---------- input ----------
@@ -1015,6 +1001,7 @@ fn ui_into_view(el: &UiRef) -> ! {
 struct UiSpot { x: int, y: int }
 let mut ui_click = fn(ref: str, double: bool, right: bool) -> str! {
     let e = ui_find(ref, false)?.e
+    if LINUX { return uix_click(e, double, right)? }
     if e.el == nil { return ui_ocr_click(e, double, right)? }
     ui_live(e)?
     if ui_yes("IsIconic", e.win) { ui_need_front(e.win)? }
@@ -1093,9 +1080,7 @@ fn ui_typing(cs: [str], soft: bool) -> [[byte]] {
 // ref "": where the keyboard is now.
 let mut ui_type_text = fn(raw: str, ref: str, clear: bool, soft: bool) -> str! {
     if LINUX {
-        if ref != "" || clear { fail "RuntimeError: on Linux Nova can only type where the cursor is." }
-        lx_type(raw, soft)?
-        return "typed {len(chars(raw))} characters"
+        return uix_type(raw, ref, clear, soft)?
     }
     if ref != "" {
         let hit = ui_find(ref, true)?
@@ -1413,7 +1398,7 @@ let UI_TEST_PARTS = [
     UiTestPart{cls: "STATIC", text: "mail zeb@example.com", style: 0, x: 10, y: 300, w: 300, h: 40},
 ]
 
-fn ui_fake_el(name: str) -> &UiEl { &UiEl{kind: "button", name: name, raw: name, value: "", state: [], rect: Area{left: 0, top: 0, right: 9, bottom: 9}, el: nil, hwnd: 0, win: 0, id: name, used: 0} }
+fn ui_fake_el(name: str) -> &UiEl { &UiEl{kind: "button", name: name, raw: name, value: "", state: [], rect: Area{left: 0, top: 0, right: 9, bottom: 9}, el: nil, at: nil, hwnd: 0, win: 0, id: name, used: 0} }
 
 fn ui_test_invoke(o: int) -> ! { ui_ref(o).call(3, [])? }
 let mut ui_test_object: [[byte]] = []        // stays: the object is let go later than the test
@@ -1491,7 +1476,7 @@ test "ui: buttons in a game" {
     assert len(parts) == 2 && parts[0].text == "Daily Rewards" && parts[0].right == 130.0 && parts[1].text == "Shop" && parts[1].left == 250.0
     assert ui_misread("rewards", "rewarcs") && !ui_misread("install", "uninstall") && !ui_misread("buy 100", "buy 700") && !ui_misread("accept", "except")
     let kept = ui_refs
-    let put = fn(name: str) { ui_refs = {1: &UiEl{kind: "text", name: name, raw: name, value: "", state: [], rect: Area{left: 0, top: 0, right: 9, bottom: 9}, el: nil, hwnd: 0, win: 0, id: "ocr", used: 0}} }
+    let put = fn(name: str) { ui_refs = {1: &UiEl{kind: "text", name: name, raw: name, value: "", state: [], rect: Area{left: 0, top: 0, right: 9, bottom: 9}, el: nil, at: nil, hwnd: 0, win: 0, id: "ocr", used: 0}} }
     for x in ["REWARDS!", "Rewards 3", "Rewarcs"] {
         put(x)
         assert ui_reads("1", "rewards")

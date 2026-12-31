@@ -7,6 +7,7 @@ use "./base.ratel"
 use "bufio"
 use "fmt"
 use "io"
+use "input"
 use "json"
 use "os"
 use "os/exec"
@@ -31,6 +32,10 @@ fn lx_ask(program: str, words: [str]) -> str { run_hidden(5.0, program, words) c
 fn lx_json(program: str, words: [str]) -> &json.Value { json.parse(lx_ask(program, words)) catch { json.of(nil) } }
 // Ends a program with everything that it started: hide() gave it a group of its own.
 fn lx_kill(pid: int) { run_hidden(5.0, "kill", ["-KILL", "--", "-{pid}"]) catch { } }
+
+// Typed text runs as a command in these.
+let LX_TERMINALS = ["kitty", "alacritty", "foot", "footclient", "konsole", "gnome-terminal-server", "gnome-terminal", "kgx", "ptyxis", "ghostty", "wezterm", "wezterm-gui", "xterm", "urxvt", "st", "tilix", "terminator",
+    "xfce4-terminal", "yakuake", "tmux", "zsh", "fish"]
 
 // ---------- windows ----------
 
@@ -221,6 +226,26 @@ fn lx_place(h: int, role: int) -> ! {
         _ => { lx_ask("xdotool", ["windowmove", str(h), str(s.area.left + 40), str(s.area.top + 40)]) },
     }
 }
+// Back to that place, as far as the desktop lets a window choose: a tiled one only goes back to its screen.
+fn lx_put(h: int, a: Area) {
+    let hex = fmt.sprintf("%x", h)
+    let w = a.right - a.left
+    let high = a.bottom - a.top
+    if LX_DESK == "x11" {
+        let go = fn(x: int, y: int) { lx_ask("wmctrl", ["-i", "-r", "0x" + hex, "-e", "0,{x},{y},{w},{high}"]) }
+        go(a.left, a.top)
+        sleep(0.1)
+        let got = lx_window(h).area                             // wmctrl counts the border of the window twice
+        if got.left != a.left || got.top != a.top { go(2 * a.left - got.left, 2 * a.top - got.top) }
+        return
+    }
+    let mid = fn(s: LxScreen) -> bool { s.area.left <= (a.left + a.right) / 2 && (a.left + a.right) / 2 < s.area.right && s.area.top <= (a.top + a.bottom) / 2 && (a.top + a.bottom) / 2 < s.area.bottom }
+    for s in lx_screens() {
+        if !mid(s) { continue }
+        if LX_DESK == "sway" { lx_ask("swaymsg", ["[con_id={h}] move container to output {s.name}"]) }
+        else { lx_ask("hyprctl", ["--batch", "dispatch focuswindow address:0x{hex} ; dispatch movewindow mon:{s.name} ; dispatch movewindowpixel exact {a.left} {a.top},address:0x{hex} ; dispatch resizewindowpixel exact {w} {high},address:0x{hex}"]) }
+    }
+}
 fn lx_focus(h: int) -> bool {
     lx_do(h, "focus")
     for i in 0..20 {
@@ -301,6 +326,59 @@ fn lx_type(text: str, soft: bool) -> ! {
         if p == "" { continue }
         let words: [str] = if typer == "wtype" { ["-"] } else { ["type", "--clearmodifiers", "--delay", "4", "--file", "-"] }
         lx_feed(60.0, typer, words, bytes(p))?
+    }
+}
+// A click at that place of the screens; the mouse goes back afterwards.
+fn lx_click(x: int, y: int) -> ! { lx_mouse(x, y, false, false)? }
+fn lx_mouse(x: int, y: int, double: bool, right: bool) -> ! {
+    let times: int = if double { 2 } else { 1 }
+    if env("WAYLAND_DISPLAY") != "" {
+        let all = map(lx_screens(), fn(s: LxScreen) -> Area { s.area })
+        if len(all) == 0 { fail "RuntimeError: Nova does not know where the screens are." }
+        let mut a = all[0]
+        for s in all { a = Area{left: min(a.left, s.left), top: min(a.top, s.top), right: max(a.right, s.right), bottom: max(a.bottom, s.bottom)} }
+        input.move((float(x - a.left) + 0.5) / float(a.right - a.left), (float(y - a.top) + 0.5) / float(a.bottom - a.top))?
+        sleep(0.1)
+        input.click(right, times)?
+        return
+    }
+    let was = regex.new(`x:(\d+) y:(\d+)`).first(lx_ask("xdotool", ["getmouselocation"]))
+    run_hidden(5.0, "xdotool", ["mousemove", str(x), str(y), "sleep", "0.1", "click", "--repeat", str(times), "--delay", "60", pick(right, "3", "1")])?
+    if was != nil {
+        sleep(0.2)
+        lx_ask("xdotool", ["mousemove", was.group(1), was.group(2)])
+    }
+}
+// The folder of a USB stick that is plugged in and opened, or "".
+fn lx_usb() -> str { lx_usb_in(lx_json("lsblk", ["-J", "-o", "TRAN,RM,MOUNTPOINT"]).at("blockdevices"), false) }
+fn lx_usb_in(list: &json.Value, above: bool) -> str {
+    for d in list.items() {
+        let usb = above || d.at("tran").str() == "usb"
+        let at = d.at("mountpoint").str()
+        if usb && at != "" { return at }
+        let below = lx_usb_in(d.at("children"), usb)
+        if below != "" { return below }
+    }
+    ""
+}
+fn lx_copy_text(text: str) -> ! {
+    let wayland = env("WAYLAND_DISPLAY") != ""
+    let tool: str = if wayland { "wl-copy" } else { "xclip" }
+    if !lx_has(tool) { fail "RuntimeError: The program {tool} is not installed, without it Nova cannot copy." }
+    let words: [str] = if wayland { ["--type", "text/plain;charset=utf-8"] } else { ["-selection", "clipboard"] }
+    let mut c = exec.command(tool, words...)
+    hide(mut c)
+    c.stdin = strings.newReader(text)                           // it stays behind to give the text, so nothing may wait for what it writes
+    c.run()?
+}
+// How a terminal pastes and goes to its next tab: Ctrl+V and Ctrl+Tab go to the program in it.
+fn lx_paste(exe: str) -> [str] { if contains(["xterm", "urxvt", "st"], exe) { ["shift", "insert"] } else { ["ctrl", "shift", "v"] } }
+fn lx_next_tab(exe: str) -> [str] {
+    match exe {
+        "kitty" => ["ctrl", "shift", "right"],
+        "konsole" => ["shift", "right"],
+        "gnome-terminal-server" => ["ctrl", "pagedown"],
+        _ => ["ctrl", "tab"],
     }
 }
 fn lx_scroll(direction: str, amount: int) {
@@ -456,6 +534,76 @@ fn lx_locked() -> bool {
         let session = strings.trimSpace(lx_ask("loginctl", ["show-user", str(os.getuid()), "-p", "Display", "--value"]))
         if session != "" && strings.trimSpace(lx_ask("loginctl", ["show-session", session, "-p", "LockedHint", "--value"])) == "no" { 0 } else { 1 }
     }) != 0
+}
+
+// Seconds since the last key or movement of the mouse. 0 when nobody can tell: then he counts as here, and she never sleeps by mistake.
+struct LxTouch { lock: &sync.Mutex, on: bool, since: float }
+let lx_touch = &LxTouch{lock: &sync.Mutex{}, on: false, since: 0.0}
+fn lx_idle() -> float {
+    if LX_DESK == "x11" { return (parse_float(strings.trimSpace(lx_ask("xprintidle", []))) catch { 0.0 }) / 1000.0 }
+    if LX_DESK == "hyprland" || LX_DESK == "sway" {
+        lx_touch.lock.lock()
+        if !lx_touch.on {
+            lx_touch.on = true
+            task.start(fn() {
+                lx_idle_watch() catch e { print("idle:", e) }
+                lx_touch.since = 0.0
+            })
+        }
+        lx_touch.lock.unlock()
+        let t = lx_touch.since
+        return if t == 0.0 { 0.0 } else { now() - t }
+    }
+    let gnome = lx_bus_number("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core", "org.gnome.Mutter.IdleMonitor.GetIdletime")
+    if gnome >= 0 { return float(gnome) / 1000.0 }
+    float(max(0, lx_bus_number("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver.GetSessionIdleTime"))) / 1000.0
+}
+// swayidle tells when a second went by without a touch, and when somebody is back.
+fn lx_idle_watch() -> ! {
+    let mut c = exec.command("swayidle", "-w", "timeout", "1", "echo idle", "resume", "echo back")
+    hide(mut c)
+    let out = c.stdoutPipe()?
+    c.start()?
+    let lines = bufio.newScanner(out)
+    while lines.scan() { lx_touch.since = if lines.text() == "idle" { now() - 1.0 } else { 0.0 } }
+    c.wait()?
+}
+let LX_ANSWER = regex.new(`(\d+),?\)\s*$`)
+// The number that a program on the session bus answers, or -1.
+fn lx_bus_number(who: str, path: str, method: str) -> int { lx_bus_read(lx_ask("gdbus", ["call", "--session", "--timeout", "2", "--dest", who, "--object-path", path, "--method", method])) }
+fn lx_bus_read(said: str) -> int {
+    let m = LX_ANSWER.first(said)
+    if m == nil { -1 } else { lx_number(m.group(1)) }
+}
+
+// Opens the lock. Only after the proof of who asks. KDE and GNOME listen to logind; hyprlock and swaylock open at this signal, the lockers of X11 when they end.
+fn lx_unlock() {
+    lx_ask("loginctl", ["unlock-session"])
+    let all = lx_procs()
+    for p in keys(all) {
+        if contains(["hyprlock", "swaylock"], all[p]) { lx_ask("kill", ["-USR1", str(p)]) }
+        else if contains(["i3lock", "slock", "xsecurelock"], all[p]) { lx_ask("kill", ["-TERM", str(p)]) }
+    }
+    lx_lock.at = 0.0
+}
+
+// The parent and the start (seconds since 1970) of a process; 0 when it is gone. The name in stat can hold spaces and brackets, so everything counts from the last one.
+struct LxProc { parent: int, born: float }
+fn lx_proc(pid: int) -> LxProc {
+    let all = read_file("/proc/stat") catch { "" }
+    let own = read_file("/proc/{pid}/stat") catch { "" }
+    let boot = regex.new(`(?m)^btime (\d+)`).first(all)
+    let began: int = if boot == nil { 0 } else { lx_number(boot.group(1)) }
+    lx_stat(own, began)
+}
+fn lx_stat(stat: str, boot: int) -> LxProc {
+    let f = strings.fields(stat[strings.lastIndex(stat, ")") + 1..])
+    if len(f) < 20 || boot == 0 { return LxProc{parent: 0, born: 0.0} }
+    LxProc{parent: lx_number(f[1]), born: float(boot) + float(lx_number(f[19])) / 100.0}
+}
+fn lx_pause(pid: int, on: bool) -> bool {
+    run_hidden(5.0, "kill", [pick(on, "-STOP", "-CONT"), str(pid)]) catch { return false }
+    true
 }
 
 // The screens on or off. false: this desktop cannot.
@@ -693,25 +841,12 @@ fn lx_said(text: str, pairs: [[str]]) -> str {
     t
 }
 let LX_SYSTEM = [["the user's Windows 11 laptop", "the user's Linux PC (Arch Linux)"],
-    [`Also in an app you know: click by the text on its buttons, in both languages. A click waits until that text is there, so no look or wait in between:`, `You cannot click and you cannot read what is inside a window: work with url, open, keys, type and ps. Example:`],
-    [`do(steps=[{"do":"open","name":"localsend"},{"do":"click","on":"Send|Verzenden"},{"do":"click","on":"File|Bestand"},{"do":"type","text":"C:\...\photo.jpg
-"},{"do":"click","on":"Living room"},{"do":"wait","text":"Finished|Voltooid"}], say="De foto is verstuurd.")
-Guess boldly where a button is: when it is not there, the steps stop and you see the window. But a person, a device or a file is only what the user named. Look first only when you have no idea what the window shows. You never know the titles on a page with search results: make that url the last step, you then get the page back and click the right one by its number.
-`, `do(steps=[{"do":"url","text":"https://www.youtube.com/results?search_query=..."}], say="Ik zoek het op YouTube.")
-A person, a device or a file is only what the user named. When something can only be done by clicking, say so.
-`],
-    ["there can be the front window as it is now (use those numbers, no look needed) and the steps", "there can be the steps"],
+    [`C:\...\photo.jpg`, `/home/.../photo.jpg`],
     [`{"do":"open","name":"notepad"}`, `{"do":"open","name":"text editor"}`], ["open a notepad and type", "open an editor and type"], ["open Notepad and type", "open a text editor and type"], ["in Kladblok gezet", "in de teksteditor gezet"],
-    [" , instead of clicking there)", ")"],
-    [`look [name] [text = filter]: numbered elements of the window | click on = number from the last look, or the visible text | type text [on] [clear] | keys`, `look [text = filter]: the windows that are open | type text (goes to the window in front) | keys`],
-    [`wait text = until it is visible, "A|B" = one of the two`, `wait text = until a window with that title is there`],
-    ["End with a look step only when you need another window or a filter. Prefer look to screenshot. ", "Use screenshot when you must know what a window shows. "],
     [` (Notepad: in a new empty tab)`, ""],
     ["Use ps for information about the PC and its files", "Use ps (it runs bash) for information about the PC and its files"]]
-let LX_TOOLS = [[`"look", "click", "type"`, `"look", "type"`], [`, "clear": {"type": "boolean"}, "double": {"type": "boolean"}, "right": {"type": "boolean"}`, ""], [`"on": {"type": "string"}, "to": {"type": "string"}, "screen"`, `"to": {"type": "string"}, "screen"`],
-    [`Run a PowerShell script and get its text output. Ordinary commands run at once; dangerous ones (admin rights, deleting, overwriting, installing, network) ask the user first.`,
-     `Run a bash script on Arch Linux and get its text output. One plain command that only shows something runs at once (ls, df, free, ps aux, pacman -Q, sensors, date); everything else asks the user first. Never with sudo.`],
-    ["Only when look is not enough.", "The only way to see what a window shows."]]
+let LX_TOOLS = [[`Run a PowerShell script and get its text output. Ordinary commands run at once; dangerous ones (admin rights, deleting, overwriting, installing, network) ask the user first.`,
+     `Run a bash script on Arch Linux and get its text output. One plain command that only shows something runs at once (ls, df, free, ps aux, pacman -Q, sensors, date); everything else asks the user first. Never with sudo.`]]
 
 // ---------- tests: with what the programs really write ----------
 test "linux: windows" {

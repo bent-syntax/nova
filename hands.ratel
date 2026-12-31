@@ -22,6 +22,7 @@ use "net/http"
 use "os"
 use "path/filepath"
 use "regex"
+use "slices"
 use "strings"
 use "sync"
 use "syscall"
@@ -79,8 +80,7 @@ fn hands_status(text: str, screen: int) {
 }
 
 // ---------- rules ----------
-let HANDS_SHELLS = ["windowsterminal", "cmd", "powershell", "pwsh", "conhost", "openconsole", "powershell_ise", "wt", "bash", "mintty", "ubuntu", "wsl", "putty",
-    "kitty", "alacritty", "foot", "footclient", "konsole", "gnome-terminal-server", "gnome-terminal", "kgx", "ptyxis", "ghostty", "wezterm", "wezterm-gui", "xterm", "urxvt", "st", "tilix", "terminator", "xfce4-terminal", "yakuake", "tmux", "zsh", "fish"]        // typed text runs as a command here
+let HANDS_SHELLS = slices.concat(["windowsterminal", "cmd", "powershell", "pwsh", "conhost", "openconsole", "powershell_ise", "wt", "bash", "mintty", "ubuntu", "wsl", "putty"], LX_TERMINALS)        // typed text runs as a command here
 let HANDS_SYSTEM = ["regedit", "mmc", "sechealthui", "taskmgr", "consent"]          // these change Windows itself
 let HANDS_CLAUDE = shell_re(`[\u2800-\u28ff✳✶✻✽✢·◐◓◑◒]\s`)                        // a Claude Code session: what is typed there is a prompt
 let HANDS_AGENTS = ["code", "code-oss", "codium", "vscodium", "zed", "zeditor", "cursor", "claude", "devenv", "pycharm64", "idea64"]    // a prompt or a terminal in here can do anything as well
@@ -200,7 +200,7 @@ fn hands_guard(kind: str, raw: str, w: Win, el: UiTarget, right: bool) -> ! {
             }
             return
         }
-        if HANDS_HOTKEYS.has(what) || LINUX && (HANDS_DESKTOP.has(what) || HANDS_PRESS.has(what) && hands_typed_in != w.h) {       // nobody can see here which button has the keyboard
+        if HANDS_HOTKEYS.has(what) || LINUX && (HANDS_DESKTOP.has(what) || HANDS_PRESS.has(what) && el.kind == "unknown" && hands_typed_in != w.h) {       // nobody can see here which button has the keyboard
             hands_ask("Mag ik {what} indrukken in {where}?", "")?
             return
         }

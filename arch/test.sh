@@ -19,6 +19,9 @@ printf '#!/bin/sh\ncase "$*" in *Display*) echo 1;; *LockedHint*) cat %s/fake/lo
 export PATH=$PWD/fake:$PATH
 (cd "$HOME" && exec xterm > /dev/null 2>&1) & sleep 2
 
+step 'the addons of Ratel'
+[ -z "${RATEL_SOURCE:-}" ] || (cd "$RATEL_SOURCE" && timeout 200 go test -count=1 ./addon/bus ./addon/access ./addon/glass ./addon/tray ./addon/input 2>&1 | grep -v '^=== ' | head -60; exit "${PIPESTATUS[0]}") || bad=1
+
 step 'the checks on the desktop'
 export NOVA_SHOTS=$PWD/fake
 magick -size 900x200 xc:white -fill black -font DejaVu-Sans -pointsize 20 -annotate +30+60 'Plain words stay' -annotate +30+130 'mail jan.peeters@example.com' fake/light.png

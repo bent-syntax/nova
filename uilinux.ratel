@@ -1,0 +1,183 @@
+// What is in the windows on Linux, for ui.ratel: the same elements, numbers and rules as on Windows. The programs tell it over the accessibility bus (the addon access),
+// and what tells nothing, such as a game, is read from its picture.
+use "./base.ratel"
+use "./linux.ratel"
+use "./pc.ratel"
+use "./ui.ratel"
+use "access"
+use "regex"
+use "strings"
+use "sync"
+
+let mut uix_the_desk: &access.Desk = nil
+let mut uix_lock = sync.Mutex{}
+fn uix_desk() -> &access.Desk! {
+    uix_lock.lock()
+    let mut err: error = nil
+    if uix_the_desk == nil {
+        let d, bad = access.open()
+        uix_the_desk = d
+        err = bad
+    }
+    uix_lock.unlock()
+    if err != nil { fail "RuntimeError: {err}" }
+    uix_the_desk.OnScreen = LX_DESK == "x11"
+    uix_the_desk
+}
+
+// The window itself first, then its menus and dialogs that are a window of their own.
+fn uix_roots(w: LxWin) -> [&access.Item]! {
+    let d = uix_desk()?
+    let mut all = d.windows(w.pid)
+    if len(all) == 0 { all = filter(d.windows(0), fn(i: &access.Item) -> bool { i.name != "" && i.name == w.win.title }) }       // a program in a box has another number
+    if len(all) == 0 { return all }
+    let mut main = -1
+    for n, i in all { if main < 0 && i.name == w.win.title { main = n } }
+    for n, i in all { if main < 0 && i.active { main = n } }
+    if main < 0 { main = 0 }
+    let titles = map(lx_windows(), fn(x: LxWin) -> str { x.win.title })
+    let mut out = [all[main]]
+    for n, i in all { if n != main && i.shown && !contains(titles, i.name) { push(out, i) } }
+    out
+}
+
+fn uix_scan(h: int) -> UiScan! {
+    let w = lx_window(h)
+    if w.pid == 0 { fail "LookupError: That window is closed." }
+    let mut out: [&UiEl] = []
+    let mut whole = true
+    let mut page = false
+    let roots = uix_roots(w) catch e {
+        print("elements:", e)
+        []
+    }
+    let web = regex.new(`chrom|firefox|librewolf|brave|vivaldi|edge|opera|zen`).has(w.win.exe)
+    for r in roots {
+        let mut items: [&access.Item] = []
+        let mut all = false
+        for round in 0..2 {
+            let found, done = r.all(UI_BUDGET)
+            items = found
+            all = done
+            if !web || round == 1 || len(filter(items, fn(i: &access.Item) -> bool { i.kind == "document" })) > 0 { break }
+            sleep(0.6)                                          // a browser fills its page in after the first question
+        }
+        whole = whole && all
+        for i in items {
+            let e = uix_read(i, w)
+            if e == nil { continue }
+            page = page || e.kind == "document"
+            if len(out) > 0 {
+                let row = out[len(out) - 1]
+                if e.name != "" && row.name == e.name && (row.kind == "text" || e.kind == "text") {          // the text in a button is that button
+                    if e.kind == "text" { continue }
+                    pop(out)
+                }
+            }
+            push(out, e)
+        }
+    }
+    if !web && ui_bare(out, w.win.title) { for e in ui_ocr(h, out) { push(out, e) } }
+    UiScan{els: out, all: whole, no_page: web && !page}
+}
+// A useful element, or nil.
+fn uix_read(i: &access.Item, w: LxWin) -> &UiEl {
+    if !contains(UI_SHOWN, i.kind) || i.right - i.left < 3 || i.bottom - i.top < 3 { return nil }
+    let mut r = Area{left: i.left, top: i.top, right: i.right, bottom: i.bottom}
+    if !uix_the_desk.OnScreen { r = Area{left: r.left + w.area.left, top: r.top + w.area.top, right: r.right + w.area.left, bottom: r.bottom + w.area.top} }
+    let mut e = &UiEl{kind: i.kind, name: ui_squash(if_empty(i.name, i.help)), raw: i.name, value: "", state: [], rect: r, el: nil, at: i, hwnd: w.win.h, win: w.win.h, id: i.id(), used: 0}
+    if contains(["edit", "document", "combobox", "slider", "spinner", "progressbar"], i.kind) { e.value = UI_JUNK.sub(i.value(1500), "") }
+    if e.name == "" && i.kind == "text" {
+        e.name = ui_squash(i.value(500))
+        e.raw = i.name
+    }
+    if e.name == "" && e.value == "" && !contains(["edit", "document", "combobox", "checkbox", "slider"], i.kind) { return nil }
+    if !i.enabled { push(e.state, "disabled") }
+    if i.checked { push(e.state, "checked") }
+    if i.selected { push(e.state, "selected") }
+    if i.focused { push(e.state, "focused") }
+    if i.password { push(e.state, "password") }
+    e
+}
+
+// The numbers are a snapshot: never act on something that meanwhile became something else.
+fn uix_live(e: &UiEl) -> ! {
+    ui_alive(e.hwnd)?
+    e.at.look() catch { fail "LookupError: \"{e.name}\" is no longer there. Look again." }
+    if e.at.name != e.raw { fail "LookupError: That element changed from \"{e.name}\" to \"{ui_clip(ui_squash(e.at.name), 80)}\". Look again." }
+    if !e.at.enabled { fail "RuntimeError: \"{e.name}\" is disabled." }
+}
+
+fn uix_click(e: &UiEl, double: bool, right: bool) -> str! {
+    let how: str = if double { "double-clicked" } else if right { "right-clicked" } else { "clicked" }
+    if e.at == nil {
+        ui_alive(e.hwnd)?
+        if lx_front() != e.win && !lx_focus(e.win) { fail "RuntimeError: That window does not come to the front." }
+        if !ui_ocr_there(e) { fail "LookupError: \"{e.name}\" is no longer there. Look again." }
+        lx_mouse(pc_half(e.rect.left + e.rect.right), pc_half(e.rect.top + e.rect.bottom), double, right)?
+        return "{how} the text \"{ui_clip(e.name, 80)}\""
+    }
+    uix_live(e)?
+    let mut done = false
+    if !double && !right && !contains(["edit", "document", "text"], e.kind) { done = e.at.press()? }
+    if !done {
+        e.at.show()
+        if lx_front() != e.win && !lx_focus(e.win) { fail "RuntimeError: That window does not come to the front." }
+        e.at.look()?
+        let r = uix_read(e.at, lx_window(e.win))
+        if r == nil { fail "RuntimeError: \"{e.name}\" is not visible now. Look again." }
+        lx_mouse(pc_half(r.rect.left + r.rect.right), pc_half(r.rect.top + r.rect.bottom), double, right)?
+    }
+    "{how} {e.kind} \"{ui_clip(e.name, 80)}\""
+}
+
+// What has the keyboard. kind "unknown": this program does not tell.
+fn uix_keyboard() -> &UiEl! {
+    let h = lx_front()
+    if h == 0 { fail "RuntimeError: No window is in front (the PC may be locked)." }
+    let w = lx_window(h)
+    let none = &UiEl{kind: "unknown", name: "", raw: "", value: "", state: [], rect: w.area, el: nil, at: nil, hwnd: h, win: h, id: "", used: 0}
+    for r in uix_roots(w) catch { return none } {
+        let items, _ = r.all(UI_BUDGET)
+        for n in 0..len(items) {                                // the deepest one
+            let i = items[len(items) - 1 - n]
+            if i.focused {
+                let e = uix_read(i, w)
+                return if e != nil { e } else { &UiEl{kind: i.kind, name: ui_squash(i.name), raw: i.name, value: "", state: [], rect: w.area, el: nil, at: i, hwnd: h, win: h, id: i.id(), used: 0} }
+            }
+        }
+    }
+    none
+}
+
+fn uix_type(raw: str, ref: str, clear: bool, soft: bool) -> str! {
+    if ref != "" {
+        let e = ui_find(ref, true)?.e
+        if e.at == nil { fail "RuntimeError: \"{e.name}\" is only text in the picture. Click there first, then type without on." }
+        uix_live(e)?
+        if lx_front() != e.win && !lx_focus(e.win) { fail "RuntimeError: That window does not come to the front." }
+        e.at.focus()
+        let there = fn() -> bool {
+            e.at.look() catch { return false }
+            e.at.focused
+        }
+        if !ui_wait(there, 0.5, 0.05) {
+            uix_click(e, false, false)?
+            if !ui_wait(there, 0.7, 0.05) { fail "RuntimeError: Could not put the cursor in \"{e.name}\", nothing typed." }
+        }
+    }
+    let into = uix_keyboard()?
+    if clear {
+        if !ui_editable(into) { fail "RuntimeError: The focus is on {into.kind} \"{into.name}\", not on a text field: nothing cleared or typed." }
+        for c in [["ctrl", "home"], ["ctrl", "shift", "end"], ["delete"]] { lx_press(c)? }
+    }
+    let text = ui_typable(raw)
+    lx_type(text, soft)?
+    let mut said = "typed {len(chars(text))} characters in {into.kind}"
+    if into.name != "" { said += " \"{ui_clip(into.name, 80)}\"" }
+    if into.at == nil || contains(into.state, "password") || !ui_editable(into) { return said }
+    let flat = UI_BLANK.sub(text, "")
+    let shows = fn() -> bool { strings.contains(UI_BLANK.sub(into.at.value(100000), ""), flat) }
+    if !strings.hasSuffix(text, "\n") && !ui_wait(shows, 1.0 + float(len(text)) / 1500.0, 0.05) { said += " (the field shows something else, check it)" }
+    said
+}

@@ -9,6 +9,7 @@ use "os/exec"
 use "path/filepath"
 use "regex"
 use "runtime"
+use "slices"
 use "strings"
 use "sync"
 
@@ -82,6 +83,7 @@ fn pc_role(name: str, flags: int) -> int {
 
 // The program of a process: small letters, without folder and .exe. "" when it cannot be asked.
 fn pc_exe(pid: int) -> str {
+    if LINUX { return lx_exe(pid, "") }
     let k = dll.of("kernel32.dll")
     let h = k.call("OpenProcess", 0x1000, false, pid)       // PROCESS_QUERY_LIMITED_INFORMATION
     if h == 0 { return "" }
@@ -415,7 +417,11 @@ fn pc_placements() -> [Placement] { map(pc_windows(), fn(w: Win) -> Placement { 
 
 // Puts windows that moved back where pc_placements saw them. Gives how many.
 fn pc_place(saved: [Placement]) -> int {
-    if LINUX { return 0 }                                   // there the desktop remembers it
+    if LINUX {
+        let moved = filter(saved, fn(s: Placement) -> bool { let w = lx_window(s.h); w.pid != 0 && w.area != s.area })
+        for s in moved { lx_put(s.h, s.area) }
+        return len(moved)
+    }
     let u = dll.of("user32.dll")
     let mut n = 0
     for s in saved {
@@ -436,16 +442,26 @@ fn pc_place(saved: [Placement]) -> int {
 
 // ---------- pausing programs for the false sleep ----------
 // Steam, torrents and the cloud keep their downloads going. frozen.json: [[process, start time in seconds]], the same as Python makes.
-let PC_KEEP = ["python", "pythonw", "nova", "ratel", "explorer", "claude", "node", "windowsterminal", "cmd", "powershell", "pwsh", "conhost", "openconsole", "ssh",
+let PC_KEEP = slices.concat(["python", "pythonw", "nova", "ratel", "explorer", "claude", "node", "windowsterminal", "cmd", "powershell", "pwsh", "conhost", "openconsole", "ssh",
                "tailscale", "tailscale-ipn", "textinputhost", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "applicationframehost",
-               "taskmgr", "dwm", "steam", "steamwebhelper", "qbittorrent", "utorrent", "onedrive", "dropbox"]
+               "taskmgr", "dwm", "steam", "steamwebhelper", "qbittorrent", "utorrent", "onedrive", "dropbox",
+               "plasmashell", "gnome-shell", "kwin_wayland", "xwayland", "xorg", "hyprland", "sway", "claude-desktop"], LX_TERMINALS)
 
 struct PcProc { pid: int, parent: int, name: str }
 
 fn pc_procs() -> [PcProc] {
     if LINUX {
         let all = lx_procs()
-        return map(keys(all), fn(p: int) -> PcProc { PcProc{pid: p, parent: 0, name: all[p]} })
+        let mut up: {int: int} = {}
+        for p in keys(all) { up[p] = lx_proc(p).parent }
+        let mut shows: {int: str} = {}
+        for w in lx_windows() { shows[w.pid] = w.win.exe }
+        return map(keys(all), fn(p: int) -> PcProc {        // a helper of a program has the name of the window that it works for
+            let mut at = p
+            for i in 0..50 { if at > 1 && !has(shows, at) { at = up[at] } }
+            let name: str = if at > 1 { shows[at] } else { all[p] }
+            PcProc{pid: p, parent: up[p], name: name}
+        })
     }
     let k = dll.of("kernel32.dll")
     let mut out: [PcProc] = []
@@ -463,6 +479,7 @@ fn pc_procs() -> [PcProc] {
 }
 // When a process started, in seconds since 1970. 0 when it cannot be asked.
 fn pc_born(pid: int) -> float {
+    if LINUX { return lx_proc(pid).born }
     let k = dll.of("kernel32.dll")
     let h = k.call("OpenProcess", 0x1000, false, pid)
     if h == 0 { return 0.0 }
@@ -495,25 +512,24 @@ fn pc_to_pause(ws: [Win], procs: [PcProc], family: [str]) -> [PcProc] {
 
 // Pauses every program that has a window (all its processes) and moves its memory to the disk. pc_thaw undoes it.
 fn pc_freeze_apps() -> int {
-    if LINUX { return 0 }
     let procs = pc_procs()
     pc_freeze(pc_to_pause(pc_windows(), procs, pc_family(procs)))
 }
 fn pc_freeze(procs: [PcProc]) -> int {
     pc_thaw()                                                               // what is paused already would be paused twice and go on once: frozen for ever
-    let k = dll.of("kernel32.dll")
     let done = json.list()
     write_file(home("frozen.json"), done.text()) catch e { print("frozen.json:", e) }       // also without a program to pause: after a crash it tells that the processor is still slow
     let mut n = 0
     for p in procs {
         let born = pc_born(p.pid)
-        if born == 0.0 || pc_exe(p.pid) != p.name { continue }              // gone, or not ours to pause
+        if born == 0.0 || !LINUX && pc_exe(p.pid) != p.name { continue }              // gone, or not ours to pause
         done.add([float(p.pid), born])
         n += 1
         let file = home("frozen.json")
         write_file(file + ".tmp", done.text()) catch { continue }           // listed before pausing, replaced at once: a crash halfway can still be undone
         os.rename(file + ".tmp", file) catch { continue }
-        if !pc_pause(p.pid, true) { continue }
+        if !pc_pause(p.pid, true) || LINUX { continue }
+        let k = dll.of("kernel32.dll")
         let h = k.call("OpenProcess", 0x0100 | 0x0400, false, p.pid)        // SET_QUOTA | QUERY_INFORMATION
         if h != 0 {
             dll.of("psapi.dll").call("EmptyWorkingSet", h)
@@ -523,6 +539,7 @@ fn pc_freeze(procs: [PcProc]) -> int {
     n
 }
 fn pc_pause(pid: int, on: bool) -> bool {
+    if LINUX { return lx_pause(pid, on) }
     let k = dll.of("kernel32.dll")
     let h = k.call("OpenProcess", 0x0800, false, pid)       // SUSPEND_RESUME
     if h == 0 { return false }
