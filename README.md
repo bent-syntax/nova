@@ -145,6 +145,10 @@ One program, `nova.exe`. Some parts run as a process of their own: `nova.exe cov
 | `pc` `screens` `mics` `cover` `overlay` `away` | windows, screens, microphones, the black screen, the status box, leaving the room |
 | `face` `phone` `webcam` | the face phone, the phone app, the phone as webcam |
 
+## Linux
+
+The same sources also build on Linux. `LINUX` and `SSH` are in `base.ratel`; a function that needs Windows starts with `if LINUX { return lx_... }`, and everything `lx_` is in `linux.ratel`. `ratel check nova.ratel` on Windows also checks that code. `arch/` holds the package for Arch, `nova-setup`, the service and `test.sh`, that GitHub runs on a clean Arch after every push.
+
 ## The stand under her face
 
 A LEGO EV3 turns, leans and tilts the face phone. `cd stand`, then `python stand.py nova`: it asks to set the arm upright, measures once how far the arm can lean, and then moves (not with a battery below 6.8 volt) with the status of the face and toward the user. `face_show` and `face_look` in `face.ratel` send it (UDP, 127.0.0.1:18772) what the phone gets; without the stand nobody listens. She turns at most 150 degrees to each side, unless the user says "full tracking" (then never with a cable plugged in). When she loses the user she stays 4 seconds, or goes on at once in the direction where they walked, and searches in steps, because she knows no face while she turns. `python train.py` (folder `stand`): she tries her moves at several speeds, the laptop camera measures the shaking, and the best is kept (`TRAINED`). The tool `body` (`hands.ratel`) lets her move herself when the user asks; the stand answers over the same link. After 2 quiet minutes (`REST`) she goes to the start position and lets the motors go; a motor that then slips holds again. The other commands and all settings are in `stand/stand.py`. Checks without a brick: `python stand/stand.py test`, `python stand/test_calibrate.py`, `python stand/test_nova.py`, `python stand/test_train.py` (run the last three in the folder `stand`).

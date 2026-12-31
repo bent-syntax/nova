@@ -90,7 +90,13 @@ fn ears_model(big: bool) -> str { if big { whisper.large } else { whisper.turbo 
 // every processor (0.2 s). Of one short word it can make "yeah", which it also hears in a cough, or Russian. Then the small Whisper has the last word.
 let EARS_ODD = regex.new(`(?i)^\W*(?:(?:yeah|yep|oh|me|m+|u+h+m?|h+m+)\W*)*$|[\x{0370}-\x{1DFF}\x{2E80}-\x{FFEF}]`)
 let EARS_HEI = regex.new(`(?i)\bh[eéi]{1,3}\s?nov(?:a|er)\b`)
-fn ears_spell(t: str) -> str { EARS_HEI.sub(regex.new(`(?i)стоп`).sub(t, "Stop"), "Hey Nova") }
+let EARS_GLUED = regex.new(`(?i)\b(volume|geluid|muziek|licht|lamp|lampen|scherm|schermen)(omlaag|omhoog|zachter|harder|stiller|luider|uit|aan|dicht)\b`)       // "Volumeomlaag"
+fn ears_spell(t: str) -> str { EARS_GLUED.sub(EARS_HEI.sub(regex.new(`(?i)стоп`).sub(t, "Stop"), "Hey Nova"), "$1 $2") }
+test "ears: what Parakeet writes in another way" {
+    for x in [["Heinova", "Hey Nova"], ["Heenover.", "Hey Nova."], ["Стоп!", "Stop!"], ["Volumeomlaag.", "Volume omlaag."], ["Hé Nova, lampuit", "Hey Nova, lamp uit"], ["Muziek uitzoeken", "Muziek uitzoeken"], ["Schermafdruk", "Schermafdruk"]] { assert ears_spell(x[0]) == x[1] }
+    for x in ["", "Yeah.", "Yeah? Mm-hmm.", "Me.", "Ноар."] { assert EARS_ODD.has(x) }
+    for x in ["Ja.", "Nee.", "Stop.", "Oh ja, doe maar.", "Één café…"] { assert !EARS_ODD.has(x) }
+}
 fn ears_linux() -> &Ears! {
     let mut e = ears_with(nil, whisper.open(whisper.small)?)
     let long = speech.load()?

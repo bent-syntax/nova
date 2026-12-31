@@ -36,13 +36,15 @@ volume() { pactl get-sink-volume speaker | grep -o '[0-9]*%' | head -1; }
 say() { PULSE_SINK=room timeout -s QUIT -k 5 40 fake/speak "$@" 2>&1 | head -40; }
 ask() {   # her name, and the command as soon as she shows that she listens
     : > fake/shown; say 'Hey Nova.'
-    for i in $(seq 20); do [ -s fake/shown ] && break; sleep 0.5; done
+    for i in $(seq 20); do grep -q luister fake/shown && break; sleep 0.5; done
     say "$1"; sleep 10
 }
-v=$(volume); ask 'Volume omlaag.'
-cat fake/shown; echo "volume: $v, then $(volume)"; [ "$v" != "$(volume)" ] || { echo 'FAILED: she did not do it'; bad=1; }
+for round in 1 2 3; do
+    v=$(volume); ask 'Volume omlaag.'; cat fake/shown
+    echo "volume: $v, then $(volume)"; [ "$v" != "$(volume)" ] || { echo 'FAILED: she did not do it'; bad=1; }
+done
 echo yes > fake/locked; sleep 2; v=$(volume); ask 'Volume omlaag.'
-echo "locked: $v, then $(volume)"; [ "$v" = "$(volume)" ] || { echo 'FAILED: she obeys on a locked PC'; bad=1; }
+echo "locked: $v, then $(volume)"; [ "$v" = "$(volume)" ] && grep -q 'vergrendeld' fake/nova.log || { echo 'FAILED: a locked PC'; bad=1; }
 echo no > fake/locked
 [[ $(timeout 5 nova 2>&1) == *'already runs'* ]] || { echo 'FAILED: a second Nova starts'; bad=1; }
 kill -0 $nova || { echo 'FAILED: Nova stopped'; bad=1; }
