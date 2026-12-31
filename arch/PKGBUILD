@@ -40,6 +40,7 @@ package() {
     install -Dm644 nova/data/reel.js "$pkgdir/usr/share/nova/reel.js"
     install -Dm644 -t "$pkgdir/usr/share/nova" nova/nova.ico nova/nova-off.ico
     install -Dm644 -t "$pkgdir/usr/share/nova/stand" nova/stand/*.py
+    install -Dm644 -t "$pkgdir/usr/share/gnome-shell/extensions/nova@bent-syntax.github.io" nova/arch/gnome/*
     cd nova/arch
     install -Dm644 nova-tray.service "$pkgdir/usr/lib/systemd/user/nova-tray.service"
     install -Dm644 nova-webcam.service "$pkgdir/usr/lib/systemd/user/nova-webcam.service"

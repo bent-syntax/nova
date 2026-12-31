@@ -203,6 +203,20 @@ test "arch: the phone as webcam" {
     os.setenv("NOVA_DATA", was)?
 }
 
+test "arch: she speaks and understands herself" {
+    let v = new_voicebox()?
+    let e = new_ears()?
+    for x in ["Verplaats dat venster naar het grote scherm.", "Hoe laat is het?", "Stop.", "Ja."] {
+        let pcm = v.make(x)?
+        let mut a: [f32] = []
+        let n = int(float(len(pcm)) * 16000.0 / float(v.rate))
+        for i in 0..n { push(a, f32(float(pcm[int(float(i) * float(v.rate) / 16000.0)]) / 32768.0)) }
+        let t = now()
+        let w = e.hear(a, listen_all([]))?
+        print("{now() - t:.1} s |", x, "|", w.text, "|", w.lang)
+    }
+}
+
 test "arch: his voice and a sound in a call" {
     let dir = os.mkdirTemp("", "nova-call")?
     let was = os.getenv("NOVA_DATA")
@@ -233,6 +247,8 @@ test "arch: his voice and a sound in a call" {
     }
     let mut voice = exec.command("sh", "-c", "ffmpeg -loglevel error -f lavfi -i sine=440:duration=40 -ac 1 -ar 48000 -f s16le - | pacat --device=room --rate=48000 --channels=1 --format=s16le")
     voice.start()?
+    sleep(4.0)
+    print("a call:", call_apps(), lx_ask("sh", ["-c", "pactl list source-outputs | grep -i 'process.binary\\|application.name'"]))
     assert face_until(fn() -> bool { call_mix.on })
     let first = loud(3)?
     call_hear(json.object().set("play", "piep.wav"))
@@ -246,18 +262,4 @@ test "arch: his voice and a sound in a call" {
     sleep(3.0)
     assert face_until(fn() -> bool { !call_mix.on })     // the microphone is free again after the call
     os.setenv("NOVA_DATA", was)?
-}
-
-test "arch: she speaks and understands herself" {
-    let v = new_voicebox()?
-    let e = new_ears()?
-    for x in ["Verplaats dat venster naar het grote scherm.", "Hoe laat is het?", "Stop.", "Ja."] {
-        let pcm = v.make(x)?
-        let mut a: [f32] = []
-        let n = int(float(len(pcm)) * 16000.0 / float(v.rate))
-        for i in 0..n { push(a, f32(float(pcm[int(float(i) * float(v.rate) / 16000.0)]) / 32768.0)) }
-        let t = now()
-        let w = e.hear(a, listen_all([]))?
-        print("{now() - t:.1} s |", x, "|", w.text, "|", w.lang)
-    }
 }

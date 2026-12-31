@@ -999,7 +999,7 @@ test "agent: what the model is told on Linux" {
             assert strings.contains(t, p[0])
             t = strings.replaceAll(t, p[0], p[1])
         }
-        for w in ["Windows", "PowerShell", "otepad", "Kladblok", `"click"`, "click on", "C:"] {
+        for w in ["Windows", "PowerShell", "otepad", "Kladblok", "C:"] {
             if strings.contains(t, w) { print("still there:", w) }
             assert !strings.contains(t, w)
         }

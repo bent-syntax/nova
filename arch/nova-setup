@@ -42,6 +42,8 @@ elif [ -t 0 ] && [ ! -e /etc/modules-load.d/nova-camera.conf ]; then
     echo v4l2loopback | sudo tee /etc/modules-load.d/nova-camera.conf > /dev/null && sudo modprobe v4l2loopback || echo "That did not work. Run nova-setup again when you want it."
 fi
 
+if command -v gnome-extensions > /dev/null; then gnome-extensions enable nova@bent-syntax.github.io 2> /dev/null || echo "GNOME: log out and in, then run nova-setup again, so Nova can see your windows."; fi
+
 command -v claude > /dev/null || [ -x "$HOME/.local/bin/claude" ] || echo "Claude Code is not here yet. Without it Nova only knows her fixed commands. See https://claude.com/claude-code, and sign in once by running: claude"
 if [ "${1:-}" != --no-start ]; then
     systemctl --user daemon-reload

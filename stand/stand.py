@@ -21,12 +21,36 @@ All angles are stand degrees unless the name says motor.
 import ctypes
 import json
 import math
-import msvcrt
 import os
 import socket
 import struct
 import sys
 import time
+
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    import msvcrt
+else:
+    import atexit
+    import select
+    import subprocess
+    import termios
+    import tty
+
+    class msvcrt:
+        """The keys of the window, with the names that Windows has for it."""
+        @staticmethod
+        def kbhit():
+            if not hasattr(msvcrt, "was"):
+                msvcrt.was = termios.tcgetattr(0)
+                atexit.register(termios.tcsetattr, 0, termios.TCSADRAIN, msvcrt.was)
+                tty.setcbreak(0)
+            return bool(select.select([0], [], [], 0)[0])
+
+        @staticmethod
+        def getwch():
+            k = os.read(0, 8).decode("utf8", "replace")
+            return ({"\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "\x1b[5~": "page up", "\x1b[6~": "page down"}.get(k, "?") if len(k) > 1 and k[0] == "\x1b" else k[:1].replace("\n", "\r"))
 
 # ---------- settings ----------
 
@@ -750,6 +774,9 @@ def key(question, keys, keeper):
 
 def drop_link():
     """Windows sometimes keeps the link of an earlier program, and the brick takes only one. True when Windows dropped it."""
+    if not WINDOWS:
+        return subprocess.run(["bluetoothctl", "disconnect", BRICK], capture_output=True).returncode == 0
+
     class Search(ctypes.Structure):
         _fields_ = [("size", ctypes.c_uint32)]
     radio, got = ctypes.c_void_p(), ctypes.c_uint32()
@@ -897,6 +924,8 @@ def pressed():
         return ARROWS.get(msvcrt.getwch(), "?")
     if k == "\x03":
         raise KeyboardInterrupt
+    if k in KEYS:
+        return k
     return k.lower()
 
 
@@ -1121,9 +1150,18 @@ def nova(brick, ask=input, key=key, pressed=pressed, hear=None, answer=None):
         print(f"\r{what:26} turn {turn:6.1f}  lean {lean:5.1f}  tilt {tilt:5.1f}  lean motor {keeper.load:3.0f} %  ", end="", flush=True)
 
 
+TOLD = []
+
+
 def tell_tray(name):
     """The icon next to the clock (tray.ratel) sees this name until the program ends."""
-    ctypes.WinDLL("kernel32").CreateMutexW(None, False, name)
+    if WINDOWS:
+        ctypes.WinDLL("kernel32").CreateMutexW(None, False, name)
+    else:
+        seen = socket.socket(socket.AF_UNIX)
+        seen.bind("\0" + name)
+        seen.listen()
+        TOLD.append(seen)
 
 
 def moving(what):

@@ -5,6 +5,7 @@
 // All of it compiles on Windows too, so "ratel check" there looks at this file as well.
 use "./base.ratel"
 use "bufio"
+use "bus"
 use "fmt"
 use "io"
 use "input"
@@ -45,6 +46,8 @@ fn lx_desk() -> str {
     else if env("HYPRLAND_INSTANCE_SIGNATURE") != "" { "hyprland" }
     else if env("SWAYSOCK") != "" { "sway" }
     else if env("WAYLAND_DISPLAY") == "" && env("DISPLAY") != "" { "x11" }
+    else if strings.contains(env("XDG_CURRENT_DESKTOP"), "KDE") { "kde" }
+    else if strings.contains(env("XDG_CURRENT_DESKTOP"), "GNOME") { "gnome" }
     else { "" }
 }
 
@@ -60,7 +63,88 @@ fn lx_exe(pid: int, class: str) -> str {
     if_empty(c[strings.lastIndex(c, ".") + 1..], name)
 }
 
+// KDE and GNOME on Wayland only tell their own parts about windows. So KWin gets this small script, and GNOME has the extension arch/gnome; both do one job and answer the same.
+let LX_BIG = LX_DESK == "kde" || LX_DESK == "gnome"
+let KWIN_JOB = `const num = w => parseInt(String(w.internalId).replace(/[{}-]/g, "").slice(0, 12), 16);
+const all = workspace.windowList().filter(w => w.normalWindow || w.dialog), w = all.find(x => num(x) === job.id);
+if (w) {
+  if (job.what === "focus") { w.minimized = false; workspace.activeWindow = w; }
+  else if (job.what === "close") w.closeWindow();
+  else if (job.what === "minimize") w.minimized = true;
+  else if (job.what === "maximize") { w.setMaximize(true, true); workspace.activeWindow = w; }
+  else if (job.what === "restore") { w.minimized = false; w.setMaximize(false, false); workspace.activeWindow = w; }
+  else if (job.what === "place") { w.setMaximize(false, false); const g = w.frameGeometry; w.frameGeometry = {x: job.x, y: job.y, width: job.w || g.width, height: job.h || g.height}; }
+}
+callDBus(to, "/be/nova/Answer", "be.nova.Answer", "Got", JSON.stringify({
+  screens: workspace.screens.map(s => ({name: s.name, x: s.geometry.x, y: s.geometry.y, w: s.geometry.width, h: s.geometry.height, main: s === workspace.screens[0]})),
+  windows: all.map(x => ({id: num(x), title: x.caption, class: String(x.resourceClass), pid: x.pid, x: x.frameGeometry.x, y: x.frameGeometry.y, w: x.frameGeometry.width, h: x.frameGeometry.height, front: x.active}))}));`
+struct LxBig { lock: &sync.Mutex, b: &bus.Bus, said: &task.Queue<str>, n: int }
+let LX_NOTHING: [str] = []
+let lx_big_one = &LxBig{lock: &sync.Mutex{}, b: nil, said: task.newQueue(LX_NOTHING), n: 0}
+fn lx_big(job: &json.Value) -> &json.Value {
+    lx_big_one.lock.lock()
+    let mut out = json.of(nil)
+    lx_big_ask(job) catch e { print("windows:", e) }
+    if lx_big_one.said.size() > 0 {
+        let text = lx_big_one.said.take() catch { "" }
+        out = json.parse(text) catch { json.of(nil) }
+    }
+    lx_big_one.lock.unlock()
+    out
+}
+fn lx_big_ask(job: &json.Value) -> ! {
+    let mut s = lx_big_one
+    let own = "be.nova.Answer{os.getpid()}"
+    if s.b == nil {
+        let b = bus.session()?
+        b.own(own)?
+        b.take("/be/nova/Answer", fn(text: str) { s.said.put(text) })
+        s.b = b
+    }
+    while s.said.size() > 0 { s.said.take()? }
+    if LX_DESK == "gnome" {
+        let a = s.b.call("be.nova.Desk", "/be/nova/Desk", "be.nova.Desk.Do", "s", job.text())?
+        s.said.put(lx_big_text(a))
+        return
+    }
+    s.n += 1
+    let name = "nova-{os.getpid()}-{s.n}"
+    let file = filepath.join(env("XDG_RUNTIME_DIR"), name + ".js")
+    write_file(file, "const to = \"{own}\", job = {job.text()};\n" + KWIN_JOB)?
+    let id = s.b.call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", "ss", file, name)?
+    s.b.call("org.kde.KWin", "/Scripting/Script{lx_big_text(id)}", "org.kde.kwin.Script.run", "") catch e { print("windows:", e) }
+    let end = now() + 2.0
+    while s.said.size() == 0 && now() < end { sleep(0.01) }
+    s.b.call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", "s", name) catch { }
+    os.remove(file) catch { }
+}
+// An answer of one value comes alone or in a list.
+fn lx_big_text(a: &json.Value) -> str {
+    let one: &json.Value = if a.kind() == "list" { a.items()[0] } else { a }
+    if one.kind() == "str" { one.str() } else { one.text() }
+}
+fn lx_big_windows(all: &json.Value) -> [LxWin] {
+    map(all.at("windows").items(), fn(w: &json.Value) -> LxWin {
+        LxWin{win: Win{h: w.at("id").int(), title: w.at("title").str(), exe: lx_exe(w.at("pid").int(), w.at("class").str())}, pid: w.at("pid").int(),
+            area: lx_box(int(w.at("x").float()), int(w.at("y").float()), int(w.at("w").float()), int(w.at("h").float())), front: w.at("front").bool()}
+    })
+}
+fn lx_big_screens(all: &json.Value) -> [LxScreen] {
+    map(all.at("screens").items(), fn(s: &json.Value) -> LxScreen {
+        LxScreen{name: s.at("name").str(), area: lx_box(int(s.at("x").float()), int(s.at("y").float()), int(s.at("w").float()), int(s.at("h").float())), main: s.at("main").bool()}
+    })
+}
+test "linux: windows of KDE and GNOME" {
+    let a = json.parse(`{"screens": [{"name": "DP-1", "x": 0, "y": 0, "w": 2560, "h": 1440, "main": true}], "windows": [{"id": 188900977659375, "title": "Mail", "class": "org.kde.kmail", "pid": 0, "x": 10.5, "y": 20, "w": 300, "h": 200, "front": true}]}`)?
+    let w = lx_big_windows(a)
+    assert len(w) == 1 && w[0].win.h == 188900977659375 && w[0].win.exe == "kmail" && w[0].area.right == 310 && w[0].front && lx_big_screens(a)[0].main
+    let list = json.parse(`["x"]`)?
+    let seven = json.parse("7")?
+    assert lx_big_text(list) == "x" && lx_big_text(seven) == "7"
+}
+
 fn lx_windows() -> [LxWin] {
+    if LX_BIG { return lx_big_windows(lx_big(json.object())) }
     match LX_DESK {
         "hyprland" => lx_hypr(lx_json("hyprctl", ["clients", "-j"]), lx_json("hyprctl", ["activewindow", "-j"]).at("address").str()),
         "sway" => lx_sway(lx_json("swaymsg", ["-r", "-t", "get_tree"])),
@@ -135,6 +219,7 @@ fn lx_screens() -> [LxScreen] {
             let r = m.at("rect")
             if m.at("active").bool() { push(out, LxScreen{name: m.at("name").str(), area: lx_box(r.at("x").int(), r.at("y").int(), r.at("width").int(), r.at("height").int()), main: false}) }
         }
+    } else if LX_BIG { out = lx_big_screens(lx_big(json.object()))
     } else if LX_DESK == "x11" { out = lx_xrandr(lx_ask("xrandr", ["--listactivemonitors"])) }
     out
 }
@@ -179,6 +264,7 @@ fn lx_act(name: str, words: [int]) -> int {
     0
 }
 fn lx_do(h: int, what: str) {
+    if LX_BIG { lx_big(json.object().set("id", h).set("what", what)); return }
     let mut c: [str] = []
     match LX_DESK {
         "hyprland" => {
@@ -220,6 +306,7 @@ fn lx_place(h: int, role: int) -> ! {
     if !has(all, role) { fail "ValueError: Monitor {role} is not connected." }
     let s = all[role]
     let hex = fmt.sprintf("%x", h)
+    if LX_BIG { lx_big(json.object().set("id", h).set("what", "place").set("x", s.area.left + 40).set("y", s.area.top + 40)); return }
     match LX_DESK {
         "hyprland" => { lx_ask("hyprctl", ["--batch", "dispatch focuswindow address:0x{hex} ; dispatch movewindow mon:{s.name}"]) },
         "sway" => { lx_ask("swaymsg", ["[con_id={h}] move container to output {s.name}, focus"]) },
@@ -231,6 +318,7 @@ fn lx_put(h: int, a: Area) {
     let hex = fmt.sprintf("%x", h)
     let w = a.right - a.left
     let high = a.bottom - a.top
+    if LX_BIG { lx_big(json.object().set("id", h).set("what", "place").set("x", a.left).set("y", a.top).set("w", w).set("h", high)); return }
     if LX_DESK == "x11" {
         let go = fn(x: int, y: int) { lx_ask("wmctrl", ["-i", "-r", "0x" + hex, "-e", "0,{x},{y},{w},{high}"]) }
         go(a.left, a.top)
@@ -285,9 +373,17 @@ fn lx_media(key: str) -> [str] {
 }
 // One combination, such as ["ctrl", "s"].
 fn lx_press(combo: [str]) -> ! {
-    let c = lx_press_words(combo, lx_typer()?)
+    if LX_BIG && len(lx_media(combo[len(combo) - 1])) == 0 { input.press(combo, lx_layout())?; return }
+    let typer: str = if LX_BIG { "wtype" } else { lx_typer()? }
+    let c = lx_press_words(combo, typer)
     run_hidden(5.0, c[0], c[1..])?
 }
+// Which letters the keys give, for the keyboard of the addon input.
+fn lx_layout() -> str {
+    let m = regex.new(`X11 Layout: (\S+)`).first(lx_ask("localectl", ["status"]))
+    input.layout(if_empty(env("NOVA_KEYS"), pick(m == nil, "us", lx_group(m))))
+}
+fn lx_group(m: &regex.Match) -> str { if m == nil { "" } else { m.group(1) } }
 fn lx_press_words(combo: [str], typer: str) -> [str] {
     let main = combo[len(combo) - 1]
     let media = lx_media(main)
@@ -317,6 +413,17 @@ fn lx_typer() -> str! {
 }
 // soft: a new line without sending the message.
 fn lx_type(text: str, soft: bool) -> ! {
+    if LX_BIG {                                             // no program may type there, so by the clipboard, which gets back what it had
+        let had = lx_ask("wl-paste", ["-n", "-t", "text/plain"])
+        lx_copy_text(strings.replaceAll(text, "\r\n", "\n"))?
+        sleep(0.15)
+        let exe = lx_window(lx_front()).win.exe
+        let keys: [str] = if contains(LX_TERMINALS, exe) { lx_paste(exe) } else { ["ctrl", "v"] }
+        lx_press(keys)?
+        sleep(0.4)
+        if had != "" { lx_copy_text(had)? }
+        return
+    }
     let typer = lx_typer()?
     let clean = regex.new(`[\x00-\x08\x0b-\x1f\x7f]`).sub(strings.replaceAll(text, "\r\n", "\n"), "")
     let mut parts = [clean]
@@ -406,11 +513,29 @@ fn lx_shot_tool() {
     let words = {"spectacle": ["-r"], "flameshot": ["gui"], "hyprshot": ["-m", "region"], "gnome-screenshot": ["-i"], "xfce4-screenshooter": ["-r"]}
     if t != "" { lx_start(t, words[t]) catch err { print("screenshot:", err) } }
 }
+fn lx_big_grab(a: Area) -> [byte]! {
+    let file = filepath.join(env("XDG_RUNTIME_DIR"), "nova-{os.getpid()}-{time.now().unixNano()}.png")
+    let out, err = lx_big_cut(a, file)
+    os.remove(file) catch { }
+    if err != nil { fail "{err}" }
+    out
+}
+fn lx_big_cut(a: Area, file: str) -> [byte]! {
+    if LX_DESK == "gnome" { run_hidden(10.0, "gdbus", ["call", "--session", "--dest", "be.nova.Desk", "--object-path", "/be/nova/Desk", "--method", "be.nova.Desk.Shot", file])? }
+    else { run_hidden(15.0, "spectacle", ["-b", "-n", "-f", "-o", file])? }
+    let mut all = Area{left: 0, top: 0, right: 1, bottom: 1}
+    for s in lx_screens() { all = Area{left: 0, top: 0, right: max(all.right, s.area.right), bottom: max(all.bottom, s.area.bottom)} }
+    let w = float(all.right)
+    let h = float(all.bottom)
+    let cut = "crop=iw*{float(a.right - a.left) / w}:ih*{float(a.bottom - a.top) / h}:iw*{float(a.left) / w}:ih*{float(a.top) / h}"
+    bytes(run_hidden(15.0, "ffmpeg", ["-nostdin", "-loglevel", "error", "-i", file, "-vf", cut, "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"])?)
+}
 // A part of the screens as a PNG file.
 fn lx_grab(a: Area) -> [byte]! {
     let w = a.right - a.left
     let h = a.bottom - a.top
     if w < 1 || h < 1 { fail "RuntimeError: There is nothing to take a picture of." }
+    if LX_BIG { return lx_big_grab(a)? }
     let tool: str = if env("WAYLAND_DISPLAY") != "" { "grim" } else { "maim" }
     if !lx_has(tool) { fail "RuntimeError: The program {tool} is not installed, without it Nova cannot take a picture." }
     let words: [str] = if tool == "grim" { ["-g", "{a.left},{a.top} {w}x{h}", "-"] } else { ["-u", "-g", "{w}x{h}+{a.left}+{a.top}"] }
