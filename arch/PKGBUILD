@@ -44,6 +44,7 @@ check() {
 package() {
     install -Dm755 ratel/ratel "$pkgdir/usr/bin/ratel"
     install -Dm755 nova/nova "$pkgdir/usr/bin/nova"
+    install -Dm644 nova/data/reel.js "$pkgdir/usr/share/nova/reel.js"
     cd nova/arch
     install -Dm755 nova-setup "$pkgdir/usr/bin/nova-setup"
     install -Dm644 nova.service "$pkgdir/usr/lib/systemd/user/nova.service"

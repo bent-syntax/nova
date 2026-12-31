@@ -61,6 +61,7 @@ fn sound_pick_mic(all: [SoundDevice], want: str) -> SoundPick {
 
 // The laptop's own speakers, also when Windows sends its sound to a headset or a screen. -1 = what Windows uses.
 fn sound_pick_speaker() -> int {
+    if LINUX { return -1 }                      // the one of the desktop
     for i in 0..dll.i32(sound_card("waveOutGetNumDevs", [])) {
         let b = dll.bytes(84)                   // WAVEOUTCAPSW: name at 8 (32 letters)
         if dll.i32(sound_card("waveOutGetDevCapsW", [i, dll.address(b), 84])) == 0 && strings.hasPrefix(dll.text(b[8..72]), "Speakers (Realtek") { return i }

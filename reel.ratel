@@ -301,7 +301,7 @@ struct Reel {
 }
 
 fn new_reel(say: fn(str), free: fn() -> bool, quiet: fn() -> bool) -> &Reel {
-    let js = read_file(home("reel.js")) catch e {
+    let js = read_file(pick(LINUX, "/usr/share/nova/reel.js", home("reel.js"))) catch e {     // on Linux the package brings it
         print("reel.js:", e)
         exit(1)
     }
