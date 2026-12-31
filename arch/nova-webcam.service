@@ -1,0 +1,14 @@
+[Unit]
+Description=The phone as webcam, and the soundboard in calls, of Nova
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/nova webcam
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+Restart=on-failure
+RestartSec=5
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

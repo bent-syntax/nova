@@ -1,6 +1,18 @@
 // Nova on a real Linux desktop (X11 with a window manager, a sound server and an xterm that is open). Only for arch/test.sh.
 use "../nova.ratel"
+use "bufio"
 use "camera"
+use "dll"
+use "encoding/base64"
+use "io"
+use "json"
+use "math"
+use "os"
+use "os/exec"
+use "path/filepath"
+use "slices"
+use "strings"
+use "task"
 
 test "arch: the windows, and typing in one" {
     let ws = pc_match("xterm")
@@ -69,7 +81,7 @@ test "arch: buttons by their text" {
     sleep(1.0)
     let page = ui_look(0, "", 60)?
     print(page)
-    assert strings.contains(page, "button \"Bewaren\"") && strings.contains(page, " edit ")
+    assert strings.contains(page, "button \"Bewaren\"") && strings.contains(page, " edit")
     let mut field = ""
     for l in strings.split(page, "\n") { if strings.contains(l, " edit") { field = strings.fields(l)[0] } }
     print(ui_type_text("Jan én Piet", field, false, false)?)
@@ -85,7 +97,7 @@ test "arch: buttons by their text" {
 }
 
 test "arch: the mouse, idle, the clipboard, pausing and windows that go back" {
-    lx_start("xterm", ["-title", "plek", "-geometry", "60x20+100+100"])?
+    lx_start("xterm", ["-title", "plek", "-geometry", "60x20+100+100", "-e", "sleep", "60"])?
     sleep(1.5)
     let mut h = 0
     for w in pc_windows() { if w.title == "plek" { h = w.h } }
@@ -133,6 +145,107 @@ test "arch: the bar and the aura" {
     assert equal(at(clear, 800, 20), at(shot()?, 800, 20))
     to.close()?
     c.wait()?
+}
+
+test "arch: the test screen" {
+    let mut c = exec.command("nova", "testscreen")
+    let to = c.stdinPipe()?
+    let from = bufio.newReader(c.stdoutPipe()?)
+    c.stderr = os.stderr
+    c.start()?
+    let grey = &camera.Picture{W: 640, H: 480, Pix: slices.repeat([byte(68)], 640 * 480 * 3)}
+    io.writeString(to, testscreen_example()?.set("box", [100, 100, 90, 90]).set("jpeg", base64.stdEncoding.encodeToString(grey.jpeg())).text() + "\n")?
+    let mut h = 0
+    let end = now() + 8.0
+    while h == 0 && now() < end {
+        sleep(0.3)
+        for w in pc_windows() { if w.title == "Nova: herkenning testen" { h = w.h } }
+    }
+    assert h != 0
+    assert ui_focus(h)?
+    sleep(1.0)
+    let a = lx_window(h).area
+    let shot = camera.decode(lx_grab(a)?)?
+    write_file("testscreen.jpg", str(shot.jpeg()))?
+    let at = fn(x: int, y: int) -> int { int(shot.pix[(y * shot.w + x) * 3]) }
+    print("test screen:", a, at(5, 5), at(300, 300))
+    assert abs(at(5, 5) - 0x0b) < 4 && abs(at(300, 300) - 68) < 6
+    let b = testscreen_place(1)
+    lx_mouse(a.left + b.left + 9, a.top + b.top + 9, false, false)?
+    assert strings.trimSpace(from.readString(10)?) == `{"try":"foto"}`
+    lx_press(["tab"])?
+    to.close()?                                          // Nova stops
+    c.wait()?
+}
+
+test "arch: the phone as webcam" {
+    camera.outThere() catch e { print("no virtual camera here:", e); return }
+    let dir = os.mkdirTemp("", "nova-webcam")?
+    let was = os.getenv("NOVA_DATA")
+    os.setenv("NOVA_DATA", dir)?
+    let p = webcam_fake_phone()?
+    write_file(home(FACE_FILE), "\{\"host\": \"127.0.0.1\", \"port\": {p.port}, \"token\": \"made up\"\}")?
+    let mut ends = false
+    webcam_stop = fn() -> bool { ends }
+    let ended = task.newFlag()
+    task.start(fn() { webcam_run(); ended.set() })
+    sleep(1.5)
+    assert p.asked == 0                                  // the phone does not film while nobody looks
+    let dev = "/dev/" + filepath.base(filepath.glob("/sys/devices/virtual/video4linux/video*")?[0])
+    let x = run_hidden(40.0, "sh", ["-c", "ffmpeg -loglevel error -f v4l2 -i {dev} -frames:v 90 -vf format=gray -f rawvideo - | tail -c {WEBCAM_W * WEBCAM_H}"])?
+    let light = fn(a: int, b: int) -> int { int(x[b * WEBCAM_W + a]) }
+    print("webcam:", len(x), light(1300, 900), light(500, 200), light(1900, 900))
+    assert len(x) == WEBCAM_W * WEBCAM_H && light(1300, 900) > light(500, 200) + 100 && p.asked == 1
+    assert face_until(fn() -> bool { p.on == 0 })        // no films after the last app
+    ends = true
+    assert ended.wait(8.0)
+    p.server.close()?
+    os.setenv("NOVA_DATA", was)?
+}
+
+test "arch: his voice and a sound in a call" {
+    let dir = os.mkdirTemp("", "nova-call")?
+    let was = os.getenv("NOVA_DATA")
+    os.setenv("NOVA_DATA", dir)?
+    os.mkdirAll(home("sounds"), 448)?
+    run_hidden(20.0, "ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "sine=1000:duration=8", home("sounds") + "/piep.wav"])?
+    call_serve()?
+    sleep(1.0)
+    let main = lx_default_mic()
+    assert main == "mic" && lx_voice_mic() == "mic" && len(filter(lx_mics(), fn(m: LxMic) -> bool { m.name == LX_MIC })) == 0 && len(call_apps()) == 0
+    run_hidden(5.0, "cp", ["/usr/bin/parec", dir + "/discord"])?
+    let mut app = exec.command(dir + "/discord", "--device=" + LX_MIC, "--raw", "--rate=16000", "--channels=1", "--format=s16le")
+    let from = app.stdoutPipe()?
+    app.start()?
+    let loud = fn(seconds: int) -> [int]! {              // how much of 440 (his voice) and 1000 (the sound) is in it
+        let b = dll.bytes(32000 * seconds)
+        io.readFull(from, b)?
+        map([440.0, 1000.0], fn(f: float) -> int {
+            let mut s = 0.0
+            let mut c = 0.0
+            for i in 0..16000 {
+                let v = float(dll.get16(b, len(b) - 32000 + 2 * i))
+                s += v * math.sin(float(i) * f * 2.0 * math.pi / 16000.0)
+                c += v * math.cos(float(i) * f * 2.0 * math.pi / 16000.0)
+            }
+            int(math.sqrt(s * s + c * c) / 8000.0)
+        })
+    }
+    let mut voice = exec.command("sh", "-c", "ffmpeg -loglevel error -f lavfi -i sine=440:duration=40 -ac 1 -ar 48000 -f s16le - | pacat --device=room --rate=48000 --channels=1 --format=s16le")
+    voice.start()?
+    assert face_until(fn() -> bool { call_mix.on })
+    let first = loud(3)?
+    call_hear(json.object().set("play", "piep.wav"))
+    let second = loud(4)?
+    call_hear(json.object().set("stop", true))
+    let third = loud(3)?
+    print("in the call:", call_apps(), first, second, third)
+    assert first[0] > 200 && first[1] < 100 && second[0] > 200 && second[1] > 200 && third[1] < 100
+    app.process.kill()?
+    voice.process.kill()?
+    sleep(3.0)
+    assert face_until(fn() -> bool { !call_mix.on })     // the microphone is free again after the call
+    os.setenv("NOVA_DATA", was)?
 }
 
 test "arch: she speaks and understands herself" {

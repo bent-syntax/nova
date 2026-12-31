@@ -1,11 +1,14 @@
 // The face phone as webcam of this PC. Every app sees it as "OBS Virtual Camera" (OBS must be installed). Its own process, from login on: nova.exe webcam
+// Linux: a device of v4l2loopback, named "Nova Camera".
 // OBS closed: this program fills that camera itself. OBS open: the camera is for OBS and its button "Start Virtual Camera", and OBS gets the film from the page http://127.0.0.1:8791
 // (a Browser source of 1440 x 1080), so that size, mirror and overlays are done there. The phone films only while somebody looks, and its camera icon is red then.
 // Nova does not need to run for it, and keeps her own eyes meanwhile. The film is decoded by the program ffmpeg.
 use "./base.ratel"
 use "./call.ratel"
 use "./face.ratel"
+use "./linux.ratel"
 use "bufio"
+use "camera"
 use "crypto/sha1"
 use "dll"
 use "encoding/base64"
@@ -27,15 +30,22 @@ let WEBCAM_H = 1080
 let WEBCAM_FPS = 30
 let WEBCAM_SIZE = WEBCAM_W * WEBCAM_H * 3 / 2       // NV12: the brightness, then the two colours in turn at half the size
 let WEBCAM_PORT = 8791
-let mut webcam_name = "OBSVirtualCamVideo"          // the shared memory that OBS's camera reads; a test has its own
+let mut webcam_name = ""                            // the real camera; a test has its own
 let mut webcam_stop = fn() -> bool { false }
 
 fn webcam_say(what: str) { print(time.now().format("15:04:05"), what) }
 
 // OBS is open.
+let webcam_obs_kept = &LxKept{lock: &sync.Mutex{}, at: 0.0, n: 0}
 let mut webcam_obs = webcam_obs_real
 fn webcam_obs_real() -> bool {
-    if LINUX { return false }
+    if LINUX {
+        return lx_kept(webcam_obs_kept, 2.0, fn() -> int {
+            let all = lx_procs()
+            for p in keys(all) { if all[p] == "obs" { return 1 } }
+            0
+        }) == 1
+    }
     let k = dll.of("kernel32.dll")
     let h = k.call("OpenMutexW", 0x100000, false, "OBSStudioCore")
     if h != 0 { k.call("CloseHandle", h) }
@@ -230,78 +240,6 @@ fn webcam_pages(port: int) -> &WebcamPages! {
 
 // ---------- the camera of OBS ----------
 
-// The shared memory of OBS (shared-memory-queue.c): numbers of 4 bytes: 0 pictures begun, 4 pictures done, 8 state (1 starting, 2 ready, 3 stopping), 12 16 20 where the three pictures are, 24 kind, 28 width, 32 height;
-// 40: 8 bytes, time per picture in 100 ns. 80 bytes, and each picture starts at a multiple of 32: 8 bytes time in ns, 24 empty, then NV12.
-let WEBCAM_EACH = WEBCAM_SIZE + 32
-struct WebcamOut { handle: int, at: int, n: int }
-
-fn webcam_open() -> &WebcamOut! {
-    let k = dll.of("kernel32.dll")
-    let key = dll.bytes(8)
-    if dll.of("advapi32.dll").call("RegOpenKeyExW", -2147483648, `CLSID\{A3FCE0F5-3493-419F-958A-ABA1250EC20B}`, 0, 0x20019, key) != 0 { fail "OBS is not installed" }
-    dll.of("advapi32.dll").call("RegCloseKey", dll.get64(key, 0))
-    let other = k.call("OpenFileMappingW", 4, false, webcam_name)
-    if other != 0 {                                     // another program has it, such as OBS with its own button
-        k.call("CloseHandle", other)
-        fail "the camera is in use"
-    }
-    let h = k.call("CreateFileMappingW", -1, nil, 4, 0, 96 + 3 * WEBCAM_EACH, webcam_name)
-    if h == 0 { fail "no shared memory" }
-    let at = k.call("MapViewOfFile", h, 0xF001F, 0, 0, 0)
-    if at == 0 {
-        k.call("CloseHandle", h)
-        fail "no shared memory"
-    }
-    let b = dll.bytes(80)
-    dll.put32(b, 8, 1)
-    for i in 0..3 { dll.put32(b, 12 + 4 * i, 96 + i * WEBCAM_EACH) }
-    dll.put32(b, 28, WEBCAM_W)
-    dll.put32(b, 32, WEBCAM_H)
-    dll.put64(b, 40, 10000000 / WEBCAM_FPS)
-    dll.poke(at, b)
-    &WebcamOut{handle: h, at: at, n: 0}
-}
-
-fn webcam_ns() -> int {
-    let k = dll.of("kernel32.dll")
-    let b = dll.bytes(16)
-    k.call("QueryPerformanceCounter", b)
-    let t = dll.get64(b, 0)
-    k.call("QueryPerformanceFrequency", b)
-    int(float(t) * 1000000000.0 / float(dll.get64(b, 0)))
-}
-
-impl WebcamOut {
-    fn put(self, where_: int, x: int) {
-        let b = dll.bytes(4)
-        dll.put32(b, 0, x)
-        dll.poke(self.at + where_, b)
-    }
-    fn send(mut self, picture: [byte])
-        requires { len(picture) == WEBCAM_SIZE }
-    {
-        self.n += 1
-        self.put(0, self.n)
-        let to = self.at + 96 + self.n % 3 * WEBCAM_EACH
-        let t = dll.bytes(8)
-        dll.put64(t, 0, webcam_ns())
-        dll.poke(to, t)
-        dll.poke(to + 32, picture)
-        self.put(4, self.n)
-        self.put(8, 2)
-    }
-    // An app has the camera open. Windows counts who has the shared picture open: this program does once.
-    fn used(self) -> bool {
-        let b = dll.bytes(56)
-        dll.of("ntdll.dll").call("NtQueryObject", self.handle, 0, b, 56, nil) == 0 && dll.get32(b, 8) > 1
-    }
-    fn close(self) {
-        self.put(8, 3)
-        dll.of("kernel32.dll").call("UnmapViewOfFile", self.at)
-        dll.of("kernel32.dll").call("CloseHandle", self.handle)
-    }
-}
-
 // ---------- the pictures ----------
 
 fn webcam_dark() -> [byte] {
@@ -315,7 +253,8 @@ fn webcam_dark() -> [byte] {
 let mut webcam_told: [byte] = []
 fn webcam_nothing() -> [byte] {
     if len(webcam_told) > 0 { return webcam_told }
-    let line = fn(text: str, y: int) -> str { `drawtext=fontfile='C\:/Windows/Fonts/arial.ttf':fontcolor=0xFAFAFA:fontsize=54:x=120:y=` + "{y}:text='{text}'" }
+    let font: str = if LINUX { "font=Sans" } else { `fontfile='C\:/Windows/Fonts/arial.ttf'` }
+    let line = fn(text: str, y: int) -> str { "drawtext={font}" + `:fontcolor=0xFAFAFA:fontsize=54:x=120:y=` + "{y}:text='{text}'" }
     let how = "color=black:s={WEBCAM_W}x{WEBCAM_H},format=yuv420p,lutyuv=y=24:u=128:v=128," + line("Geen beeld van de telefoon.", 460) + "," + line("Is de app van Nova open, en staat haar camera aan?", 550)
     let text = face_run(10.0, "ffmpeg", ["-nostdin", "-loglevel", "quiet", "-f", "lavfi", "-i", how, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1"]) catch { "" }
     webcam_told = if len(text) == WEBCAM_SIZE { bytes(text) } else { webcam_dark() }
@@ -343,6 +282,7 @@ fn webcam_new_job() -> int {
 }
 
 fn webcam_tie(pid: int) {
+    if LINUX { return }                                 // ffmpeg ends there by itself when nobody fills its input any more
     let k = dll.of("kernel32.dll")
     let h = k.call("OpenProcess", 0x101, false, pid)    // PROCESS_SET_QUOTA | PROCESS_TERMINATE
     if h != 0 {
@@ -433,7 +373,7 @@ fn webcam_decode(s: &WebcamShow) {
     if d != nil { d.close() }
 }
 
-fn webcam_serve(cam: &WebcamOut, dark: [byte]) {
+fn webcam_serve(cam: &camera.Out, dark: [byte]) {
     let none: [[byte]] = []
     let s = &WebcamShow{tap: new_webcam_tap(), ready: task.newQueue(none), spare: task.newQueue(none), done: task.newFlag()}
     webcam_say("webcam: on")
@@ -457,7 +397,7 @@ fn webcam_serve(cam: &WebcamOut, dark: [byte]) {
                     n += 1
                 } else { a = webcam_nothing() }
             }
-            cam.send(a)                                 // also the same one again: after ten times without news OBS's camera lets go
+            cam.send(a) catch e { print("webcam:", e); break }          // also the same one again: after ten times without news OBS's camera lets go
         }
     }) catch e { print("webcam:", e) }
     webcam_film.leave(s.tap)
@@ -469,13 +409,13 @@ fn webcam_run() {
     let dark = webcam_dark()
     while !webcam_stop() {
         if webcam_obs() { sleep(2.0); continue }
-        let cam = webcam_open() catch { sleep(2.0); continue }
+        let cam = camera.newOut(webcam_name, WEBCAM_W, WEBCAM_H, WEBCAM_FPS) catch { sleep(2.0); continue }
         task.try(fn() {
-            cam.send(dark)                              // before the first picture OBS's camera has no picture size to offer, and apps refuse it
+            cam.send(dark) catch e { print("webcam:", e); return }      // before the first picture OBS's camera has no picture size to offer, and apps refuse it
             while !webcam_obs() && !webcam_stop() {     // do not close it while an app looks (after sleep, serve ends too): that app keeps the old one, and then no new one can be made
                 if cam.used() {
                     webcam_serve(cam, dark)
-                    cam.send(dark)                      // dark again for the next app
+                    cam.send(dark) catch e { print("webcam:", e); return }      // dark again for the next app
                 }
                 sleep(0.3)
             }
@@ -487,10 +427,13 @@ fn webcam_run() {
     }
 }
 
+let mut webcam_only: net.Listener = nil                 // Linux: the name that only one can have
 fn webcam_main() -> ! {
-    let k = dll.of("kernel32.dll")
-    if k.call("OpenMutexW", 0x100000, false, "NovaWebcam") != 0 { return }      // it runs already, this one or the Python version
-    k.call("CreateMutexW", nil, false, "NovaWebcam")
+    if LINUX { webcam_only = net.listen("unix", "@NovaWebcam") catch { return } } else {
+        let k = dll.of("kernel32.dll")
+        if k.call("OpenMutexW", 0x100000, false, "NovaWebcam") != 0 { return }  // it runs already, this one or the Python version
+        k.call("CreateMutexW", nil, false, "NovaWebcam")
+    }
     let f = os.create(home("webcam.log"))?
     os.stdout = f
     os.stderr = f
@@ -575,6 +518,7 @@ fn webcam_try(port: int, path: str, name: str, value: str) -> &http.Response! {
 }
 
 // What an app sees: the newest picture in the shared memory. Opening it is what makes the camera "used".
+let WEBCAM_EACH = WEBCAM_SIZE + 32
 struct WebcamLook { handle: int, at: int }
 fn webcam_look() -> &WebcamLook {
     let k = dll.of("kernel32.dll")
@@ -638,7 +582,7 @@ test "webcam: the page and the camera" {
     })
     sleep(1.0)
     assert p.asked == 0                                                     // the phone does not film while nobody looks
-    let taken, busy = webcam_open()
+    let taken, busy = camera.newOut(webcam_name, WEBCAM_W, WEBCAM_H, WEBCAM_FPS)
     assert busy != nil                                                      // a second one can not have the camera
     let mut a = webcam_look()
     assert a.at != 0 && a.light(960, 200) == 24

@@ -1,5 +1,6 @@
 // Fun in a call, in the process of the webcam (nova.exe webcam), so a call goes on when Nova stops: a picture over the camera in OBS, and sounds that the others hear.
 // Sounds: the microphone of the user and the soundboard go together into the sound cable of Steam; the call must use "Microphone (Steam Streaming Microphone)".
+// Linux: Nova makes the cable herself; the call must use "Nova-Microphone".
 // Both sides of that cable need the same format, else it sounds garbled: make\cable.py sets it (once; again when Steam puts its own back).
 // panel.ratel (in Nova herself) decides what to show and play, and tells it here with one line of JSON.
 use "./base.ratel"
@@ -28,10 +29,14 @@ let CALL_LOCAL = 0.4                                    // how loud the user hea
 let CALL_PICTURES = [".jpg", ".jpeg", ".png", ".gif", ".webp"]
 let CALL_SOUNDS = [".wav", ".mp3", ".ogg", ".m4a", ".flac", ".opus"]
 // These use a microphone too, but it is no call.
-let CALL_NOT = ["parec", "nova", "ratel", "ffmpeg", "ffplay", "python", "obs64", "wispr flow", "voicestudio", "lodica", "steam", "steamwebhelper", "robloxplayerbeta", "javaw", "windows.immersivecontrolpanel"]
+let CALL_NOT = ["parec", "pipewire", "pipewire-pulse", "wireplumber", "pulseaudio", "pavucontrol", "gnome-shell", "plasmashell", "nova", "ratel", "ffmpeg", "ffplay", "python", "obs64", "wispr flow", "voicestudio", "lodica", "steam", "steamwebhelper", "robloxplayerbeta", "javaw", "windows.immersivecontrolpanel"]
 
 // The user puts his files in Downloads\memes and Downloads\sounds.
-fn call_dir(what: str) -> str { if env("NOVA_DATA") != "" { home(what) } else { filepath.join(user_home(), "Downloads", what) } }
+fn call_dir(what: str) -> str {
+    if env("NOVA_DATA") != "" { return home(what) }
+    let downloads: str = if LINUX { lx_folder("Downloads") } else { filepath.join(user_home(), "Downloads") }
+    filepath.join(downloads, what)
+}
 fn call_files(what: str) -> [str] {
     let kinds: [str] = if what == "memes" { CALL_PICTURES } else { CALL_SOUNDS }
     let mut out: [str] = []
@@ -184,7 +189,10 @@ impl CallMix {
 }
 
 fn call_cable() -> int {
-    if LINUX { return -1 }
+    if LINUX {
+        lx_cable() catch e { print("call:", e); return -1 }
+        return SOUND_CABLE
+    }
     for i in 0..dll.i32(sound_card("waveOutGetNumDevs", [])) {
         let b = dll.bytes(84)
         if dll.i32(sound_card("waveOutGetDevCapsW", [i, dll.address(b), 84])) == 0 && strings.hasPrefix(dll.text(b[8..72]), CALL_CABLE) { return i }
@@ -216,22 +224,28 @@ fn call_mic(all: [str]) -> CallMic {
     CallMic{name: "", gain: 1.0}
 }
 
-// One call, until no program uses a microphone any more.
-fn call_run(cable: int) -> ! {
-    let m = call_mic(mic.list()?)
-    if m.name == "" { fail "no microphone" }
-    call_open_cable()?
-    let out = sound_open_on(cable, CALL_RATE)?
-    let mut c = exec.command("ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "dshow", "-audio_buffer_size", "20", "-i", "audio=" + m.name, "-ac", "1", "-ar", "{CALL_RATE}", "-f", "s16le", "-")
+fn call_record(name: str) -> &LxPipe! {
+    if LINUX { return lx_record(name, CALL_RATE)? }
+    let mut c = exec.command("ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "dshow", "-audio_buffer_size", "20", "-i", "audio=" + name, "-ac", "1", "-ar", "{CALL_RATE}", "-f", "s16le", "-")
     hide(mut c)
     let from = c.stdoutPipe()?
     c.start()?
+    &LxPipe{c: c, from: from, to: nil}
+}
+
+// One call, until no program uses a microphone any more.
+fn call_run(cable: int) -> ! {
+    let m: CallMic = if LINUX { CallMic{name: lx_voice_mic(), gain: 1.0} } else { call_mic(mic.list()?) }
+    if m.name == "" { fail "no microphone" }
+    if !LINUX { call_open_cable()? }
+    let out = sound_open_on(cable, CALL_RATE)?
+    let rec = call_record(m.name)?
     print("call: on,", strings.join(call_apps(), ", "), "with", m.name)
     let over = task.newFlag()
     task.start(fn() {
         let mut quiet = 0
         while quiet < 3 && !over.wait(1.0) { if len(call_apps()) == 0 { quiet += 1 } else { quiet = 0 } }
-        c.process.kill() catch { }
+        rec.c.process.kill() catch { }
     })
     call_mix.lock.lock()
     call_mix.on = true
@@ -239,7 +253,7 @@ fn call_run(cable: int) -> ! {
     let b = dll.bytes(2 * CALL_BLOCK)
     let mut bad = ""
     while bad == "" {
-        io.readFull(from, b) catch { break }
+        io.readFull(rec.from, b) catch { break }
         let x = call_mix.add(map(call_wide(b, len(b)), fn(v: i16) -> i16 { sound_louder(int(v), m.gain) }))
         let left = out.left()
         if left > 0.2 { continue }                              // the clocks of the two differ: never later than this
@@ -250,8 +264,7 @@ fn call_run(cable: int) -> ! {
     call_mix.on = false
     call_mix.lock.unlock()
     over.set()
-    c.process.kill() catch { }
-    c.wait() catch { }
+    rec.end()
     out.abort()
     print("call: off", bad)
 }
@@ -274,6 +287,7 @@ fn call_serve() -> ! {
             call_hear(m)
         }
     })
+    call_cable()                                    // Linux: the microphone "Nova-Microphone" is there before the first call, to choose it
     task.start(fn() {
         while true {
             sleep(1.5)

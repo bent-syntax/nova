@@ -5,7 +5,7 @@ on:
 jobs:
   arch:
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    container: {image: "archlinux:latest", options: --privileged --pid=host -v /dev:/dev}
     timeout-minutes: 45
     steps:
       - name: Packages
@@ -13,6 +13,11 @@ jobs:
           pacman -Syu --noconfirm --needed base-devel git go sudo xorg-server-xvfb openbox xterm dbus pulseaudio imagemagick ttf-dejavu \
             xdotool wmctrl xclip xprintidle zenity at-spi2-core ttf-liberation xorg-xrandr xorg-xset maim tesseract tesseract-data-eng tesseract-data-nld playerctl > /dev/null
           useradd -m tester; echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
+      - name: A virtual camera, mouse and keyboard in the kernel of the machine below
+        run: |
+          nsenter -t 1 -m -u -n -i sh -c 'apt-get install -y linux-modules-extra-$(uname -r) > /dev/null 2>&1; modprobe videodev; modprobe uinput
+            git clone -q -b v0.15.3 https://github.com/v4l2loopback/v4l2loopback /tmp/v4l && make -C /tmp/v4l > /tmp/v4l.log 2>&1 || tail /tmp/v4l.log
+            insmod /tmp/v4l/v4l2loopback.ko exclusive_caps=1 card_label="Nova Camera"; sleep 1; chmod 666 /dev/video* /dev/uinput; ls -l /dev/video* /dev/uinput' || true
       - uses: actions/checkout@v4
         with: {path: nova}
       - name: Make and install the package of this commit

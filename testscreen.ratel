@@ -6,6 +6,7 @@ use "bufio"
 use "camera"
 use "dll"
 use "encoding/base64"
+use "glass"
 use "json"
 use "math"
 use "os"
@@ -85,13 +86,26 @@ let TESTSCREEN_RIGHT = 680       // the left side of the right half; it is 466 w
 struct TestText { text: str, color: int }
 struct TestScreen {
     send: fn(&json.Value), dc: int, bmp: int, bits: int, fonts: {int: int},
+    canvas: &glass.Canvas, letters: {int: &glass.Font},      // Linux, instead of the line above
     pic: &camera.Picture, box: Area, box_color: int,      // the picture as it is shown, already like a mirror
     lines: TestLines, result: TestText, busy: float,      // the buttons do nothing until then
     values: {str: float}, set: bool,
     at: int, drag: int, down: int,                        // which thing has the keys (0 to 2 the buttons, 3 to 6 the sliders, 7 saving; -1 nothing), which slider moves, which button is pressed
 }
 
+let TESTSCREEN_SIZES = [9, 10, 11, 17]
+fn testscreen_px(size: int) -> int { int(math.round(float(size) * 96.0 / 72.0)) }
 fn new_testscreen(send: fn(&json.Value)) -> &TestScreen! {
+    let mut values: {str: float} = {}
+    for s in TESTSCREEN_SLIDERS { values[s.key] = s.low }
+    let first = TestText{text: "Kies een test. Bij foto en video hou je de telefoon of het blad voor de camera, en ga je zelf uit beeld.", color: TESTSCREEN_SOFT}
+    let none = Area{left: 0, top: 0, right: 0, bottom: 0}
+    let mut out = &TestScreen{send: send, dc: 0, bmp: 0, bits: 0, fonts: {}, canvas: nil, letters: {}, pic: nil, box: none, box_color: 0, lines: testscreen_lines(json.object()), result: first, busy: 0.0, values: values, set: false, at: -1, drag: -1, down: -1}
+    if LINUX {
+        out.canvas = glass.newCanvas(TESTSCREEN_W, TESTSCREEN_H)
+        for size in TESTSCREEN_SIZES { out.letters[size] = glass.newFont(testscreen_px(size), 400)? }
+        return out
+    }
     let g = dll.of("gdi32.dll")
     let dc = g.call("CreateCompatibleDC", nil)
     let bits = dll.bytes(8)
@@ -99,12 +113,11 @@ fn new_testscreen(send: fn(&json.Value)) -> &TestScreen! {
     if dc == 0 || bmp == 0 { fail "no bitmap" }
     g.call("SelectObject", dc, bmp)
     g.call("SetBkMode", dc, 1)
-    let mut fonts: {int: int} = {}
-    for size in [9, 10, 11, 17] { fonts[size] = g.call("CreateFontW", -int(math.round(float(size) * 96.0 / 72.0)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI") }
-    let mut values: {str: float} = {}
-    for s in TESTSCREEN_SLIDERS { values[s.key] = s.low }
-    let first = TestText{text: "Kies een test. Bij foto en video hou je de telefoon of het blad voor de camera, en ga je zelf uit beeld.", color: TESTSCREEN_SOFT}
-    &TestScreen{send: send, dc: dc, bmp: bmp, bits: dll.get64(bits, 0), fonts: fonts, pic: nil, box: Area{left: 0, top: 0, right: 0, bottom: 0}, box_color: 0, lines: testscreen_lines(json.object()), result: first, busy: 0.0, values: values, set: false, at: -1, drag: -1, down: -1}
+    out.dc = dc
+    out.bmp = bmp
+    out.bits = dll.get64(bits, 0)
+    for size in TESTSCREEN_SIZES { out.fonts[size] = g.call("CreateFontW", -testscreen_px(size), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI") }
+    out
 }
 
 fn testscreen_rect(a: Area) -> [byte] {
@@ -136,6 +149,7 @@ fn testscreen_hit(x: int, y: int) -> int {
 
 impl TestScreen {
     fn fill(self, a: Area, color: int) {
+        if LINUX { self.canvas.fill(a.left, a.top, a.right - a.left, a.bottom - a.top, color); return }
         let g = dll.of("gdi32.dll")
         let brush = g.call("CreateSolidBrush", color)
         dll.of("user32.dll").call("FillRect", self.dc, testscreen_rect(a), brush)
@@ -144,12 +158,14 @@ impl TestScreen {
     // how: 0x10 more lines, 0x25 in the middle of one line
     fn write(self, text: str, size: int, color: int, a: Area, how: int) {
         if text == "" { return }
+        if LINUX { self.canvas.text(self.letters[size], text, a.left, a.top, a.right - a.left, a.bottom - a.top, color, how & 4 != 0); return }
         let g = dll.of("gdi32.dll")
         g.call("SelectObject", self.dc, self.fonts[size])
         g.call("SetTextColor", self.dc, color)
         dll.of("user32.dll").call("DrawTextW", self.dc, text, -1, testscreen_rect(a), how | 0x800)       // & is only a letter
     }
     fn outline(self, a: Area, color: int, wide: int, round: int) {
+        if LINUX { self.canvas.frame(a.left, a.top, a.right - a.left, a.bottom - a.top, wide, round, color, []); return }
         let g = dll.of("gdi32.dll")
         let pen = g.call("CreatePen", 6, wide, color)       // PS_INSIDEFRAME
         let old = g.call("SelectObject", self.dc, pen)
@@ -165,6 +181,23 @@ impl TestScreen {
         self.write(text, 11, color, a, 0x25)
         if self.at == i { self.outline(a, TESTSCREEN_SOFT, 1, 0) }
     }
+    fn draw_picture(self, p: &camera.Picture, x: int, y: int) {
+        let mut px = slices.repeat([byte(0)], p.w * p.h * 4)
+        for i in 0..p.w * p.h {
+            px[i * 4] = p.pix[i * 3 + 2]
+            px[i * 4 + 1] = p.pix[i * 3 + 1]
+            px[i * 4 + 2] = p.pix[i * 3]
+        }
+        dll.of("gdi32.dll").call("SetDIBitsToDevice", self.dc, x, y, p.w, p.h, 0, 0, 0, p.h, px, overlay_head(p.w, p.h), 0)
+        if self.box.right > self.box.left {
+            let g = dll.of("gdi32.dll")
+            let b = self.box
+            let kept = g.call("SaveDC", self.dc)
+            g.call("IntersectClipRect", self.dc, x, y, x + p.w, y + p.h)
+            self.outline(Area{left: x + b.left, top: y + b.top, right: x + b.right, bottom: y + b.bottom}, self.box_color, 3, 24)
+            g.call("RestoreDC", self.dc, kept)
+        }
+    }
     // The whole window, in memory.
     fn draw(self) {
         self.fill(testscreen_area(0, 0, TESTSCREEN_W, TESTSCREEN_H), TESTSCREEN_BACK)
@@ -173,21 +206,11 @@ impl TestScreen {
             let p = self.pic
             let x = 20 + (640 - p.w) / 2
             let y = 20 + (480 - p.h) / 2
-            let mut px = slices.repeat([byte(0)], p.w * p.h * 4)
-            for i in 0..p.w * p.h {
-                px[i * 4] = p.pix[i * 3 + 2]
-                px[i * 4 + 1] = p.pix[i * 3 + 1]
-                px[i * 4 + 2] = p.pix[i * 3]
-            }
-            dll.of("gdi32.dll").call("SetDIBitsToDevice", self.dc, x, y, p.w, p.h, 0, 0, 0, p.h, px, overlay_head(p.w, p.h), 0)
-            if self.box.right > self.box.left {
-                let g = dll.of("gdi32.dll")
-                let b = self.box
-                let kept = g.call("SaveDC", self.dc)
-                g.call("IntersectClipRect", self.dc, x, y, x + p.w, y + p.h)
-                self.outline(Area{left: x + b.left, top: y + b.top, right: x + b.right, bottom: y + b.bottom}, self.box_color, 3, 24)
-                g.call("RestoreDC", self.dc, kept)
-            }
+            let b = self.box
+            if LINUX {
+                self.canvas.image(p.pix, p.w, p.h, x, y)
+                if b.right > b.left { self.canvas.frame(x + b.left, y + b.top, b.right - b.left, b.bottom - b.top, 3, 24, self.box_color, [x, y, p.w, p.h]) }
+            } else { self.draw_picture(p, x, y) }
         }
         self.write("De beelden blijven op deze pc en worden niet bewaard.", 9, TESTSCREEN_SOFT, testscreen_area(20, 508, 640, 20), 0)
         for i, b in TESTSCREEN_BUTTONS { self.button(i, b.text, TESTSCREEN_CARD, testscreen_if(now() < self.busy, TESTSCREEN_SOFT, testscreen_if(self.down == i, TESTSCREEN_WAIT, TESTSCREEN_TEXT))) }
@@ -213,7 +236,7 @@ impl TestScreen {
             if self.at == 3 + i { self.outline(a, TESTSCREEN_SOFT, 1, 0) }
         }
         self.button(7, "Bewaar grenzen (vraagt je pincode)", TESTSCREEN_TEXT, 0)
-        dll.of("gdi32.dll").call("GdiFlush")
+        if !LINUX { dll.of("gdi32.dll").call("GdiFlush") }
     }
     fn press(mut self, i: int) {
         if i == 7 {
@@ -235,6 +258,20 @@ impl TestScreen {
     fn slide_to(mut self, i: int, x: int) {
         let s = TESTSCREEN_SLIDERS[i]
         self.slide(i, s.low + float(x - testscreen_place(3 + i).left - 15) / 140.0 * (s.high - s.low))
+    }
+    fn mouse_down(mut self, x: int, y: int) {
+        let i = testscreen_hit(x, y)
+        self.at = i
+        if i >= 3 && i < 7 {
+            self.drag = i - 3
+            self.slide_to(self.drag, x)
+        } else { self.down = i }
+    }
+    fn mouse_up(mut self, x: int, y: int) {
+        let i = self.down
+        self.down = -1
+        self.drag = -1
+        if i >= 0 && testscreen_hit(x, y) == i { self.press(i) }
     }
     // Tab goes on, the space bar presses, the arrows move a slider.
     fn key(mut self, k: int, back: bool) {
@@ -297,6 +334,34 @@ fn testscreen_tick(s: &TestScreen, q: &task.Queue<str>) -> bool {
     true
 }
 
+fn testscreen_linux(s: &TestScreen, q: &task.Queue<str>) -> ! {
+    let d = glass.open()?
+    let w = d.window("Nova: herkenning testen", TESTSCREEN_W, TESTSCREEN_H)?
+    let mut drawn = 0.0
+    let mut again = true
+    while true {
+        if again || now() - drawn > 0.5 {
+            drawn = now()
+            s.draw()
+            w.put(s.canvas.px, TESTSCREEN_W, TESTSCREEN_H, 0, 0)?
+            w.show(1.0)?
+        }
+        again = q.size() > 0
+        if !testscreen_tick(s, q) { return }
+        let e = d.next(0.04)
+        match e.kind {
+            "down" => { s.mouse_down(e.x, e.y) },
+            "up" => { s.mouse_up(e.x, e.y) },
+            "move" => { if s.drag >= 0 { s.slide_to(s.drag, e.x) } },
+            "key" => { s.key(e.key, e.shift) },
+            "close" => { return },
+            "gone" => { return },
+            _ => { },
+        }
+        again = again || e.kind != ""
+    }
+}
+
 let mut testscreen_show = 5       // a test makes it 0: hidden
 fn testscreen_main() -> ! {
     runtime.lockOSThread()       // a window belongs to one thread
@@ -311,6 +376,7 @@ fn testscreen_main() -> ! {
         q.put("")
     })
     let s = new_testscreen(fn(m: &json.Value) { print(m.text()) })?
+    if LINUX { testscreen_linux(s, q)?; return }
     let u = dll.of("user32.dll")
     let mut drawn = 0.0
     let paint = fn(h: int) {
@@ -339,13 +405,8 @@ fn testscreen_main() -> ! {
                 return 0
             },
             0x201 => {                                   // the left button goes down
-                let i = testscreen_hit(near(p[3], 0), near(p[3], 16))
-                s.at = i
                 u.call("SetCapture", h)
-                if i >= 3 && i < 7 {
-                    s.drag = i - 3
-                    s.slide_to(s.drag, near(p[3], 0))
-                } else { s.down = i }
+                s.mouse_down(near(p[3], 0), near(p[3], 16))
                 paint(h)
                 return 0
             },
@@ -358,10 +419,7 @@ fn testscreen_main() -> ! {
             },
             0x202 => {                                   // and up again: a button counts when the mouse is still on it
                 u.call("ReleaseCapture")
-                let i = s.down
-                s.down = -1
-                s.drag = -1
-                if i >= 0 && testscreen_hit(near(p[3], 0), near(p[3], 16)) == i { s.press(i) }
+                s.mouse_up(near(p[3], 0), near(p[3], 16))
                 paint(h)
                 return 0
             },

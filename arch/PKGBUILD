@@ -6,27 +6,15 @@ pkgdesc='Voice assistant with a wake word ("hey Nova"), in Dutch and English'
 arch=(x86_64)
 url=https://github.com/bent-syntax/nova
 license=(GPL-3.0-only MIT)
-depends=(at-spi2-core curl fontconfig freetype2 gcc-libs glib2 libnotify libpulse libsonic pcaudiolib polkit systemd xdg-user-dirs xdg-utils)
+depends=(at-spi2-core curl ffmpeg fontconfig freetype2 gcc-libs glib2 libnotify libpulse libsonic pcaudiolib polkit systemd xdg-user-dirs xdg-utils
+         android-tools openssh playerctl tesseract tesseract-data-eng tesseract-data-nld
+         grim swayidle wl-clipboard wtype
+         maim wmctrl xclip xdotool xorg-xprop xorg-xrandr xorg-xset xprintidle)
 makedepends=(git go)
 optdepends=('claude-code: everything that is not a fixed command (AUR, or the installer of Anthropic)'
-            'wtype: typing and keys on Wayland'
-            'grim: screenshots on Wayland'
-            'wl-clipboard: long texts and Claude sessions on Wayland'
-            'swayidle: notices on Hyprland and Sway that you left'
-            'xclip: long texts and Claude sessions on X11'
-            'xprintidle: notices on X11 that you left'
+            'v4l2loopback-dkms: the phone as webcam (also needs the headers of your kernel, such as linux-headers)'
             'power-profiles-daemon: a slow processor while she sleeps'
-            'xdotool: typing, keys and windows on X11'
-            'wmctrl: windows on X11'
-            'xorg-xrandr: screens on X11'
-            'xorg-xset: dark screens on X11'
-            'maim: screenshots on X11'
-            'tesseract: finds private text in a screenshot before it goes to Claude'
-            'tesseract-data-eng: the same'
-            'tesseract-data-nld: the same'
-            'playerctl: music'
-            'android-tools: her face on an old phone'
-            'openssh: a home server')
+            'python-opencv: the LEGO stand under the face phone')
 provides=(nova-voice ratel)
 conflicts=(nova-voice ratel)
 options=(!debug !strip)
@@ -54,6 +42,8 @@ package() {
     install -Dm644 -t "$pkgdir/usr/share/nova/stand" nova/stand/*.py
     cd nova/arch
     install -Dm644 nova-tray.service "$pkgdir/usr/lib/systemd/user/nova-tray.service"
+    install -Dm644 nova-webcam.service "$pkgdir/usr/lib/systemd/user/nova-webcam.service"
+    install -Dm644 nova-camera.conf "$pkgdir/usr/lib/modprobe.d/nova-camera.conf"
     install -Dm644 60-nova-input.rules "$pkgdir/usr/lib/udev/rules.d/60-nova-input.rules"
     install -Dm644 nova-input.conf "$pkgdir/usr/lib/modules-load.d/nova-input.conf"
     install -Dm755 nova-setup "$pkgdir/usr/bin/nova-setup"

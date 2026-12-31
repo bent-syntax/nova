@@ -1346,7 +1346,6 @@ fn listen_for_ever() -> ! {
 
 fn main() -> ! {
     let words = args()
-    if LINUX && contains(["webcam", "testscreen"], strings.join(words[..min(1, len(words))], "")) { fail "this part of Nova is only for Windows" }
     match if_empty(strings.join(words[..min(1, len(words))], ""), "listen") {
         "listen" => listen_for_ever()?,
         "cover" => cover_main(contains(words, "--listen"))?,

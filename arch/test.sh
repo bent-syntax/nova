@@ -20,7 +20,7 @@ export PATH=$PWD/fake:$PATH
 (cd "$HOME" && exec xterm > /dev/null 2>&1) & sleep 2
 
 step 'the addons of Ratel'
-[ -z "${RATEL_SOURCE:-}" ] || (cd "$RATEL_SOURCE" && timeout 200 go test -count=1 ./addon/bus ./addon/access ./addon/glass ./addon/tray ./addon/input 2>&1 | grep -v '^=== ' | head -60; exit "${PIPESTATUS[0]}") || bad=1
+[ -z "${RATEL_SOURCE:-}" ] || (cd "$RATEL_SOURCE" && CGO_ENABLED=0 timeout 200 go test -v -count=1 ./addon/bus ./addon/access ./addon/glass ./addon/tray ./addon/input ./addon/camera 2>&1 | grep -v '^=== \|access_test.go:41' | cut -c1-200 | head -70; exit "${PIPESTATUS[0]}") || bad=1
 
 step 'the checks on the desktop'
 export NOVA_SHOTS=$PWD/fake
@@ -28,7 +28,7 @@ magick -size 900x200 xc:white -fill black -font DejaVu-Sans -pointsize 20 -annot
 magick fake/light.png -negate fake/dark.png
 mkdir -p fake/src/test; cp test/arch.ratel fake/src/test/                # without the checks in the files themselves: those are for Windows
 for f in *.ratel; do awk '/^test "/ { skip = 1 } !skip { print } /^}/ { skip = 0 }' "$f" > "fake/src/$f"; done
-timeout -s QUIT -k 5 240 ratel test fake/src/test/arch.ratel > fake/checks.log 2>&1 || bad=1; grep -v 'no leak check' fake/checks.log | cut -c1-300 | head -150
+timeout -s QUIT -k 5 300 ratel test fake/src/test/arch.ratel > fake/checks.log 2>&1 || bad=1; grep -v 'no leak check' fake/checks.log | cut -c1-300 | head -150
 
 step 'the whole program'
 ratel build test/speak.ratel -o fake/speak || bad=1

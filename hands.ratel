@@ -5,6 +5,7 @@
 // An error starts with its kind: "No: " is the user or a rule that said no, not a technical failure: the model must not look for a way around it.
 use "./agent.ratel"
 use "./base.ratel"
+use "./face.ratel"
 use "./pc.ratel"
 use "./redact.ratel"
 use "./risk.ratel"

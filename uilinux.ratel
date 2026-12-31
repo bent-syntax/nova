@@ -35,6 +35,7 @@ fn uix_roots(w: LxWin) -> [&access.Item]! {
     for n, i in all { if main < 0 && i.name == w.win.title { main = n } }
     for n, i in all { if main < 0 && i.active { main = n } }
     if main < 0 { main = 0 }
+    uix_shift(all[main], w)
     let titles = map(lx_windows(), fn(x: LxWin) -> str { x.win.title })
     let mut out = [all[main]]
     for n, i in all { if n != main && i.shown && !contains(titles, i.name) { push(out, i) } }
@@ -80,11 +81,19 @@ fn uix_scan(h: int) -> UiScan! {
     if !web && ui_bare(out, w.win.title) { for e in ui_ocr(h, out) { push(out, e) } }
     UiScan{els: out, all: whole, no_page: web && !page}
 }
+// How far the places that a program tells are from the real ones. Programs with GTK 4, and all on Wayland, count from their own window, sometimes with its shadow.
+let mut uix_right = 0
+let mut uix_down = 0
+fn uix_shift(root: &access.Item, w: LxWin) {
+    uix_right = pc_half(w.area.left + w.area.right) - pc_half(root.left + root.right)
+    uix_down = pc_half(w.area.top + w.area.bottom) - pc_half(root.top + root.bottom)
+    if uix_the_desk.OnScreen && abs(uix_right) + abs(uix_down) < 40 { uix_right = 0; uix_down = 0 }           // it is right, only without the edge of the window
+}
 // A useful element, or nil.
 fn uix_read(i: &access.Item, w: LxWin) -> &UiEl {
     if !contains(UI_SHOWN, i.kind) || i.right - i.left < 3 || i.bottom - i.top < 3 { return nil }
     let mut r = Area{left: i.left, top: i.top, right: i.right, bottom: i.bottom}
-    if !uix_the_desk.OnScreen { r = Area{left: r.left + w.area.left, top: r.top + w.area.top, right: r.right + w.area.left, bottom: r.bottom + w.area.top} }
+    r = Area{left: r.left + uix_right, top: r.top + uix_down, right: r.right + uix_right, bottom: r.bottom + uix_down}
     let mut e = &UiEl{kind: i.kind, name: ui_squash(if_empty(i.name, i.help)), raw: i.name, value: "", state: [], rect: r, el: nil, at: i, hwnd: w.win.h, win: w.win.h, id: i.id(), used: 0}
     if contains(["edit", "document", "combobox", "slider", "spinner", "progressbar"], i.kind) { e.value = UI_JUNK.sub(i.value(1500), "") }
     if e.name == "" && i.kind == "text" {

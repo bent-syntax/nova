@@ -449,7 +449,7 @@ struct LxMic { index: int, name: str, title: str }
 fn lx_mics() -> [LxMic] {
     let mut out: [LxMic] = []
     for s in lx_json("pactl", ["-f", "json", "list", "sources"]).items() {
-        if !strings.hasSuffix(s.at("name").str(), ".monitor") { push(out, LxMic{index: s.at("index").int(), name: s.at("name").str(), title: s.at("description").str()}) }      // a monitor is what the speakers play
+        if !strings.hasSuffix(s.at("name").str(), ".monitor") && s.at("name").str() != LX_MIC { push(out, LxMic{index: s.at("index").int(), name: s.at("name").str(), title: s.at("description").str()}) }      // a monitor is what the speakers play
     }
     out
 }
@@ -469,8 +469,8 @@ fn lx_kept(k: &LxKept, seconds: float, look: fn() -> int) -> int {
 }
 
 struct LxPipe { c: &exec.Cmd, from: io.Reader, to: io.WriteCloser }
-fn lx_record(source: str) -> &LxPipe! {
-    let mut words = ["--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=40", "--client-name=Nova"]
+fn lx_record(source: str, rate: int) -> &LxPipe! {
+    let mut words = ["--raw", "--rate={rate}", "--channels=1", "--format=s16le", "--latency-msec=40", "--client-name=Nova"]
     if source != "" { push(words, "--device=" + source) }
     let mut c = exec.command("parec", words...)
     hide(mut c)
@@ -478,8 +478,10 @@ fn lx_record(source: str) -> &LxPipe! {
     c.start()?
     &LxPipe{c: c, from: from, to: nil}
 }
-fn lx_play(rate: int) -> &LxPipe! {
-    let mut c = exec.command("pacat", "--playback", "--raw", "--rate={rate}", "--channels=1", "--format=s16le", "--latency-msec=60", "--client-name=Nova")
+fn lx_play(sink: str, rate: int) -> &LxPipe! {
+    let mut words = ["--playback", "--raw", "--rate={rate}", "--channels=1", "--format=s16le", "--latency-msec=60", "--client-name=Nova"]
+    if sink != "" { push(words, "--device=" + sink) }
+    let mut c = exec.command("pacat", words...)
     hide(mut c)
     let to = c.stdinPipe()?
     c.start()?
@@ -496,6 +498,27 @@ impl LxPipe {
         self.c.wait() catch { }
         t.stop()
     }
+}
+
+// The microphone that programs can choose in a call: his voice and the soundboard, which call.ratel plays into LX_CABLE. It stays until the sound server stops.
+let LX_CABLE = "nova_call"
+let LX_MIC = "nova_microphone"
+fn lx_cable() -> ! {
+    let there = fn(kind: str, name: str) -> bool { len(filter(lx_json("pactl", ["-f", "json", "list", kind]).items(), fn(s: &json.Value) -> bool { s.at("name").str() == name })) > 0 }
+    let main = lx_default_mic()
+    if !there("sinks", LX_CABLE) { run_hidden(5.0, "pactl", ["load-module", "module-null-sink", "sink_name=" + LX_CABLE, "rate=48000", "channels=1", "sink_properties=device.description=Nova-Call"])? }
+    if !there("sources", LX_MIC) {
+        run_hidden(5.0, "pactl", ["load-module", "module-remap-source", "master={LX_CABLE}.monitor", "source_name=" + LX_MIC, "source_properties=device.description=Nova-Microphone"])?
+    }
+    if main != "" && main != LX_MIC && lx_default_mic() == LX_MIC { run_hidden(5.0, "pactl", ["set-default-source", main])? }       // a sound server may choose the newest one
+}
+fn lx_default_mic() -> str { strings.trimSpace(lx_ask("pactl", ["get-default-source"])) }
+// The microphone he talks in: the one of the desktop, but never her own, which would sing around.
+fn lx_voice_mic() -> str {
+    let main = lx_default_mic()
+    let all = lx_mics()
+    for m in all { if m.name == main { return main } }
+    if len(all) > 0 { all[0].name } else { "" }
 }
 
 // Everything of one kind that can be silent: sources (microphones), sinks (loudspeakers) and sink-inputs (programs that play).

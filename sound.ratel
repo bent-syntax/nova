@@ -109,7 +109,7 @@ struct Mic {
 fn sound_linux_mic(p: SoundPick, heard: fn([i16])) -> &Mic! {
     let mut source = ""                         // "": what the desktop chose
     for m in lx_mics() { if m.index == p.id { source = m.name } }
-    let m = &Mic{blocks: task.newQueue(SOUND_NONE), name: p.name, gain: p.gain, handle: 0, event: 0, ring: [], stop: task.newFlag(), ended: task.newFlag(), pipe: lx_record(source)?}
+    let m = &Mic{blocks: task.newQueue(SOUND_NONE), name: p.name, gain: p.gain, handle: 0, event: 0, ring: [], stop: task.newFlag(), ended: task.newFlag(), pipe: lx_record(if_empty(source, lx_voice_mic()), 16000)?}
     task.start(fn() {
         let b = dll.bytes(2 * SOUND_BLOCK)
         while !m.stop.isSet() {
@@ -220,8 +220,9 @@ fn sound_louder(x: int, gain: float) -> i16 { i16(min(f32(32767.0), max(f32(-327
 struct Speaker { rate: int, handle: int, out: [&SoundBuffer], pipe: &LxPipe, until: float }
 
 fn sound_open_speaker(rate: int) -> &Speaker! { sound_open_on(sound_pick_speaker(), rate)? }        // the laptop's own speakers first
+let SOUND_CABLE = 1000                                          // Linux: what the others hear in a call
 fn sound_open_on(id: int, rate: int) -> &Speaker! {
-    if LINUX { return &Speaker{rate: rate, handle: 1, out: [], pipe: lx_play(rate)?, until: 0.0} }
+    if LINUX { return &Speaker{rate: rate, handle: 1, out: [], pipe: lx_play(pick(id == SOUND_CABLE, LX_CABLE, ""), rate)?, until: 0.0} }
     let handle = dll.bytes(8)
     let format = sound_format(rate)
     let code = sound_card("waveOutOpen", [dll.address(handle), dll.u32(id), dll.address(format), 0, 0, 0])

@@ -35,11 +35,18 @@ if [ ! -f "$env" ]; then
     fi
 fi
 
+if ! modinfo v4l2loopback > /dev/null 2>&1; then
+    echo "No virtual camera yet. To use your phone as webcam: sudo pacman -S v4l2loopback-dkms and the headers of your kernel (linux-headers), then run nova-setup again."
+elif [ -t 0 ] && [ ! -e /etc/modules-load.d/nova-camera.conf ]; then
+    echo "The virtual camera, now and after every start of the computer:"
+    echo v4l2loopback | sudo tee /etc/modules-load.d/nova-camera.conf > /dev/null && sudo modprobe v4l2loopback || echo "That did not work. Run nova-setup again when you want it."
+fi
+
 command -v claude > /dev/null || [ -x "$HOME/.local/bin/claude" ] || echo "Claude Code is not here yet. Without it Nova only knows her fixed commands. See https://claude.com/claude-code, and sign in once by running: claude"
 if [ "${1:-}" != --no-start ]; then
     systemctl --user daemon-reload
-    systemctl --user enable nova nova-tray
-    systemctl --user restart nova nova-tray
+    systemctl --user enable nova nova-tray nova-webcam
+    systemctl --user restart nova nova-tray nova-webcam
     echo; echo "Nova starts now. Wait half a minute and say: hey Nova. What she does: journalctl --user -fu nova"
     echo 'Then say "hey Nova, leer mijn stem" (learn my voice). Until then she obeys everybody.'
 fi
