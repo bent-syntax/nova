@@ -83,7 +83,7 @@ let HANDS_SHELLS = ["windowsterminal", "cmd", "powershell", "pwsh", "conhost", "
     "kitty", "alacritty", "foot", "footclient", "konsole", "gnome-terminal-server", "gnome-terminal", "kgx", "ptyxis", "ghostty", "wezterm", "wezterm-gui", "xterm", "urxvt", "st", "tilix", "terminator", "xfce4-terminal", "yakuake", "tmux", "zsh", "fish"]        // typed text runs as a command here
 let HANDS_SYSTEM = ["regedit", "mmc", "sechealthui", "taskmgr", "consent"]          // these change Windows itself
 let HANDS_CLAUDE = shell_re(`[\u2800-\u28ff✳✶✻✽✢·◐◓◑◒]\s`)                        // a Claude Code session: what is typed there is a prompt
-let HANDS_AGENTS = ["code", "cursor", "claude", "devenv", "pycharm64", "idea64"]    // a prompt or a terminal in here can do anything as well
+let HANDS_AGENTS = ["code", "code-oss", "codium", "vscodium", "zed", "zeditor", "cursor", "claude", "devenv", "pycharm64", "idea64"]    // a prompt or a terminal in here can do anything as well
 let HANDS_CHAT = ["whatsapp", "whatsapp.root", "discord", "slack", "ms-teams", "teams", "msteams", "telegram", "signal", "outlook", "olk", "hxoutlook", "thunderbird", "messenger", "skype"]
 let HANDS_BROWSERS = ["firefox", "chrome", "msedge", "brave", "opera", "vivaldi", "zen", "librewolf"]
 let HANDS_PAYS_WORDS = `(?i)\b(buy|koop|kopen|purchase|bestel(?:len|ling (?:plaatsen|afronden|bevestigen))?|(?:place|submit|confirm) (?:your |my )?order|order now|checkout|afrekenen|pay|payment|betal\w*|betaal\w*|place bid|bied\w*|bod|donate|doneer` +
