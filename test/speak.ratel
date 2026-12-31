@@ -1,9 +1,11 @@
-// Says sentences through the loudspeaker, "-" is a pause. For arch/test.sh: a voice that talks to Nova.
+// Says sentences through the loudspeaker, "-" is a pause of 0.6 s, as people do. For arch/test.sh: a voice that talks to Nova.
 use "../say.ratel"
 use "../sound.ratel"
 fn main() -> ! {
     let v = new_voicebox()?
     let o = sound_open_speaker(v.rate)?
-    for x in args() { if x == "-" { sleep(2.5) } else { o.write(v.make(x)?)? } }
+    let mut all: [[i16]] = []
+    for x in args() { if x == "-" { push(all, slices.repeat([i16(0)], v.rate * 6 / 10)) } else { push(all, v.make(x)?) } }
+    for x in all { o.write(x)? }
     o.close()
 }

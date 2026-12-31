@@ -34,11 +34,7 @@ for i in $(seq 90); do grep -q 'ready: zeg' fake/nova.log && break; sleep 1; don
 sleep 3
 volume() { pactl get-sink-volume speaker | grep -o '[0-9]*%' | head -1; }
 say() { PULSE_SINK=room timeout -s QUIT -k 5 40 fake/speak "$@" 2>&1 | head -40; }
-ask() {   # her name, and the command as soon as she shows that she listens
-    : > fake/shown; say 'Hey Nova.'
-    for i in $(seq 20); do grep -q luister fake/shown && break; sleep 0.5; done
-    say "$1"; sleep 10
-}
+ask() { : > fake/shown; say 'Hey Nova.' - "$1"; sleep 9; }        # more than 1.3 s after her name is too late, also on Windows
 for round in 1 2 3; do
     v=$(volume); ask 'Volume omlaag.'; cat fake/shown
     echo "volume: $v, then $(volume)"; [ "$v" != "$(volume)" ] || { echo 'FAILED: she did not do it'; bad=1; }
