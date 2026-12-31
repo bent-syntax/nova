@@ -1,0 +1,22 @@
+use "./log.ratel"
+use "./base.ratel"
+// STUB. Group "ears" replaces this.
+struct Written { text: str, lang: str, doubt: str }
+struct Listen { lang: str, names: [str], hint: str, no_hint: bool, unchecked: bool, quick: bool }     // lang "": Dutch and English, the best wins
+fn listen_all(names: [str]) -> Listen { Listen{lang: "", names: names, hint: "", no_hint: false, unchecked: false, quick: false} }
+struct Ears { beam: int, known: fn(str) -> bool }
+fn new_ears() -> &Ears! { fail "stub" }
+let mut fake_texts: [str] = []
+let mut fake_same = false
+let mut fake_heard = ""
+impl Ears {
+    fn hear(mut self, audio: [f32], how: Listen) -> Written! {
+        if len(fake_texts) == 0 { return Written{text: "", lang: "nl", doubt: ""} }
+        let t = fake_texts[0]
+        if !how.quick || !fake_same { fake_texts = fake_texts[1..] }
+        Written{text: t, lang: "nl", doubt: ""}
+    }
+    fn gaming(mut self, on: bool) { }
+    fn ahead(mut self, audio: [f32], names: [str]) { }
+    fn quick(mut self, audio: [f32], hint: str) -> str! { fake_heard }        // the small model: only "stop" and the name
+}

@@ -1,0 +1,53 @@
+use "./base.ratel"
+use "./log.ratel"
+use "json"
+use "strings"
+use "regex"
+// STUB. Group "voice" replaces this.
+struct Voice { strict: float }
+struct Heard { score: float, sec: float }
+struct Proof { ok: bool, why: str }
+struct Listened { text: str, audio: [f32] }                          // audio is empty when nobody said anything
+struct Trainer { say: fn(str), show: fn(str), listen: fn(str, str) -> Listened }     // listen(language, hint)
+let mut speaker_me: &Voice = nil                                    // nil: no voice trained
+let mut speaker_broken = false                                      // the file is damaged: obey nobody
+let mut speaker_mic = ""
+fn speaker_load() -> ! { }
+fn speaker_net() -> ! { }
+fn speaker_speech(audio: [f32]) -> [f32]! {
+    let mut out: [f32] = []
+    for x in audio { if abs(x) > f32(0.0001) && abs(x) < f32(0.5) { push(out, x) } }
+    out
+}
+let mut fake_score = 0.8
+let mut fake_live = 1
+let mut fake_limit = true
+fn speaker_check(audio: [f32]) -> Heard! { Heard{score: fake_score, sec: float(len(audio)) / 16000.0} }
+fn speaker_ahead(audio: [f32]) { }
+fn speaker_live(audio: [f32], slack: float) -> bool! { fake_live == 1 }
+fn speaker_has_limit() -> bool { fake_limit }                            // speaker._key(speaker.mic) in speaker.limits()
+fn speaker_pin(why: str) -> bool { note("pin"); fake_pin }
+let mut fake_pin = false
+let mut fake_keep = false      // a file that cannot be deleted
+fn speaker_limits() -> {str: float}! { {} }
+let SPEAKER_OTHER = regex.new(`[^a-z0-9]`)
+let SPEAKER_PLAIN = strings.newReplacer("é", "e", "è", "e", "ë", "e", "ê", "e", "ï", "i", "í", "i", "ó", "o", "ö", "o", "ô", "o", "ü", "u", "ú", "u", "á", "a", "à", "a", "ä", "a")
+fn speaker_letters(t: str) -> str { SPEAKER_OTHER.sub(SPEAKER_PLAIN.replace(strings.toLower(t)), "") }
+fn speaker_alike(a: str, b: str) -> float { alike(speaker_letters(a), speaker_letters(b)) }
+fn speaker_has_phone() -> bool { true }
+fn speaker_course_begin() -> &json.Value { nil }
+fn speaker_course_take(i: int, audio: [f32], hear: fn(str, [f32]) -> str!) -> &json.Value { nil }
+fn speaker_train(t: Trainer, ask_pin: bool) -> str { "train" }
+fn speaker_forget(ask_pin: bool) -> str { pick(fake_keep, "Dat is niet gelukt.", "forget") }
+fn speaker_collect(t: Trainer) -> str { "collect" }
+fn speaker_link_phone() -> str { "phone" }
+let mut fake_proof = Proof{ok: false, why: "nee"}
+let mut fake_boom = false
+fn speaker_prove(t: Trainer, phone: bool) -> Proof {
+    note("prove {phone}")
+    if fake_boom { let none: [int] = []; print(none[3]) }
+    fake_proof
+}
+fn speaker_keep(path: str, lists: {str: [f32]}, shapes: {str: [int]}) -> ! { }       // encrypted for this Windows user, the same file as Python writes
+fn speaker_kept(path: str) -> {str: [f32]}! { {} }
+impl Voice { fn limit(self, sec: float) -> float { 0.45 } }

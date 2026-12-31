@@ -1,0 +1,375 @@
+// Hears a whole sentence, and talks: the queue of the microphone, the level that counts as speech, and Nova's voice that can be interrupted.
+use "./words.ratel"
+use "./sound.ratel"
+use "./sight.ratel"
+use "./overlay.ratel"
+use "./face.ratel"
+use "./say.ratel"
+use "./mics.ratel"
+use "slices"
+use "sync"
+
+let SR = 16000
+let mic_blocks = task.newQueue(SOUND_NONE)
+let mut gain = 1.0          // of the microphone, set when it opens
+let mut noise = 5.0         // the noise of the room, followed by the main loop
+
+// Speech level: goes with the noise of the room.
+fn thr() -> float { max(150.0, 3.0 * noise + 100.0) }
+
+fn level(a: [i16]) -> float {
+    let mut n = 0
+    for x in a { n += abs(int(x)) }
+    float(n) / float(max(1, len(a)))
+}
+
+fn join_blocks(frames: [[i16]]) -> [i16] {
+    let mut out: [i16] = []
+    for f in frames { out = slices.concat(out, f) }
+    out
+}
+
+fn as_float(frames: [[i16]]) -> [f32] {
+    let mut out: [f32] = []
+    for f in frames { for x in f { push(out, f32(x) / f32(32768)) } }
+    out
+}
+
+fn both(a: [f32], b: [f32]) -> [f32] { slices.concat(a, b) }
+
+fn drain() { mic_blocks.clear() }
+
+// ---------- one sentence ----------
+
+// What was understood: the text, its language, and whose voice it is (nil: not known).
+struct Understood { text: str, lang: str, doubt: str, who: &Ruling }      // doubt: as in Written
+
+struct Guess { n: int, size: int, got: Understood }
+
+struct Why { text: str }
+
+// Works out a sentence during the silence behind it, so that the answer is there when the silence is long enough. When the speaker goes on, it is thrown away.
+// ahead: what can be done while somebody still talks; what it returns ends the recording (why).
+struct Early {
+    work: fn([f32]) -> Understood!,
+    ahead: fn([f32]) -> str!,
+    patient: bool,          // always the whole silence
+    n: int,
+    tried: int,
+    working: &task.Flag,    // set: the last guess is done
+    got: &Guess,
+    frames: [[i16]],
+    busy: &task.Flag,       // set: ahead is not running
+    ended: float,
+    why: &Why,
+}
+
+fn nothing_ahead(a: [f32]) -> str! { "" }
+
+fn new_early(work: fn([f32]) -> Understood!, ahead: fn([f32]) -> str!) -> &Early {
+    let e = &Early{work: work, ahead: ahead, patient: false, n: 0, tried: -1, working: task.newFlag(), got: nil, frames: [], busy: task.newFlag(), ended: now(), why: nil}
+    e.working.set()
+    e.busy.set()
+    e
+}
+
+impl Early {
+    fn talk(mut self, frames: [[i16]]) {
+        self.n += 1
+        self.ended = now()
+        if len(frames) >= 19 { self.look(frames) }
+    }
+
+    fn look(mut self, frames: [[i16]]) {
+        if !self.busy.isSet() { return }
+        self.busy.clear()
+        let audio = as_float(frames)
+        task.start(fn() {
+            task.try(fn() {
+                let w = (self.ahead)(audio) catch e {
+                    print("ahead:", e)      // only lost time: the check itself comes later
+                    ""
+                }
+                if w != "" { self.why = &Why{text: w} }
+            }) catch e { print("ahead:", e) }
+            self.busy.set()
+        })
+    }
+
+    fn pause(mut self, frames: [[i16]]) {
+        self.frames = frames
+        if self.tried == self.n || !self.working.isSet() { return }     // the graphics card does one sentence at a time
+        self.tried = self.n
+        self.working.clear()
+        let n = self.n
+        let size = len(frames)
+        let audio = as_float(frames)
+        task.start(fn() {
+            task.try(fn() {
+                let u, err = (self.work)(audio)
+                if err != nil { print("early:", err) } else { self.got = &Guess{n: n, size: size, got: u} }
+            }) catch e { print("early:", e) }
+            self.working.set()
+        })
+    }
+
+    // The guess is about everything that was said: also nothing soft, below the speech level, came after it.
+    fn holds(mut self) -> bool {
+        let g = self.got
+        if g == nil || g.n != self.n { return false }
+        if len(self.frames) > g.size {
+            let after = speaker_speech(as_float(self.frames[g.size..])) catch e {
+                print("early:", e)
+                self.n += 1
+                return false
+            }
+            if len(after) > SR / 8 {
+                self.n += 1
+                return false
+            }
+        }
+        true
+    }
+
+    // A complete command, so that the short silence is enough.
+    fn ready(mut self) -> bool {
+        if self.patient || !self.holds() { return false }
+        let raw = self.got.got.text
+        let r = called(raw, 3)
+        let t: str = if r == nil { raw } else { r.text }                // only "yo nova" is not a command yet
+        // a yes can get a "no wait" behind it; a dictated prompt has long pauses, and its first words can hold the name too: "prompt nova, ..."
+        t != "" && !OPEN_END.has(t) && !is_yes(t) && !FREE.has(raw) && !SESSION_TRIGGER.has(raw) && !SESSION_TRIGGER.has(t)
+    }
+
+    // nil: it has to be worked out again.
+    fn result(mut self) -> &Understood {
+        if self.tried == self.n { while !self.working.wait(60.0) { } }
+        if self.holds() { &self.got.got } else { nil }
+    }
+}
+
+// Is there nobody talking in these blocks? When it cannot be told: somebody is.
+fn no_speech(frames: [[i16]]) -> bool {
+    let said = speaker_speech(as_float(frames)) catch { return false }
+    len(said) == 0
+}
+
+// Records until ~1.4 s of silence after speech, or from 0.8 s as soon as early knows a complete sentence. pre: blocks that were already heard, somebody is talking.
+// Empty: nobody said anything, or the microphone is gone.
+fn record(most: float, wait: float, early: &Early, pre: [[i16]]) -> [f32] {
+    let mut frames = copy(pre)
+    let mut spoke = len(pre) > 0
+    let mut quiet = 0
+    let mut loud = 0            // blocks above the level since the last look at what it is
+    let mut hum = false         // loud, but nobody talks: a fan, a game, music in the room. Without this she kept listening until the noise stopped
+    let start = now()
+    while now() - start < most {
+        let a = mic_blocks.wait(1.0) catch { continue }
+        push(frames, a)
+        if early != nil && early.why != nil { break }
+        let over = level(a) > thr()
+        if over && spoke {
+            loud += 1
+            if loud % 4 == 0 && len(frames) >= 12 { hum = no_speech(frames[len(frames) - 10..]) }
+        } else {
+            loud = 0
+            hum = false
+        }
+        if over && !hum {
+            spoke = true
+            quiet = 0
+            if early != nil { early.talk(frames) }
+        } else if spoke {
+            quiet += 1
+            if early != nil && quiet >= 4 { early.pause(frames) }
+            if quiet > 17 || early != nil && quiet >= 10 && early.ready() { break }
+        } else if now() - start > wait {
+            return []
+        }
+    }
+    as_float(frames)
+}
+
+// ---------- her voice ----------
+
+let mut voicebox: &Voicebox = nil
+
+fn percentile(xs: [float], p: float) -> float {
+    let s = sort(xs)
+    if len(s) == 0 { return 0.0 }
+    let at = p / 100.0 * float(len(s) - 1)
+    let low = int(at)
+    let high = min(low + 1, len(s) - 1)
+    s[low] + (s[high] - s[low]) * (at - float(low))
+}
+
+let SENTENCE = regex.new(`(?<=[.!?])\s+`)
+
+// Speaks in the background so that the microphone loop keeps listening; stop() cuts it off within ~0.1 s.
+struct Player {
+    turn: &sync.Mutex,      // one say at a time
+    lock: &sync.Mutex,      // for the numbers and the text
+    halt: &task.Flag,
+    done: &task.Flag,
+    text: str,
+    out: [float],           // how loud the last 1.2 s was played
+    ratio: [float],         // the microphone against out, now
+    echo: [float],          // the same for the last times
+    loud: int,
+}
+
+fn new_player() -> &Player {
+    let p = &Player{turn: &sync.Mutex{}, lock: &sync.Mutex{}, halt: task.newFlag(), done: task.newFlag(), text: "", out: [], ratio: [], echo: [], loud: 0}
+    p.done.set()
+    p
+}
+
+impl Player {
+    fn active(self) -> bool { !self.done.isSet() }
+
+    fn words(mut self) -> str {
+        self.lock.lock()
+        let t = self.text
+        self.lock.unlock()
+        t
+    }
+
+    fn say(mut self, text: str, block: bool) {
+        self.turn.lock()
+        self.stop()
+        self.lock.lock()
+        self.text = strings.toLower(text)
+        if len(self.ratio) >= 12 {
+            push(self.echo, percentile(self.ratio, 90.0))
+            if len(self.echo) > 5 { self.echo = self.echo[1..] }
+            print("own voice in the microphone: {self.echo[len(self.echo) - 1]:.2}")
+        }
+        self.ratio = []
+        self.loud = 0
+        self.out = []
+        self.lock.unlock()
+        let halt = task.newFlag()
+        let done = task.newFlag()
+        self.halt = halt
+        self.done = done
+        self.turn.unlock()
+        face_follow.speak(text)
+        task.start(fn() {
+            let mut back = fn() { }
+            let aloud = task.newFlag()                  // the loudspeakers are on. Meanwhile the first sentence is made
+            task.start(fn() {
+                task.try(fn() { back = mics_aloud() }) catch e { print("speakers:", e) }
+                aloud.set()
+            })
+            task.try(fn() { self.talk(text, halt, aloud) catch e { print("voice:", e) } }) catch e { print("voice:", e) }
+            aloud.wait(10.0)
+            back()
+            done.set()
+            face_follow.spoken()
+        })
+        if block { while !done.wait(60.0) { } }
+    }
+
+    fn stop(mut self) {
+        let halt = self.halt
+        let done = self.done
+        halt.set()
+        while !done.wait(60.0) { }
+    }
+
+    // Sentence by sentence: starts talking early, and the next one is made meanwhile, so there is no gap.
+    fn talk(mut self, text: str, halt: &task.Flag, aloud: &task.Flag) -> ! {
+        let asked = now()
+        if voicebox == nil { fail "there is no voice" }
+        let todo = SENTENCE.split(strings.trimSpace(say_clean(text)))
+        let made = task.newQueue(SOUND_NONE)
+        task.start(fn() {
+            for x in todo {
+                if halt.isSet() { break }
+                let mut sound: [i16] = []
+                task.try(fn() {                         // whatever happens, always a put: talk waits for it
+                    if x != "" { sound = voicebox.make(x) catch e {
+                        print("voice:", e)
+                        []
+                    } }
+                }) catch e { print("voice:", e) }
+                made.put(sound)
+            }
+        })
+        let o = sound_open_speaker(voicebox.rate)?
+        let mut began = false
+        for x in todo {
+            let mut a: [i16] = []
+            while true {
+                if halt.isSet() {
+                    o.abort()
+                    return
+                }
+                let got, err = made.wait(0.05)
+                if err == nil {
+                    a = got
+                    break
+                }
+            }
+            aloud.wait(3.0)
+            if len(a) > 0 && !began {
+                began = true
+                print("voice: first sound after {now() - asked:.2} s")
+            }
+            let mut i = 0
+            while i < len(a) {                                          // 0.1 s slices, check stop between them
+                if halt.isSet() {
+                    o.abort()
+                    return
+                }
+                let part = a[i..min(len(a), i + 2205)]
+                self.played(level(part))
+                o.write(part)?
+                i += 2205
+            }
+        }
+        o.close()
+    }
+
+    fn played(mut self, loud: float) {
+        self.lock.lock()
+        push(self.out, loud)
+        if len(self.out) > 12 { self.out = self.out[1..] }
+        self.lock.unlock()
+        face_level(min(1.0, loud / 6000.0))
+    }
+
+    // Somebody talks through Nova's own voice: the microphone hears more than it ever hears of that voice. lvl: level of one microphone block.
+    fn over(mut self, lvl: float) -> bool {
+        self.lock.lock()
+        let mut most = 0.0
+        for x in self.out { most = max(most, x) }
+        let mut hit = false
+        if most >= 300.0 && self.active() {
+            push(self.ratio, lvl / most)                                // everything counts, also a false alarm: so it learns a game or music in the background
+            let k: float = if len(self.echo) > 0 { percentile(self.echo, 50.0) } else if len(self.ratio) > 18 { percentile(self.ratio[..len(self.ratio) - 3], 90.0) } else { -1.0 }
+            self.loud = if k >= 0.0 && lvl > max(thr(), 1.8 * k * most) { self.loud + 1 } else { 0 }
+            hit = self.loud >= 2
+        }
+        self.lock.unlock()
+        hit
+    }
+}
+
+// The status box on the PC, and the face on the desk phone that follows it. While the PC is locked the phone only shows what the lock screen may show.
+fn box_text(text: str, lock: bool) -> str { if lock || !pc_locked() { text } else { "" } }
+struct Screen { box: &Overlay }
+impl Screen {
+    fn show(self, state: str, text: str, lock: bool) { self.show_at(state, text, false, 0, lock) }
+    fn show_at(self, state: str, text: str, aura: bool, on: int, lock: bool) {     // aura: a glow around the screen where the agent works
+        self.box.show(state, text, aura, on, lock)
+        face_follow.box(state, box_text(text, lock))
+    }
+    fn hide(self) {
+        self.box.hide()
+        face_follow.box("hide", "")
+    }
+}
+
+let player = new_player()
+let screen = &Screen{box: new_overlay()}

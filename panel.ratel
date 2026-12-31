@@ -1,0 +1,556 @@
+// The panel on the face phone during a call (soundboard and overlays), the hand signs, and the memes that come with a face. signs.ratel measures; call.ratel shows and plays.
+use "./call.ratel"
+use "./face.ratel"
+use "./signs.ratel"
+use "./words.ratel"
+use "camera"
+use "encoding/base64"
+use "json"
+use "math"
+use "os"
+use "path/filepath"
+use "slices"
+use "strings"
+use "sync"
+use "task"
+
+// ---------- hand signs ----------
+
+// data\gestures.json: what each sign does. A sentence is done as if the user said it to Nova; "meme" and "paneel" switch those, "stop" makes her silent, "" does nothing.
+let GESTURES = {"palm": "muziek pauze", "victory": "volgende nummer", "thumb_up": "harder", "thumb_down": "zachter", "fist": "demp", "ok": "screenshot", "rock": "meme", "call": "paneel", "timeout": "stop", "point": ""}
+let GESTURES_AGAIN = ["thumb_up", "thumb_down"]         // goes on while he holds it
+let GESTURES_CALL = ["rock", "call", "timeout"]         // in a call or with the memes on, hands are for talking and for the memes
+fn gestures_load() -> {str: str} {
+    let file = home("gestures.json")
+    if !exists(file) {
+        let o = json.object()
+        for k in keys(GESTURES) { o.set(k, GESTURES[k]) }
+        write_file(file, o.text()) catch e { print("gestures:", e) }
+        return GESTURES
+    }
+    let v = json.parse(read_file(file) catch { "" }) catch e {
+        print("gestures.json:", e)
+        return GESTURES
+    }
+    let mut out: {str: str} = {}
+    for k in v.keys() { out[k] = v.at(k).str() }
+    out
+}
+
+// A sign counts when he holds it a moment, and only once.
+struct SignHeld { sign: str, since: float, done: bool, gone: float }
+impl SignHeld {
+    fn feed(mut self, t: float, sign: str) -> str {
+        if sign != self.sign {
+            if sign == "" && t - self.gone < 0.3 { return "" }          // the hands were not found in one picture
+            self.sign = sign
+            self.since = t
+            self.done = false
+        }
+        self.gone = t
+        let again = contains(GESTURES_AGAIN, sign)
+        let wait: float = if sign == "fist" || sign == "palm" { 0.9 } else { 0.6 }
+        if sign == "" || self.done && !again || t - self.since < wait { return "" }
+        self.done = true
+        if again { self.since = t - wait + 0.5 }
+        sign
+    }
+}
+
+// ---------- the memes ----------
+
+// What a face looks like in a meme of the user: how it differs from how he usually looks, and what his hands do.
+struct Meme { file: str, v: [float], sign: str }
+fn memes_file() -> str { home("memes.json") }
+fn memes_save(all: {str: Meme}) {
+    let o = json.object()
+    for k in keys(all) { o.set(k, json.object().set("v", all[k].v).set("sign", all[k].sign)) }
+    write_file(memes_file(), o.text()) catch e { print("memes.json:", e) }
+}
+fn memes_learned() -> {str: Meme} {
+    let mut out: {str: Meme} = {}
+    if !exists(memes_file()) { return out }
+    let all = json.parse(read_file(memes_file()) catch { "" }) catch e {
+        print("memes.json:", e)
+        return out
+    }
+    for k in all.keys() {
+        let v = map(all.at(k).at("v").items(), fn(x: &json.Value) -> float { x.float() })
+        if len(v) == MOOD_N { out[k] = Meme{file: k, v: v, sign: all.at(k).at("sign").str()} }
+    }
+    out
+}
+
+// The memes that fit without learning, by a word in the name of the file, the best one first. d: the difference with how he usually looks, in clear steps.
+// 0 eyes open, 1 mouth open, 2 mouth wide, 3 corners up, 4 one corner higher, 5 lips thick, 8 looks aside with the eyes, 9 head turned, 10 head down, 11 head leans.
+fn meme_known(d: [float], sign: str) -> [str] {
+    let smile = d[3] > 0.5      // these two only count together with a hand
+    let loud = d[1] > 0.9
+    let shut = d[1] < 0.4
+    if sign == "both" { return if smile { ["imagination", "cinema"] } else if loud { ["aliens", "cinema"] } else { ["cinema"] } }
+    if sign == "think" { return if d[9] > 0.8 || d[10] > 0.8 { ["philosoraptor", "think"] } else { ["think"] } }
+    if sign == "timeout" || sign == "flat" { return ["stop", "timeout"] }
+    if sign == "open" { return ["huh"] }
+    if sign == "palm" { return ["dont", "huh"] }
+    if sign == "ok" { return ["mordor", "huh"] }
+    if sign == "point" { return if loud { ["toohigh", "spiderman"] } else if smile { ["buzz", "spiderman"] } else { ["spiderman"] } }
+    if sign == "fist" { return if loud { ["sparta", "success"] } else { ["success"] } }
+    if sign == "victory" { return ["captain"] }
+    if sign == "thumb_up" { return if smile { ["cheers", "nice"] } else { ["nice"] } }
+    if sign == "thumb_down" { return ["bad"] }
+    let mut out: [str] = []
+    let when = fn(yes: bool, name: str) { if yes { push(out, name) } }
+    when(d[1] > 1.5 && d[10] < -0.7, "seagull")                                         // the mouth open and the head back
+    when(d[1] > 4.0, "scott")
+    when(d[0] < -1.6 && d[3] > 0.6 && d[1] < 1.0 && d[10] < 0.9, "seal")                // a smile with the eyes shut
+    if d[0] < -2.3 && d[10] < 0.9 && d[1] < 1.0 {                                       // the eyes closed
+        push(out, "sleep")
+        return out
+    }
+    when(d[0] > 0.4 && d[3] > 0.5 && d[1] > 0.4, "girlfriend")                          // a laugh with big eyes
+    when(d[2] > 1.0 && d[3] > 0.6 && d[1] > 0.4 && d[1] < 3.0, "monkey")                // a grin with teeth
+    when(d[1] > 2.0, "pikachu")                                                         // any other open mouth; talking opens it less, or shorter
+    when(d[5] < -0.6 && shut && d[3] < 0.6 && (d[8] > 0.5 || d[9] > 0.5), "oop")        // lips in, looking aside
+    when(d[3] > 0.5 && shut && d[9] > 0.8, "disaster")                                  // a closed smile with the head turned
+    when(d[3] > 0.6 && shut && (d[10] > 0.9 || d[4] > 1.6), "shrek")                    // a closed smile with the head down, or on one side only
+    when(d[3] > 0.8 && shut, "harold")                                                  // a closed smile, straight ahead
+    when(d[3] < -0.8 && shut && d[10] > 0.4, "sadfrog")                                 // the corners of the mouth and the head down
+    when(d[3] < -1.0 && shut, "grumpy")
+    when(d[10] > 0.8 && d[0] > 0.2, "megamind")                                         // the head down and big eyes
+    when(d[11] > 1.0 && shut && abs(d[3]) < 0.8, "doge")                                // the head leans
+    when(d[8] > 1.2 && d[9] < 1.2 && shut && abs(d[3]) < 0.6, "puppet")                 // only the eyes go aside
+    when(d[0] < -0.8 && abs(d[10]) < 0.7 && d[3] < 0.8 && d[1] < 0.5, "fry")            // small eyes, and not from looking down or laughing
+    out
+}
+
+fn meme_match(files: [str], learned: {str: Meme}, diff: [float], sign: str) -> str {
+    let mut best = ""
+    let mut far = 1000.0
+    let none = slices.repeat([0.0], MOOD_N)
+    for f in files {
+        if !has(learned, f) { continue }
+        let m = learned[f]
+        if m.sign != sign { continue }
+        let x = signs_far(diff, m.v)
+        let mut limit = 0.55 * signs_far(m.v, none)         // clearly nearer to this face than to his usual one
+        if m.sign != "" { limit = max(limit, 2.5) }         // with a hand sign the face counts less
+        if x < limit && x < far {
+            best = f
+            far = x
+        }
+    }
+    if best != "" { return best }
+    let mut d = copy(diff)
+    for i in 0..MOOD_N { d[i] = diff[i] / MOOD_STEP[i] }
+    for word in meme_known(d, sign) {
+        for f in files { if !has(learned, f) && strings.contains(call_plain(f), word) { return f } }
+    }
+    ""
+}
+// What he chose for a meme on the panel: "uit" never comes, "snel" needs less of a face and less time, "traag" more of both. Not in the list: normal.
+let LEVELS = ["", "uit", "snel", "traag"]
+fn levels_file() -> str { home("memes_level.json") }
+fn levels_load() -> {str: str} {
+    let mut out: {str: str} = {}
+    if !exists(levels_file()) { return out }
+    let all = json.parse(read_file(levels_file()) catch { "" }) catch e {
+        print("memes_level.json:", e)
+        return out
+    }
+    for k in all.keys() { if contains(LEVELS, all.at(k).str()) { out[k] = all.at(k).str() } }
+    out
+}
+fn meme_level(levels: {str: str}, f: str) -> str { if has(levels, f) { levels[f] } else { "" } }
+fn meme_pick(files: [str], learned: {str: Meme}, levels: {str: str}, diff: [float], sign: str) -> str {
+    let more = [1.4, 1.0, 1.0, 0.7]
+    for i, level in ["snel", "snel", "", "traag"] {
+        let some = filter(files, fn(f: str) -> bool { meme_level(levels, f) == level })
+        let got = meme_match(some, learned, map(diff, fn(v: float) -> float { v * more[i] }), sign)
+        if got != "" { return got }
+    }
+    ""
+}
+// How long a face must last before its meme comes, in seconds. The ones that look like normal talking, smiling and looking around need more.
+let MEME_WAIT = {"scott": 0.6, "pikachu": 0.7, "monkey": 0.6, "shrek": 0.8, "harold": 0.8, "disaster": 0.7, "puppet": 0.9, "doge": 0.7, "megamind": 0.7, "sleep": 1.0}
+fn meme_wait(file: str, level: str) -> float {
+    let mut s = 0.45
+    for k in keys(MEME_WAIT) { if strings.contains(call_plain(file), k) { s = MEME_WAIT[k] } }
+    if level == "snel" { s * 0.5 } else if level == "traag" { s * 2.0 } else { s }
+}
+// The same, but the one that is on now stays until the face is clearly gone, so that it does not flicker.
+fn meme_next(files: [str], learned: {str: Meme}, levels: {str: str}, diff: [float], sign: str, on: str) -> str {
+    let name = meme_pick(files, learned, levels, diff, sign)
+    if name == "" && on != "" && meme_pick(files, learned, levels, map(diff, fn(x: float) -> float { x * 1.35 }), sign) == on { on } else { name }
+}
+
+// ---------- the panel, and what is on ----------
+
+struct Lesson { file: str, from: float, all: [[float]], signs: [str] }
+struct Panel {
+    lock: &sync.Mutex,
+    calls: bool, open: bool, closed: bool,      // in a call; the panel is on the phone; he closed it himself
+    by_hand: str, by_face: str,                 // the overlay that he tapped, and the one of his face
+    plain: float, noted: bool,                  // when he last had no face without a meme, and if that is in the log
+    seen: {str: float}, then: float, last: float,       // how long each face was seen; the time of the last picture; when the face of now was last seen
+    levels: {str: str},
+    usual: &Usual, held: &SignHeld, looked: float,
+    lesson: &Lesson,
+    learned: {str: Meme}, signs: {str: str}, files: [str], filed: float,
+    act: fn(str),                               // does what a sign stands for; nova.ratel fills it in
+    free: fn() -> bool,                         // awake, not locked
+    gaming: fn() -> bool,
+}
+fn new_panel() -> &Panel {
+    &Panel{lock: &sync.Mutex{}, calls: false, open: false, closed: false, by_hand: "", by_face: "", plain: 0.0, noted: false, seen: {}, then: 0.0, last: 0.0, levels: levels_load(), usual: &Usual{v: [], n: 0}, held: &SignHeld{sign: "", since: 0.0, done: false, gone: 0.0}, looked: 0.0,
+        lesson: nil, learned: memes_learned(), signs: gestures_load(), files: [], filed: 0.0, act: fn(x: str) { }, free: fn() -> bool { true }, gaming: fn() -> bool { false }}
+}
+fn memes_on() -> bool { flag_on("memes_on") }
+fn gestures_off() -> bool { flag_on("gestures_off") }
+
+impl Panel {
+    fn overlay(self) -> str { if self.by_hand != "" { self.by_hand } else { self.by_face } }
+    fn show(self) { call_tell(json.object().set("overlay", self.overlay())) }
+
+    // One picture of the camera with his face in it, or without: then dots is empty.
+    fn see(mut self, t: float, img: &camera.Picture, face: [float], dots: [LookPoint]) -> ! {
+        let memes = memes_on()
+        let lesson = self.lesson
+        if len(dots) == 0 || !(self.free)() {
+            self.face(t, "")
+            self.held.feed(t, "")
+            return
+        }
+        if !memes && lesson == nil && (gestures_off() || t - self.looked < 0.12) { return }
+        self.looked = t
+        let diff = self.usual.feed(signs_mood(dots))
+        let sign = signs_say(signs_hands(img, face)?, face)
+        if lesson != nil {
+            self.teach(t, lesson, diff, sign)
+            return
+        }
+        if memes {
+            if t - self.filed > 5.0 {
+                self.filed = t
+                self.files = call_files("memes")
+            }
+            let name = meme_next(self.files, self.learned, self.levels, diff, sign, self.by_face)
+            self.face(t, name)
+            self.missed(t, diff, sign, name)
+        } else { self.face(t, "") }
+        if gestures_off() { return }
+        let done = self.held.feed(t, sign)
+        if done != "" && (!(memes || self.calls || (self.gaming)()) || contains(GESTURES_CALL, done)) {
+            let what: str = if has(self.signs, done) { self.signs[done] } else { "" }
+            if what != "" && !(memes && done == "timeout") {        // with the memes on that is a meme
+                print("gesture:", done, "is", what)
+                (self.act)(what)
+            }
+        }
+    }
+
+    // He pulls a clear face and nothing comes: its numbers go to the log, once, to improve meme_known with.
+    fn missed(mut self, t: float, diff: [float], sign: str, name: str) {
+        if name != "" || signs_far(diff, slices.repeat([0.0], MOOD_N)) < 1.3 { self.plain = t; self.noted = false }
+        if self.noted || t - self.plain < 0.7 { return }
+        self.noted = true
+        let mut steps = ""
+        for i in 0..MOOD_N { steps += " {math.round(diff[i] / MOOD_STEP[i] * 10.0) / 10.0}" }
+        print("no meme for this face:", sign + steps)
+    }
+
+    // A face must last a moment before its meme comes, so a blink or a word gives none; it goes away soon after the face.
+    fn face(mut self, t: float, name: str) {
+        // the time of a face goes up while it is there and down while it is not, so one bad picture does not start it again
+        let d: float = if self.then == 0.0 { 0.0 } else { min(t - self.then, 0.25) }
+        self.then = t
+        for k in keys(self.seen) {
+            if k == name { continue }
+            self.seen[k] -= d
+            if self.seen[k] <= 0.0 { delete(self.seen, k) }
+        }
+        let wait = meme_wait(name, meme_level(self.levels, name))
+        if name != "" {
+            let before: float = if has(self.seen, name) { self.seen[name] } else { -d }        // the first picture only starts it
+            self.seen[name] = min(before + d, wait)
+        }
+        if name != "" && name == self.by_face { self.last = t }
+        let mut next = self.by_face
+        if name != "" && self.seen[name] >= wait - 0.001 {
+            next = name
+            self.last = t
+        } else if t - self.last > 0.3 { next = "" }
+        if next != self.by_face {
+            self.by_face = next
+            if next != "" { print("meme:", next) }
+            self.show()
+        }
+    }
+
+    // He tapped a meme to learn it: 2 seconds to pull the face, then 1.5 seconds of looking.
+    fn teach(mut self, t: float, l: &Lesson, diff: [float], sign: str) {
+        if t < l.from { return }
+        if t < l.from + 1.5 {
+            push(l.all, diff)
+            push(l.signs, sign)
+            return
+        }
+        self.lesson = nil
+        if len(l.all) < 5 {
+            self.tell("Ik zag je gezicht niet goed. Probeer het nog eens.")
+            return
+        }
+        let mut v = slices.repeat([0.0], MOOD_N)
+        for x in l.all { for i in 0..MOOD_N { v[i] += x[i] / float(len(l.all)) } }
+        let mut hand = ""
+        for s in l.signs { if s != "" && 2 * len(filter(l.signs, fn(x: str) -> bool { x == s })) > len(l.signs) { hand = s } }
+        if hand == "" && signs_far(v, slices.repeat([0.0], MOOD_N)) < 1.0 {
+            self.tell("Dat lijkt te veel op je gewone gezicht. Overdrijf wat meer.")
+            return
+        }
+        let mut all = memes_learned()
+        all[l.file] = Meme{file: l.file, v: v, sign: hand}
+        memes_save(all)
+        self.learned = all
+        flag_set("memes_on", true)
+        self.state()
+        self.tell("Geleerd. Trek dat gezicht, en {call_plain(l.file)} verschijnt.")
+    }
+
+    // ---------- on the phone ----------
+    fn run(self, js: str) { face_send(json.object().set("panel", json.object().set("js", js)).text()) }
+    fn tell(self, text: str) { self.run("tell(" + json.of(text).text() + ")") }
+    fn state(self) { self.run("state(" + json.object().set("on", self.by_hand).set("memes", memes_on()).set("signs", !gestures_off()).set("call", self.calls).set("learned", keys(self.learned)).set("levels", json.of(self.levels)).text() + ")") }
+    fn show_panel(mut self) {
+        self.open = true
+        face_send(json.object().set("panel", json.object().set("html", PANEL_PAGE)).text())
+        for f in call_files("sounds") { self.run("sound(" + json.of(f).text() + ")") }
+        for f in call_files("memes") { self.run("meme(" + json.of(f).text() + "," + json.of(panel_small(f)).text() + ")") }
+        self.state()
+    }
+    fn hide_panel(mut self) {
+        self.open = false
+        face_send(`{"panel": null}`)
+    }
+    // A tap on the panel.
+    fn tapped(mut self, m: &json.Value) {
+        let play = m.at("play").str()
+        let show = m.at("show").str()
+        let learn = m.at("learn").str()
+        if play != "" { call_tell(json.object().set("play", play)) }
+        if m.at("stop").bool() { call_tell(json.object().set("stop", true)) }
+        if show != "" {
+            self.by_hand = pick(self.by_hand == show, "", show)
+            self.show()
+            self.state()
+        }
+        if m.at("memes").bool() {
+            flag_set("memes_on", !memes_on())
+            self.state()
+        }
+        if m.at("signs").bool() {
+            flag_set("gestures_off", !gestures_off())
+            self.state()
+        }
+        if learn != "" && contains(call_files("memes"), learn) {
+            let none: [[float]] = []
+            self.lesson = &Lesson{file: learn, from: now() + 2.0, all: none, signs: []}
+        }
+        let level = m.at("level").str()
+        if level != "" && contains(call_files("memes"), level) {
+            for i, x in LEVELS { if x == meme_level(self.levels, level) { self.levels[level] = LEVELS[(i + 1) % len(LEVELS)]; break } }
+            write_file(levels_file(), json.of(self.levels).text()) catch e { print("memes_level.json:", e) }
+            self.state()
+        }
+        let forget = m.at("forget").str()
+        if has(self.learned, forget) {
+            let mut left = memes_learned()
+            delete(left, forget)
+            memes_save(left)
+            self.learned = left
+            self.state()
+            self.tell("Gewist: het gezicht dat je voor {call_plain(forget)} had geleerd.")
+        }
+        if m.at("close").bool() {
+            self.open = false
+            self.closed = true
+        }
+    }
+    // Every second: a call opens the panel, and its end closes it.
+    fn tick(mut self) {
+        let in_call = len(call_apps()) > 0
+        if in_call != self.calls {
+            self.calls = in_call
+            self.closed = false
+            print("call:", pick(in_call, strings.join(call_apps(), ", "), "over"))
+            if !in_call {
+                self.by_hand = ""
+                if self.open { self.hide_panel() }
+            }
+        }
+        if in_call && !self.open && !self.closed && face_ready() { self.show_panel() }
+        if !face_ready() { self.open = false }                      // the phone was away: it gets a new one
+        let l = self.lesson
+        if l != nil && now() > l.from + 6.0 {
+            self.lesson = nil
+            self.tell("Ik zie je gezicht niet. Kijk naar de camera en probeer opnieuw.")
+        }
+        self.show()
+    }
+    fn start(mut self) { task.start(fn() { while true {
+        task.try(fn() { self.tick() }) catch e { print("panel:", e) }
+        sleep(1.0)
+    } }) }
+}
+
+// A small picture for a button, as a data address; "" when it cannot be read: the button shows the name.
+fn panel_small(file: str) -> str {
+    let mut p: &camera.Picture = nil
+    task.try(fn() { p = camera.load(filepath.join(call_dir("memes"), file)) catch { nil } }) catch { }
+    if p == nil || p.w == 0 || p.h == 0 { return "" }
+    "data:image/jpeg;base64," + base64.stdEncoding.encodeToString(p.size(200, max(1, min(400, p.h * 200 / p.w))).jpeg())
+}
+
+let PANEL_PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,user-scalable=no"><style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
+body{margin:0;height:100vh;display:grid;grid-template:auto 1fr/1fr 1fr;gap:10px 18px;padding:8px 40px 12px;background:#0b0c0d;color:#eef8fb;font:500 16px sans-serif;overflow:hidden}
+header{grid-column:1/3;display:flex;flex-wrap:wrap;gap:6px 10px}header button{flex:1 0 auto}#t{flex:1 0 100%;color:#8d9093;font-size:14px;height:18px;overflow:hidden}
+button{border:0;border-radius:14px;background:#202326;color:inherit;font:inherit;min-height:48px;padding:0 16px}button:active{transform:scale(.95)}
+.on{background:#eef8fb;color:#000}section{overflow-y:auto;display:grid;gap:10px;align-content:start}#s{grid-template-columns:repeat(3,1fr)}#s button{min-height:64px;padding:6px}
+#m{grid-template-columns:repeat(4,1fr)}#m button{padding:0;height:92px;position:relative;overflow:hidden;background:#202326 center/cover;border:3px solid #0000}#m .on{border-color:#4ade80;color:inherit}
+#m span{position:absolute;inset:auto 0 0 0;background:#000a;font-size:13px;padding:2px}.k span:after{content:" ✓"}.l #m button{border:3px dashed #facc15}.w #m button:not(.k){opacity:.3}.w #m .k{border:3px dashed #f87171}[hidden]{display:none}.i #m button{border:3px dashed #7dd3fc}#m [data-v]:before{content:attr(data-v);position:absolute;top:4px;left:4px;padding:1px 7px;border-radius:9px;background:#0b0c0d;font-size:12px}#m [data-v=uit]{filter:grayscale(1) brightness(.45)}
+</style><header><div id=t></div><button id=f onclick="nova.tap('{&quot;memes&quot;:true}')"></button><button id=g onclick="nova.tap('{&quot;signs&quot;:true}')"></button><button id=l onclick="mode(L == 'l' ? '' : 'l')">Leer gezicht</button><button id=w onclick="mode(L == 'w' ? '' : 'w')">Wis gezicht</button><button id=i onclick="mode(L == 'i' ? '' : 'i')">Instellen</button><button onclick="nova.tap('{&quot;stop&quot;:true}')">Stop geluid</button><button aria-label="Sluiten" onclick="nova.tap('{&quot;close&quot;:true}')">✕</button></header>
+<section id=s></section><section id=m></section><script>
+let L = "", C = "", timer = 0; const $ = i => document.getElementById(i), name = f => f.replace(/\.[^.]*$/, ""), say = o => nova.tap(JSON.stringify(o))
+function tell(x, s) { $("t").textContent = x; clearTimeout(timer); timer = setTimeout(() => $("t").textContent = C, s || 6000) }
+// "l": the next meme that he taps is learned, "w": it is forgotten, "i": every tap changes how easily it comes
+function mode(x) { L = x; document.body.className = x; for (const i of ["l", "w", "i"]) $(i).className = i == x ? "on" : ""; if (!x) return tell(C)
+  tell({l: "Tik op een meme, en trek dan dat gezicht", w: "Tik op een meme met ✓ om jouw gezicht te wissen", i: "Tik op een meme, elke keer verder: uit, snel, traag, normaal"}[x], x == "i" ? 1e9 : 20000) }
+function sound(f) { const b = document.createElement("button"); b.textContent = name(f); b.onclick = () => say({play: f}); $("s").append(b) }
+function meme(f, p) { const b = document.createElement("button"), n = document.createElement("span"); n.textContent = name(f); b.append(n); b.dataset.f = f; if (p) b.style.backgroundImage = "url(" + p + ")"
+  b.onclick = () => { const x = L; if (!x) return say({show: f}); if (x == "i") return say({level: f}); if (x == "w") { if (b.classList.contains("k")) { mode(""); say({forget: f}) } return } mode(""); say({learn: f}); tell("Trek het gezicht van " + name(f) + " en hou het vast…", 5000) }; $("m").append(b) }
+function state(o) { C = o.call ? "In gesprek" : "Geen gesprek: alleen jij hoort de geluiden"; if (L != "i") $("t").textContent = C; for (const [i, n, v] of [["f", "Memes", o.memes], ["g", "Gebaren", o.signs]]) { $(i).textContent = n + (v ? " aan" : " uit"); $(i).className = v ? "on" : "" }
+  $("w").hidden = !(o.learned || []).length; for (const b of $("m").children) { let v; b.className = (b.dataset.f == o.on ? "on " : "") + ((o.learned || []).includes(b.dataset.f) ? "k" : ""), v = (o.levels || {})[b.dataset.f], v ? b.dataset.v = v : delete b.dataset.v } }
+</script>`
+
+test "panel: a sign counts once, a volume sign goes on" {
+    let h = &SignHeld{sign: "", since: 0.0, done: false, gone: 0.0}
+    let mut got: [str] = []
+    let feed = fn(from: float, to: float, sign: str) {
+        let mut t = from
+        while t < to {
+            let x = h.feed(t, sign)
+            if x != "" { push(got, x) }
+            t += 0.1
+        }
+    }
+    feed(0.0, 0.5, "victory")
+    feed(0.5, 1.0, "")
+    assert len(got) == 0                                    // too short
+    feed(1.0, 4.0, "victory")
+    assert equal(got, ["victory"])
+    h.feed(4.0, "")
+    feed(4.1, 6.0, "victory")
+    assert len(got) == 1                                    // missed in one picture: not a new one
+    got = []
+    feed(7.0, 9.05, "thumb_up")
+    assert len(got) >= 3 && len(got) <= 4
+}
+
+struct Pose { name: str, sign: str, d: {int: float} }      // for the test
+test "panel: which meme" {
+    let files = ["fry.jpg", "huh.jpg", "monkey.jpg", "my own.png", "oop.jpg", "shrek.jpg", "stop.jpg", "think.jpg"]
+    let none: {str: Meme} = {}
+    let face = fn(change: {int: float}) -> [float] {
+        let mut d = slices.repeat([0.0], MOOD_N)
+        for i in keys(change) { d[i] = change[i] * MOOD_STEP[i] }
+        d
+    }
+    let usual = face({})
+    assert meme_match(files, none, usual, "") == "" && meme_match(files, none, face({1: 1.5}), "") == "" && meme_match(files, none, face({0: -1.5, 10: 1.0}), "") == ""      // still, talking, looking down
+    assert meme_match(files, none, usual, "think") == "think.jpg" && meme_match(files, none, usual, "timeout") == "stop.jpg" && meme_match(files, none, usual, "open") == "huh.jpg"
+    assert meme_match(files, none, face({0: -1.5}), "") == "fry.jpg" && meme_match(files, none, face({1: 1.0, 2: 1.5, 3: 1.2}), "") == "monkey.jpg"
+    assert meme_match(files, none, face({5: -1.5, 8: 1.2}), "") == "oop.jpg" && meme_match(files, none, face({3: 1.0, 4: 1.8}), "") == "shrek.jpg"
+    // every built-in meme can be reached, and gives way when its picture is not there
+    let poses: [Pose] = [Pose{name: "cinema", sign: "both", d: {}}, Pose{name: "imagination", sign: "both", d: {3: 1.2}}, Pose{name: "aliens", sign: "both", d: {1: 2.0}}, Pose{name: "dont", sign: "palm", d: {}}, Pose{name: "huh", sign: "open", d: {}}, Pose{name: "mordor", sign: "ok", d: {}},
+        Pose{name: "spiderman", sign: "point", d: {}}, Pose{name: "buzz", sign: "point", d: {3: 1.2}}, Pose{name: "toohigh", sign: "point", d: {1: 2.0}}, Pose{name: "philosoraptor", sign: "think", d: {10: 1.2}}, Pose{name: "think", sign: "think", d: {}}, Pose{name: "success", sign: "fist", d: {}}, Pose{name: "sparta", sign: "fist", d: {1: 2.0}},
+        Pose{name: "nice", sign: "thumb_up", d: {}}, Pose{name: "cheers", sign: "thumb_up", d: {3: 1.2}}, Pose{name: "bad", sign: "thumb_down", d: {}}, Pose{name: "captain", sign: "victory", d: {}}, Pose{name: "stop", sign: "timeout", d: {}},
+        Pose{name: "pikachu", sign: "", d: {0: 0.8, 1: 3.0}}, Pose{name: "scott", sign: "", d: {1: 6.0}}, Pose{name: "seagull", sign: "", d: {1: 4.0, 10: -1.5}}, Pose{name: "grumpy", sign: "", d: {3: -1.5}}, Pose{name: "sadfrog", sign: "", d: {3: -1.5, 10: 1.0}}, Pose{name: "girlfriend", sign: "", d: {0: 1.0, 1: 1.5, 2: 1.5, 3: 1.2}},
+        Pose{name: "harold", sign: "", d: {3: 1.5}}, Pose{name: "disaster", sign: "", d: {3: 1.0, 9: 1.2}}, Pose{name: "seal", sign: "", d: {0: -2.8, 3: 1.2}}, Pose{name: "sleep", sign: "", d: {0: -2.8}}, Pose{name: "puppet", sign: "", d: {8: 1.8}}, Pose{name: "doge", sign: "", d: {11: 1.6}}, Pose{name: "megamind", sign: "", d: {0: 0.6, 10: 1.3}},
+        Pose{name: "fry", sign: "", d: {0: -1.5}}, Pose{name: "monkey", sign: "", d: {1: 1.0, 2: 1.5, 3: 1.2}}, Pose{name: "oop", sign: "", d: {5: -1.5, 8: 1.2}}, Pose{name: "shrek", sign: "", d: {3: 1.0, 10: 1.2}}]
+    let every = sort(map(poses, fn(p: Pose) -> str { p.name + ".jpg" }))
+    assert len(every) == 35
+    for p in poses {
+        let got = meme_match(every, none, face(p.d), p.sign)
+        if got != p.name + ".jpg" { print("which meme:", p.name, "gave", got) }
+        assert got == p.name + ".jpg"
+    }
+    for d in [face({1: 2.2}), face({1: 3.0, 2: 1.0}), face({1: 3.5, 0: -1.2}), face({1: 2.5, 3: -1.0})] { assert meme_match(every, none, d, "") == "pikachu.jpg" }      // every open mouth
+    // a small face that he taught is not his usual face, and what is on stays until the face is clearly gone
+    let small = {"oop.jpg": Meme{file: "oop.jpg", v: face({2: -0.7, 5: -0.8, 8: 0.5, 3: 0.4}), sign: ""}}
+    assert meme_match(every, small, usual, "") == "" && meme_match(every, small, face({2: -0.7, 5: -0.8, 8: 0.5, 3: 0.4}), "") == "oop.jpg"
+    assert meme_next(every, none, {}, face({1: 1.6}), "", "pikachu.jpg") == "pikachu.jpg" && meme_next(every, none, {}, face({1: 1.6}), "", "") == "" && meme_next(every, none, {}, face({1: 0.8}), "", "pikachu.jpg") == ""
+    // a small smile with a bit of a lean is no shrek; and what he chose per meme
+    assert meme_match(every, none, face({3: 0.9, 4: 0.9, 11: 0.8}), "") == "harold.jpg"
+    let mild = face({1: 1.6})
+    assert meme_pick(every, none, {"pikachu.jpg": "snel"}, mild, "") == "pikachu.jpg" && meme_pick(every, none, {"pikachu.jpg": "uit"}, face({1: 3.0}), "") == ""
+    assert meme_pick(every, none, {"pikachu.jpg": "traag"}, face({1: 2.4}), "") == "" && meme_pick(every, none, {"pikachu.jpg": "traag"}, face({1: 3.2}), "") == "pikachu.jpg"
+    assert meme_match(every, none, usual, "") == "" && meme_match(every, none, face({1: 1.5}), "") == "" && meme_match(every, none, face({0: -1.5, 10: 1.0}), "") == ""
+    let learned = {"my own.png": Meme{file: "my own.png", v: face({1: 4.0, 6: 2.0}), sign: ""}, "fry.jpg": Meme{file: "fry.jpg", v: face({7: -3.0}), sign: ""}}
+    assert meme_match(files, learned, face({1: 3.5, 6: 1.8}), "") == "my own.png" && meme_match(files, learned, face({1: 1.0}), "") == ""
+    assert meme_match(files, learned, face({0: -1.5}), "") == ""      // what he taught counts instead of the built-in one
+}
+
+test "panel: a meme comes and goes with the face" {
+    let dir = os.mkdirTemp("", "nova-panel")?
+    let was = os.getenv("NOVA_DATA")
+    os.setenv("NOVA_DATA", dir)?
+    let p = new_panel()
+    assert exists(home("gestures.json")) && p.signs["thumb_up"] == "harder"
+    p.face(10.0, "fry.jpg")
+    p.face(10.2, "fry.jpg")
+    assert p.overlay() == ""
+    p.face(10.3, "")                                        // one bad picture does not start it again
+    p.face(10.4, "fry.jpg")
+    assert p.overlay() == ""
+    p.face(10.66, "fry.jpg")
+    assert p.overlay() == "fry.jpg"
+    p.face(10.7, "")
+    assert p.overlay() == "fry.jpg"                         // one bad picture
+    p.face(10.8, "fry.jpg")
+    p.face(11.0, "")
+    p.face(11.2, "")
+    assert p.overlay() == ""
+    p.tapped(json.parse(`{"show": "a.jpg"}`)?)
+    assert p.overlay() == "a.jpg"
+    p.face(12.0, "fry.jpg")
+    for i in 0..4 { p.face(12.2 + 0.2 * float(i), "fry.jpg") }
+    assert p.overlay() == "a.jpg"                           // his tap goes first
+    p.tapped(json.parse(`{"show": "a.jpg"}`)?)
+    assert p.overlay() == "fry.jpg"
+    os.mkdirAll(home("memes"), 448)?
+    write_file(filepath.join(home("memes"), "b.jpg"), "")?
+    for want in ["uit", "snel", "traag", ""] {
+        p.tapped(json.parse(`{"level": "b.jpg"}`)?)
+        assert meme_level(p.levels, "b.jpg") == want && meme_level(levels_load(), "b.jpg") == want
+    }
+    let before = gestures_off()
+    p.tapped(json.parse(`{"signs": true}`)?)
+    assert gestures_off() != before
+    p.tapped(json.parse(`{"signs": true}`)?)
+    assert gestures_off() == before
+    p.tapped(json.parse(`{"learn": "nothing.jpg"}`)?)
+    assert p.lesson == nil
+    p.tapped(json.parse(`{"learn": "b.jpg"}`)?)
+    let l = p.lesson
+    let mut d = slices.repeat([0.0], MOOD_N)
+    d[1] = 0.4
+    for i in 0..30 { p.teach(l.from + float(i) * 0.1, l, d, "") ; if p.lesson == nil { break } }
+    let taught = p.lesson == nil && has(p.learned, "b.jpg")
+    assert taught && memes_on() && memes_learned()["b.jpg"].v[1] > 0.39
+    p.tapped(json.parse(`{"forget": "a.jpg"}`)?)
+    assert has(p.learned, "b.jpg")                          // another one: nothing happens
+    p.tapped(json.parse(`{"forget": "b.jpg"}`)?)
+    assert !has(p.learned, "b.jpg") && len(memes_learned()) == 0
+    os.setenv("NOVA_DATA", was)?
+    os.removeAll(dir)?
+}

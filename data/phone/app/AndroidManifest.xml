@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="be.nova.phone" android:versionCode="6" android:versionName="1.5">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Only works after "adb shell pm grant be.nova.phone android.permission.WRITE_SECURE_SETTINGS"; without it the settings open instead. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-feature android:name="android.hardware.microphone" />
+    <queries><intent><action android:name="android.speech.RecognitionService" /></intent><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent><intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent></queries>
+    <!-- Plain http is allowed because Net.java only uses the Tailscale tunnel, which encrypts. -->
+    <application android:label="Nova" android:icon="@drawable/icon" android:theme="@style/Dark" android:allowBackup="false" android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/no_backup" android:usesCleartextTraffic="true" android:extractNativeLibs="true" android:supportsRtl="false">
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:configChanges="keyboard|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".PairActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".TrainActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".CallActivity" android:screenOrientation="portrait" android:exported="false" android:launchMode="singleTask" android:taskAffinity="" android:excludeFromRecents="true" android:showWhenLocked="true" android:turnScreenOn="true" />
+        <activity android:name=".RemindActivity" android:exported="false" android:launchMode="singleTask" android:taskAffinity=".remind" android:excludeFromRecents="true" android:showWhenLocked="true" android:turnScreenOn="true" />
+        <service android:name=".NovaService" android:exported="false" android:foregroundServiceType="microphone" />
+        <service android:name=".Hands" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:label="Nova">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/hands" />
+        </service>
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

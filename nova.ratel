@@ -1,0 +1,1348 @@
+// Nova: wake word, speech recognition, simple commands (router.ratel), everything else to the warm agent (agent.ratel), and her voice.
+// Start: nova.exe (from a normal window, not as administrator). NOVA_MIC=<part of a name> picks a microphone.
+use "./away.ratel"
+use "./cover.ratel"
+use "./desk.ratel"
+use "./watch.ratel"
+use "./orca.ratel"
+use "./shell.ratel"
+use "./hands.ratel"
+use "./webcam.ratel"
+use "./tray.ratel"
+use "./testscreen.ratel"
+use "./reel.ratel"
+use "./panel.ratel"
+use "./ears.ratel"
+use "camera"
+use "bufio"
+use "encoding/base64"
+use "io"
+use "runtime"
+
+let SSH_HOST = "user@100.64.0.2"
+let CANDIDATE = 0.3             // weak score of the wake model that is worth a look at the words
+let WAKE_AT_ONCE = 0.95         // without that look: "nova" is short, at 0.5 ordinary talk reaches it 10 to 20 times an hour
+let WAKE_BLOCKS = 16            // 1.3 s: the wake phrase counts for the voice check too, because commands are short
+
+let room = new_room()           // did he leave the room?
+let mut eyes: &Sight = nil      // her eyes: where the user is, and is it really the user
+let mut last_audio = 0.0
+let mut strikes = 0             // failed proofs; three (or one without the phone) and only the PIN helps
+
+fn kernel(name: str, x: int) -> int { dll.of("kernel32.dll").call(name, x) }
+
+// ---------- good night ----------
+
+struct Cover { c: &exec.Cmd, input: io.WriteCloser, done: &task.Flag }
+let mut cover: &Cover = nil                 // the process that keeps the screens dark
+let mut before_monitors: {int: Area} = {}
+let mut before_places: [Placement] = []
+
+fn cpu_most(percent: int) {
+    for power in ["setacvalueindex", "setdcvalueindex"] {
+        run_hidden(20.0, "powercfg", ["/" + power, "SCHEME_CURRENT", "SUB_PROCESSOR", "PROCTHROTTLEMAX", str(percent)]) catch e { print("processor:", e) }
+    }
+    run_hidden(20.0, "powercfg", ["/setactive", "SCHEME_CURRENT"]) catch e { print("processor:", e) }
+}
+
+// The program again, as another part of Nova, with a line in and out.
+fn start_cover(listen: bool) -> &Cover! {
+    let words: [str] = if listen { ["cover", "--listen"] } else { ["cover"] }
+    let mut c = exec.command(os.executable()?, words...)
+    hide(mut c)
+    let input = c.stdinPipe()?
+    let output = c.stdoutPipe()?
+    c.start()?
+    let k = &Cover{c: c, input: input, done: task.newFlag()}
+    let lines = bufio.newScanner(output)
+    let mut told: [str] = []
+    while len(told) < 2 && lines.scan() { push(told, strings.trimSpace(lines.text())) }
+    print(strings.join(told, " | "))
+    task.start(fn() {
+        while lines.scan() { }
+        c.wait() catch { }
+        k.done.set()
+    })
+    k
+}
+
+// left: he only left the room, so Nova keeps looking and listening. Screens dark and the processor slow, but the PC stays really awake: switching all screens off starts Modern Standby
+// on this laptop, and that resets the USB microphone, which then forgets that it was muted. The execution state belongs to a thread: this and wake_pc run on the thread of main.
+fn fake_sleep(left: bool) -> ! {
+    screen.hide()
+    if cover != nil && !cover.done.wait(15.0) { fail "the last sleep is still ending" }      // it may still be restoring the brightness
+    sleeping = true
+    before_monitors = pc_monitors()
+    before_places = pc_placements()
+    kernel("SetThreadExecutionState", 0x80000003)       // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+    face_follow.rest("sleeping")
+    face_senses(left, false)                            // no camera at night
+    cover = start_cover(left)?
+    sleep(1.0)                                          // let Windows move the windows before they are paused
+    if mics_are_muted() { face_senses(false, false) }   // the microphones of the PC are muted, then so is the one of the phone; a tap on the phone switches it on again
+    print("froze apps:", pc_freeze_apps())
+    cpu_most(30)
+}
+
+// He is back: the lights as they were before "doei".
+fn wake_home() {
+    wake_pc()
+    task.start(fn() { task.try(fn() { state_back(false) catch e { print("lights:", e) } }) catch e { print("lights:", e) } })
+}
+fn wake_pc() {
+    sleeping = false
+    room.gone = 0.0
+    face_follow.rest("idle")
+    face_senses(true, false)
+    noise = 5.0 * gain                                  // a muted microphone pulls the noise floor to 0, and then record() never hears the silence after a sentence
+    print("thawed apps:", pc_thaw())                    // first: a paused window cannot be moved
+    let k = cover
+    let mons = before_monitors
+    let places = before_places
+    if k != nil {
+        k.input.close() catch { }                       // connects the screens again
+        task.start(fn() {                               // Windows leaves some windows on the laptop after a reconnect
+            while !k.done.wait(60.0) { }
+            if k.c.processState == nil || k.c.processState.exitCode() != 0 { cover_restore() }      // it was killed or crashed: nobody else switches the screens on again
+            sleep(2.0)
+            if equal(pc_monitors(), mons) { print("windows put back:", pc_place(places)) }
+        })
+    }
+    cpu_most(100)
+    kernel("SetThreadExecutionState", 0x80000000)       // ES_CONTINUOUS: back to normal idle rules
+}
+
+fn goodnight(lights: bool) -> str {
+    if lights {
+        task.try(fn() {
+            router_ha("light.turn_off", `{"entity_id": ["light.ceiling", "light.desk"]}`) catch e { print("lights failed:", e) }     // Home Assistant down must not keep the PC awake
+            router_ha("light.turn_on", `{"entity_id": "light.strip", "rgb_color": [255, 0, 0], "brightness_pct": 20}`) catch e { print("lights failed:", e) }
+        }) catch e { print("lights failed:", e) }
+    }
+    player.say(pick(lights, "Goeie nacht.", "Slaapstand."), true)
+    sleep(1.0)
+    fake_sleep(false) catch e { print("sleep:", e) }
+    ""
+}
+
+// ---------- calendar, notes, messages: Hermes on the home server ----------
+
+// text: only what the user said, never earlier answers or screen text.
+fn hermes(text: str) -> str {
+    hermes_ask(`Je bent Nova, een spraakassistent. Antwoord in het Nederlands, maximaal 3 korte zinnen, zonder markdown, lijsten of emoji, geschikt om hardop voor te lezen. Doe alleen het deel over agenda, planning, notities, herinneringen of berichten.` + "\nVraag: " + text, AGENT_CHANGES.has(text))
+}
+fn hermes_ask(question: str, changes: bool) -> str {
+    let at = time.now()
+    let asked = "Het is nu {["zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"][int(at.weekday())]} {at.format("2006-01-02 15:04")}, lokale tijd (Europe/Brussels).\n" + question      // it has no clock: "over een kwartier" went wrong
+    let t0 = now()
+    let warm, err = hermes_warm(asked, AGENT_MODEL, 120.0)
+    if err == nil {
+        print("hermes: {now() - t0:.1} s")
+        if changes { watch_again() }
+        return warm
+    }
+    print("hermes: slow way,", err)
+    let long: float = if changes { 3.0 } else { 20.0 }
+    if now() - t0 > long { return "" }                        // it was busy with it: asking again could do it twice
+    let prompt = strings.replaceAll(asked, "\"", "'")         // a quote would end the argument on the other side
+    let tools = pick(changes, "", " -t connections,file")       // a question gets the calendar and the notes, no terminal
+    let ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; hermes -z ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + base64.stdEncoding.encodeToString(bytes(prompt)) + "'))) -m " + AGENT_MODEL + tools
+    let wide = dll.wide(ps)
+    let mut c = exec.command(`C:\Windows\System32\OpenSSH\ssh.exe`, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", SSH_HOST, "powershell", "-NoProfile", "-EncodedCommand", base64.stdEncoding.encodeToString(wide[..len(wide) - 2]))
+    hide(mut c)
+    let late = task.newFlag()
+    let timer = time.afterFunc(180 * time.Second, fn() {
+        late.set()
+        if c.process != nil { c.process.kill() catch { } }
+    })
+    let out = c.output() catch { [] }           // what it said counts, not its code
+    timer.stop()
+    if late.isSet() { return "" }
+    strings.trimSpace(strings.toValidUTF8(str(out), "?"))
+}
+
+// ---------- the microphone ----------
+
+fn heard_block(a: [i16]) {
+    last_audio = now()
+    mic_blocks.put(a)
+    eyes.sound(last_audio, a)
+}
+
+// The face phone gives its microphone when the user switched it on there, mostly while the ones of the PC are muted in the sleep. A silent room gives 2.4 of 32768 on the Redmi 12.
+let PHONE_GAIN = 6.0
+fn phone_block(t: float, pcm: [byte]) {
+    last_audio = now()
+    let mut a: [i16] = []
+    for i in 0..len(pcm) / 2 { push(a, i16(int(max(-32768.0, min(32767.0, float(dll.get16(pcm, i * 2)) * PHONE_GAIN))))) }
+    mic_blocks.put(a)
+    eyes.sound(t, a)
+}
+
+struct Ear { mic: &Mic, phone: bool, count: int }       // mic: nil when none works, or when it is the one of the phone; count: how many there were when it opened
+impl Ear {
+    fn close(self) {
+        if self.phone { face_sound = fn(t: float, pcm: [byte]) { } }
+        if self.mic != nil { self.mic.close() }
+    }
+}
+
+fn open_mic() -> Ear {
+    let n = sound_mic_count()                   // counted before the new list: a microphone that arrives in between is noticed by the loop
+    last_audio = now()
+    if face_has.mic {
+        gain = PHONE_GAIN
+        noise = 5.0 * gain
+        speaker_mic = "Nova face"
+        face_sound = phone_block
+        print("mic: the face phone")
+        return Ear{mic: nil, phone: true, count: n}
+    }
+    let m = sound_open_mic(env("NOVA_MIC"), heard_block) catch e {
+        print("mic error:", e)
+        return Ear{mic: nil, phone: false, count: n}
+    }
+    gain = m.gain
+    noise = 5.0 * gain
+    speaker_mic = m.name
+    print("mic:", m.name)
+    Ear{mic: m, phone: false, count: n}
+}
+
+// ---------- a hand sign ----------
+
+let mut panel: &Panel = nil
+let NO_ASKS: [str] = []
+let panel_asks = task.newQueue(NO_ASKS)         // sentences that stand for a hand sign, for the main loop
+fn panel_act(what: str, desk: &Desk) {
+    if what == "meme" {
+        screen.show("done", pick(flag_set("memes_on", !memes_on()), "Gezicht-memes aan", "Gezicht-memes uit"), false)
+        panel.state()
+        return
+    }
+    if what == "paneel" {
+        panel.show_panel()
+        return
+    }
+    if what == "stop" {
+        player.stop()
+        panel_asks.put("stop")
+        return
+    }
+    match pc_nav(what) {                        // volume and music: at once
+        Say(x) => { screen.show("done", short(what, 40), false) },
+        Later(f) => { },
+        Unknown => { panel_asks.put(what) },
+    }
+}
+
+// ---------- whose voice ----------
+
+let NOBODY = Ruling{what: "no", clear: false, why: "Sorry, ik ben niet zeker dat jij het bent."}
+
+// See sight_decide(), which puts the voice and the face together. Every error means no: a broken check must not open the door.
+// by_phone: through the phone app, another microphone without a camera, so no check for loudspeakers.
+fn is_me(woke: [f32], audio: [f32], by_phone: bool, slack: float) -> Ruling {
+    if speaker_broken { return NOBODY }
+    if speaker_me == nil && (by_phone || !sight_trained()) { return Ruling{what: "obey", clear: true, why: ""} }      // nothing trained
+    let mut r = NOBODY
+    task.try(fn() { r = judge_voice(woke, audio, by_phone, slack) catch e {
+        print("identity check failed:", e)
+        NOBODY
+    } }) catch e {
+        print("identity check failed:", e)
+        r = NOBODY
+    }
+    r
+}
+
+fn judge_voice(woke: [f32], audio: [f32], by_phone: bool, slack: float) -> Ruling! {
+    let t1 = now() - float(mic_blocks.size()) * 0.08
+    let a = both(woke, audio)
+    let mut v = VoiceMark{known: false, score: 0.0, limit: 0.0, sec: 0.0, real: -1}
+    if speaker_me != nil {
+        let h = speaker_check(a)?
+        let mut real = -1
+        if !by_phone && speaker_has_limit() {
+            // the sentence alone too: a live "hey nova" must not vouch for a phone that plays the rest
+            real = 1
+            if h.score != -1.0 {
+                let whole = speaker_live(a, slack)?
+                if whole {
+                    let said = speaker_speech(audio)?
+                    if len(said) >= 8000 {
+                        let alone = speaker_live(audio, slack)?
+                        if !alone { real = 0 }
+                    }
+                } else { real = 0 }
+            } else { speaker_limits()? }        // too short to judge, but a damaged file still means no
+        }
+        v = VoiceMark{known: true, score: h.score, limit: speaker_me.limit(h.sec), sec: h.sec, real: real}
+        print("voice: {v.score:.2} (limit {v.limit:.2}, {v.sec:.1} s)")
+    }
+    if by_phone {
+        let d = sight_decide(v, nil)
+        return Ruling{what: d.what, clear: v.score >= v.limit + 0.05, why: pick(d.what == "no", "Ik herken je stem niet.", d.why)}
+    }
+    eyes.judge(v, t1 - float(len(a)) / float(SR), t1)
+}
+
+// ---------- training, linking and unlocking ----------
+
+struct Special { text: str }
+
+// Called from the microphone loop only: WhatsApp and the model must never get here. nil = not one of these.
+fn special(text: str, t: Trainer, locked: bool, desk: &Desk) -> &Special! {
+    let n = router_norm(text)
+    let p = strings.trimSpace(UNLOCK_WORD.sub(n, ""))
+    let plant = few_words(p, 2) && speaker_alike(p, "roomplant") >= 0.8
+    let ours = [LEARN, FORGET, PHONE, APP, REPLAY, KNOW, KNOW_NOT, NOTHING]
+    let mut hit = false
+    for f in ours { hit = hit || f.is(n) }
+    if hit {
+        if locked { return &Special{text: "De pc is vergrendeld."} }
+        return &Special{text: train_or_link(n, t)}
+    }
+    if !plant && !PROOF.is(n) { return nil }
+    if speaker_me == nil || !plant && !speaker_has_phone() { return &Special{text: speaker_prove(t, !plant).why} }        // says what is missing
+    if strikes >= 3 {
+        if locked { return &Special{text: "Te veel mislukte pogingen. Meld je aan met je pincode en zeg daarna nog eens ontgrendel."} }
+        if !speaker_pin("Nova: te veel mislukte pogingen") { return &Special{text: "Te veel mislukte pogingen. Gebruik je pincode."} }
+        strikes = 0
+    }
+    (t.show)("Zeg de woorden na")
+    strikes += if_int(plant, 3, 1)                      // before the attempt: a crash halfway costs one too
+    let tell = Trainer{show: t.show, listen: t.listen, say: fn(x: str) {        // also readable, unless the lock screen covers it
+        (t.show)(x)
+        (t.say)(x)
+    }}
+    let r = speaker_prove(tell, !plant)
+    if r.ok { strikes = 0 }
+    print("proof:", r.ok, r.why, pick(plant, "(without phone)", ""))
+    if !r.ok { return &Special{text: r.why} }
+    if locked { return &Special{text: unlock()} }
+    &Special{text: "Gelukt, jij bent het. De pc is al ontgrendeld."}
+}
+
+let UNLOCK_WORD = regex.new(`^(ontgrendel\w*|unlock)( met| with)?\b`)
+fn if_int(first: bool, a: int, b: int) -> int { if first { a } else { b } }
+
+let NOT_DONE = "Dat is niet gelukt."
+fn train_or_link(n: str, t: Trainer) -> str {
+    if FORGET.is(n) && speaker_me == nil && !speaker_broken { return speaker_forget(true) }
+    if KNOW_NOT.is(n) && !sight_trained() { return eyes.forget(true) }
+    if KNOW.is(n) && !face_has.camera { return "De camera van de telefoon staat uit. Tik op het cameraatje op mijn gezicht." }
+    (t.show)("Geef je pincode in")
+    (t.say)("Geef je pincode in op het scherm.")
+    if LEARN.is(n) { return speaker_train(t, true) }
+    if KNOW.is(n) {
+        let mut r = eyes.learn(t.say, t.show)
+        if strings.hasPrefix(r, "Klaar") && speaker_me == nil {
+            (t.say)(r + " Nu je stem.")
+            r = speaker_train(t, false)                 // the PIN was given a moment ago
+        }
+        if strings.hasPrefix(r, "Klaar") && !speaker_has_limit() { r += " Zeg nog eens: test opname. Dan leer ik op deze microfoon het verschil tussen jou en een luidspreker." }
+        return r
+    }
+    if KNOW_NOT.is(n) { return eyes.forget(true) }
+    if NOTHING.is(n) {
+        if !speaker_pin("Nova je stem en je gezicht laten vergeten") { return "Zonder je pincode vergeet ik niets." }
+        let face = eyes.forget(false)
+        let voice = speaker_forget(false)
+        if face == NOT_DONE || voice == NOT_DONE { return NOT_DONE }        // a file that stays is not forgotten
+        return "Je stem en je gezicht zijn gewist. Iedereen kan mij nu weer opdrachten geven."
+    }
+    if APP.is(n) {
+        if !speaker_pin("Een telefoon koppelen met Nova") { return "Zonder je pincode koppel ik geen app." }
+        let code = phone_pair()
+        (t.show)("Code voor de app: " + code)
+        (t.say)("Tik deze code in de app: " + strings.join(chars(code), ", "))
+        let end = now() + 120.0
+        while phone_pairing() && now() < end { sleep(0.3) }
+        return pick(phone_pairing(), "De code is niet gebruikt.", "De app is gekoppeld.")
+    }
+    if REPLAY.is(n) { return speaker_collect(t) }
+    if FORGET.is(n) { return speaker_forget(true) }
+    speaker_link_phone()
+}
+
+// Asks the sign-in add-on (unlock\) to sign in. Called after the proof only. The add-on answers only while this session is locked.
+fn unlock() -> str {
+    let b = dll.bytes(4)
+    dll.of("kernel32.dll").call("ProcessIdToSessionId", os.getpid(), b)
+    let pipe = `\\.\pipe\NovaUnlock-` + str(dll.get32(b, 0))
+    let start = now()
+    let mut said = ""
+    let mut problem = ""
+    let mut sent = 0.0
+    while pc_locked() && now() < start + 15.0 {
+        if now() > sent + 4.0 && now() < start + 10.0 {         // again when nothing happens: the sign-in screen can have started anew, or refused the password
+            let answer, err = ask_pipe(pipe)
+            if err == nil {
+                said = answer
+                sent = now()
+            } else { problem = str(err) }
+        }
+        if said != "" && said != "ok" { break }
+        if now() > start + 1.5 { pc_curtain() }                 // the sign-in screen can be waiting behind the clock
+        sleep(0.4)
+    }
+    print("unlock:", if_empty(said, problem), pick(pc_locked(), "", "open after {now() - start:.1} s"))
+    if !pc_locked() { return "Welkom terug." }
+    match said {
+        "" => "Het aanmeldscherm antwoordt niet. Is de ontgrendeling geïnstalleerd?",
+        "off" => "De ontgrendeling staat uit, omdat Windows het wachtwoord weigerde. Installeer ze opnieuw.",
+        _ => "Windows ontgrendelde niet. Gebruik je pincode.",
+    }
+}
+
+fn ask_pipe(name: str) -> str! {
+    let f = os.openFile(name, os.O_RDWR, 0)?
+    f.write(bytes("unlock")) catch e {
+        f.close() catch { }
+        fail e
+    }
+    let mut b = dll.bytes(64)
+    let n, err = f.read(b)
+    f.close() catch { }
+    if err != nil && err != io.EOF { fail err }         // no answer is an empty one
+    str(b[..n])
+}
+
+// ---------- the loop of the microphone ----------
+
+struct Pass { go: bool, clear: bool }
+struct Box { who: &Ruling }
+
+struct Nova {
+    desk: &Desk,
+    stt: &Ears,
+    wake: &Wake,
+    tv: &Reel,
+    ear: Ear,
+    asks: &task.Queue<&json.Value>,     // from the menu on the phone and from the test screen
+    tap: &Why,                          // yes or no on the phone
+    asking: &Early,                     // the recording that waits for the same answer by voice
+    ring: [[i16]],                      // the last 2 s of the microphone
+    n: int,
+    onset: int,                         // the block where somebody started to talk; -1 is none
+    calm: int,                          // silent blocks before now
+    last_check: float,
+    checked: float,
+    roomed: float,
+    told: float,
+}
+
+fn exe_names() -> [str] {
+    let mut out: [str] = []
+    for w in pc_windows() {
+        if !contains(["explorer", "applicationframehost", "textinputhost", "python", "nova"], w.exe) && !contains(out, w.exe) { push(out, w.exe) }
+    }
+    let s = sort(out)
+    slices.concat(mem_names(), s[..min(8, len(s))])      // people and devices first: only the first 160 letters count
+}
+
+fn say_and_wait(x: str) {
+    print("say:", x)
+    player.say(x, true)
+    sleep(0.2)
+    drain()
+}
+
+impl Nova {
+    // Forget what was heard. all: also what waits in the queue of the microphone.
+    fn fresh(mut self, all: bool) {
+        self.ring = []
+        self.wake.reset()
+        self.onset = -1
+        self.calm = 0
+        if all {
+            drain()
+            self.calm = 9
+        }
+    }
+
+    fn trainer(self) -> Trainer {
+        Trainer{say: say_and_wait, show: fn(x: str) { screen.show("listen", x, true) }, listen: fn(lang: str, hint: str) -> Listened {
+            // One sentence without a wake word, for training and proof. No hint unless given: it must not steer what is heard.
+            let a = record(12.0, 4.0, nil, [])
+            if len(a) == 0 { return Listened{text: "", audio: []} }
+            let mut how = listen_all([])
+            how.lang = lang
+            how.hint = hint
+            how.no_hint = hint == ""
+            let w = self.stt.hear(a, how) catch e {
+                print("ears:", e)
+                return Listened{text: "", audio: []}
+            }
+            print("heard:", w.text)
+            Listened{text: w.text, audio: a}
+        }}
+    }
+
+    // The text, and whose voice: that on the processor while the graphics card writes. The last seconds before the wake word was noticed are written out too:
+    // who goes straight on after "hey nova" already said the first words by then ("hoe laat is het" became "u laat dit").
+    fn understand(mut self, woke: [f32], audio: [f32], soft: bool, slack: float) -> Understood! {
+        let k = &Box{who: nil}
+        let judged = task.newFlag()
+        task.start(fn() {
+            task.try(fn() {
+                let r = is_me(woke[max(0, len(woke) - WAKE_BLOCKS * 1280)..], audio, false, slack)
+                k.who = &Ruling{what: r.what, clear: r.clear, why: r.why}
+            }) catch e { print("identity check failed:", e) }
+            judged.set()
+        })
+        let names = exe_names()
+        let mut w = self.stt.hear(both(woke, audio), listen_all(names))?
+        if len(woke) > 0 && !soft {
+            let r = called(w.text, 9)                   // what was said before the name was not for Nova
+            if r == nil { w = self.stt.hear(audio, listen_all(names))? } else { w = Written{text: r.text, lang: w.lang, doubt: w.doubt} }
+        }
+        while !judged.wait(60.0) { }
+        Understood{text: w.text, lang: w.lang, doubt: w.doubt, who: k.who}
+    }
+
+    // May this go on? Asks for the random action when only the face can tell who it is, and says kindly why not.
+    fn passes(mut self, who: &Ruling) -> Pass {
+        let r: Ruling = if who == nil { NOBODY } else { *who }
+        let mut why = r.why
+        if r.what == "prove" {
+            if now() < eyes.blocked { why = "Ik ben niet zeker dat jij het bent. Je gezicht telt nu even niet, dus laat je stem goed horen." }
+            else if pc_locked() { why = NOBODY.why }
+            else {
+                let ok = eyes.prove(fn(x: str) {
+                    screen.show("listen", x, true)
+                    player.say(x, true)
+                })
+                if ok {
+                    screen.show("think", "Dank je", false)
+                    drain()
+                    return Pass{go: true, clear: false}
+                }
+                why = "Dat zag ik niet goed. Voor de zekerheid doe ik dit niet."
+            }
+            drain()
+        }
+        if r.what == "obey" { return Pass{go: true, clear: r.clear} }
+        screen.show("error", why, true)
+        if r.what == "short" || r.what == "prove" || now() - self.told > 20.0 {        // not over and over, when somebody else is talking here
+            self.told = now()
+            player.say(why, false)
+        }
+        Pass{go: false, clear: false}
+    }
+
+    // A question about something that he holds up to the camera. nil: it is about something else.
+    fn peer(mut self, text: str) -> &Special {
+        let other = OTHER.has(text)
+        let sure = HELD.has(text) && !other
+        if !sure && !(THIS.is(strings.trim(text, " .?!,")) && face_has.camera && !other) { return nil }
+        if !face_has.camera { return &Special{text: "Mijn camera staat uit. Tik op het cameraatje op mijn scherm."} }
+        screen.show("listen", "Ik kijk…", false)
+        let back = router_desk_on()
+        let jpeg = eyes.still()
+        task.start(back)
+        screen.show("think", "Even denken…", false)
+        let t0 = now()
+        let mut r = ""
+        if len(jpeg) > 0 {
+            let c = chars(text)
+            let mut q = agent_question(SEEN, strings.join(c[..min(300, len(c))], ""))
+            q.timeout = 30.0
+            q.jpeg = jpeg
+            q.model = "claude-sonnet-5-6"
+            r = agent_spoken(agent_once(q) catch e {
+                print("camera:", e)
+                ""
+            })
+        }
+        let nothing = strings.toUpper(strings.trim(r, " .")) == "SCREEN"
+        print("camera: looked,", pick(nothing, "nothing held up", pick(r != "", "answer", "no picture")), "{now() - t0:.1} s")
+        if r != "" && !nothing {
+            self.desk.agent.note(text, r, nil)
+            return &Special{text: r}
+        }
+        if !sure { return nil }
+        &Special{text: pick(len(jpeg) > 0, "Ik zie niet dat je iets toont. Hou het een armlengte van mijn camera.", "Ik krijg geen beeld van mijn camera.")}
+    }
+
+    // He shows a video on his own phone: only his screen is cut out of the pictures.
+    fn watch(mut self) -> str {
+        if !face_has.camera { return "Mijn camera staat uit. Tik op het cameraatje op mijn scherm." }
+        player.say("Toon maar.", true)
+        sleep(0.2)
+        drain()
+        screen.show("listen", "Ik kijk mee…", false)
+        let film = &Film{on: true, pictures: []}
+        eyes.film = film
+        let mut frames: [[i16]] = []
+        let end = now() + 8.0
+        while now() < end { push(frames, mic_blocks.wait(1.0) catch { continue }) }
+        eyes.film = nil
+        let mut heard = ""
+        if len(frames) > 0 {
+            let mut how = listen_all([])
+            how.no_hint = true
+            let w, err = self.stt.hear(as_float(frames), how)
+            if err == nil { heard = w.text }
+        }
+        print("reel: shown,", len(film.pictures), "pictures,", len(strings.fields(heard)), "words")
+        screen.show("think", "Even denken…", false)
+        self.tv.show(film.pictures, heard)
+    }
+
+    // His voice was not recognised, but music or a game was in it: ask it again at once, with that off. The same checks as always.
+    fn once_more(mut self) -> Understood! {
+        let over = task.newFlag()
+        quiet_while(over, task.newFlag())
+        player.say("Er speelde nog geluid. Zeg het nog eens, met hey Nova erbij.", true)
+        sleep(0.2)
+        drain()
+        screen.show("listen", "Zeg het nog eens…", true)
+        let none: [f32] = []
+        let early = new_early(fn(x: [f32]) -> Understood! { self.understand(none, x, false, 0.0)? }, nothing_ahead)
+        let audio = record(180.0, 6.0, early, [])
+        over.set()
+        let mut got = Understood{text: "", lang: "nl", doubt: "", who: nil}
+        if len(audio) > 0 {
+            let r = early.result()
+            got = if r != nil { *r } else { self.understand(none, audio, false, 0.0)? }
+        }
+        print("once more ({got.lang}):", got.text)
+        got
+    }
+
+    // A button on the test screen or in the menu of the phone.
+    fn from_screen(mut self, m: &json.Value) {
+        let tell = fn(x: str) {
+            screen.show("listen", x, false)
+            player.say(x, true)
+        }
+        if pc_locked() || sleeping { return }
+        let kind = m.at("try").str()
+        if m.at("menu").str() == "test" { eyes.open_window(fn(v: &json.Value) { self.asks.put(v) }) }
+        else if m.at("menu").str() == "learn" {
+            if self.desk.job != nil {
+                self.desk.answer(nil, "Even wachten, ik ben nog bezig.", false)
+                return
+            }
+            let r = special("leer mij kennen", self.trainer(), false, self.desk) catch e {
+                print("learn:", e)
+                &Special{text: "Dat is niet gelukt."}
+            }
+            if r != nil { self.desk.answer(nil, r.text, false) }
+        } else if contains(["echt", "foto", "video"], kind) {
+            let r = eyes.trial(kind, tell)
+            print("trial:", kind, r.passed, r.say)
+            let v = json.object().set("result", r.say).set("kind", kind)
+            eyes.tell_window(if_value(r.passed < 0, v.set("passed", nil), v.set("passed", r.passed == 1)))
+            screen.hide()
+            player.say(r.say, false)
+        } else if m.at("set").kind() == "object" {
+            let ok = speaker_pin("De grenzen van Nova's herkenning veranderen")
+            if ok { sight_limits(m.at("set")) }
+            eyes.tell_window(json.object().set("saved", ok).set("limits", sight_limits(nil)))
+        }
+    }
+
+    // A sentence from the app. Gives it as a message for the desk, or nil when it goes no further.
+    fn from_phone(mut self, m: &Msg) -> &Msg! {
+        if m.stop {
+            let j = self.desk.job
+            if j != nil && j.src != nil && j.src.phone { self.desk.stop(j.src) }
+            return nil
+        }
+        let k = &Box{who: nil}
+        let judged = task.newFlag()
+        task.start(fn() {
+            task.try(fn() {
+                let r = is_me([], m.audio, true, 0.0)
+                k.who = &Ruling{what: r.what, clear: r.clear, why: r.why}
+            }) catch e { print("identity check failed:", e) }
+            judged.set()
+        })
+        let w = self.stt.hear(m.audio, listen_all(exe_names()))?
+        let mut text = w.text
+        let rest = called(text, if_int(m.wake, 10, 3))
+        if m.wake && rest == nil && !says_stop(text) {                  // said to somebody else: stays out of the log. Ten words: the app also sends the two seconds before the name
+            phone_send("none", "", "")
+            return nil
+        }
+        if rest != nil { text = rest.text }
+        print("phone ({w.lang}):", text)
+        if strings.trimSpace(text) == "" {
+            phone_send("none", "", "")
+            return nil
+        }
+        text = router_repair(text, [])
+        phone_tell("heard", "", text)
+        if !m.wake && BYE.is(router_norm(text)) {
+            phone_send("bye", "Tot straks.", "")
+            return nil
+        }
+        let out = new_msg(text)
+        out.phone = true
+        out.locked = m.locked
+        out.clear = false
+        if !says_stop(text) && !is_no(text) {                           // anybody may say stop or no
+            while !judged.wait(60.0) { }
+            let who: Ruling = if k.who == nil { NOBODY } else { *k.who }
+            if who.what != "obey" {
+                phone_send(pick(who.what == "short", "ask", "say"), who.why, "")
+                return nil
+            }
+            out.clear = who.clear
+        }
+        if len(m.jpeg) > 0 {
+            out.jpeg = eyes.covered(m.jpeg)
+            print("phone camera: a picture goes along,", len(out.jpeg), "bytes")
+        }
+        out
+    }
+
+    // What came from WhatsApp, the phone and the test screen. true: start again with fresh sound.
+    fn others(mut self) -> bool! {
+        while link_inbox.size() > 0 || phone_inbox.size() > 0 {
+            let mut m: &Msg = nil
+            if link_inbox.size() > 0 { m = link_inbox.get() } else { m = self.from_phone(phone_inbox.get())? }
+            if m == nil { continue }
+            if m.say != "" {
+                self.desk.answer(nil, m.say, false)
+                continue
+            }
+            m.open = true
+            if !m.phone { print("whatsapp:", m.text) }
+            room.heard()
+            if sleeping && (room.gone > 0.0 || ROUTER_WAKE_UP.is(router_norm(m.text))) { wake_pc() }     // off because he left: a message from him works as before
+            if !m.phone && REEL_LINK.has(m.text) {
+                self.tv.shared(m.text, fn(x: str) {
+                    link_done(m, x, false)
+                    if !sleeping && !player.active() { self.remark(x) }
+                })
+                continue
+            }
+            self.desk.hear(m.text, m, m.clear)
+        }
+        while panel_asks.size() > 0 && !sleeping && !pc_locked() { self.desk.hear(panel_asks.get(), nil, false) }      // a hand sign that stands for a sentence
+        if self.asks.size() > 0 && !player.active() {
+            self.from_screen(self.asks.get())
+            return true
+        }
+        self.desk.tick()
+        if self.tap != nil {
+            let said = self.tap.text
+            self.tap = nil
+            if self.desk.held != nil || self.desk.job != nil && self.desk.job.question {      // like a click on this PC: no voice check, and yes counts only while the PC is unlocked
+                print("answer on the phone:", said)
+                player.stop()
+                self.desk.asked = false
+                self.desk.hear(said, nil, true)
+                return true
+            }
+        }
+        false
+    }
+
+    fn remark(mut self, text: str) {
+        self.desk.last = text
+        player.say(text, false)
+    }
+
+    // The answer to a question needs no "hey nova". cut: somebody already talks through the question.
+    fn hear_answer(mut self, cut: bool, a: [i16]) -> ! {
+        let mut said = ""
+        let mut pre: [[i16]] = []
+        if cut {
+            said = player.words()
+            let mut all = copy(self.ring)
+            push(all, a)
+            pre = all[max(0, len(all) - 6)..]
+            player.stop()
+            print("interrupted the question")
+        } else { drain() }
+        self.desk.asked = false
+        phone_engaged = true
+        screen.show("listen", "Ja of nee? " + self.desk.last, true)
+        let none: [f32] = []
+        for i in 0..3 {
+            let early = new_early(fn(x: [f32]) -> Understood! { self.understand(none, x, false, 4.0)? }, nothing_ahead)
+            early.patient = true                                        // "yes, do it... no wait": always the whole silence
+            self.asking = early
+            let audio = record(8.0, 6.0, early, pre)
+            pre = []
+            self.asking = nil
+            if len(audio) == 0 || self.tap != nil { break }
+            let r = early.result()
+            let u: Understood = if r != nil { *r } else { self.understand(none, audio, false, 4.0)? }
+            let mut text = behind(u.text, said)
+            let order = called(text, 3)
+            if order != nil && order.text != "" { text = order.text }
+            let no = is_no(text) || says_stop(text)
+            if !no && !is_yes(text) {
+                if order != nil && order.text != "" && u.who != nil && u.who.what == "obey" {     // "hey nova, ..." with something else
+                    print("instead:", order.text)
+                    self.desk.hear(router_repair(order.text, []), nil, u.who.clear)
+                    break
+                }
+                print("no answer")                                      // a cough, or somebody else: keeps listening
+                continue
+            }
+            let mut who: Ruling = if u.who == nil { NOBODY } else { *u.who }
+            print("answer:", text, who.what)                            // anybody may say no
+            if who.what == "short" && !no {                             // too short to know the voice
+                player.say("Zeg iets meer: ja, doe maar.", true)
+                sleep(0.2)
+                drain()
+                continue
+            }
+            let mut go = no
+            if !no { go = self.passes(&who).go }
+            if go {
+                self.desk.hear(text, nil, true)
+                break
+            }
+            while player.active() { sleep(0.05) }
+            sleep(0.2)
+            drain()
+        }
+    }
+
+    // Is somebody in the room? true: start again with fresh sound.
+    fn look_around(mut self) -> bool {
+        self.roomed = now()
+        let busy = player.active() && room.warned == 0.0 || self.desk.job != nil || self.desk.asked || face_follow.calm == "gaming" || away_stay() || pc_locked()
+        let what = room.tick(self.roomed, away_idle(), sleeping, busy)
+        match what {
+            "" => { return false },
+            "warn" => {
+                print("room: nobody here")
+                screen.show("listen", "Ben je weg? Dan gaat de pc zo uit.", false)
+                player.say("Ik zie je niet meer. Over {int(WARN)} seconden gaat de pc uit.", false)
+                return false
+            },
+            "calm" => {
+                print("room: he is here after all")
+                player.stop()
+                screen.hide()
+                return false
+            },
+            "sleep" => {
+                print("room: he left")
+                task.try(fn() { fake_sleep(true) catch e { print("sleep:", e) } }) catch e { print("sleep:", e) }
+            },
+            _ => {
+                print("room: he is back")
+                task.try(fn() { wake_home() }) catch e { print("wake:", e) }
+                player.say("Welkom terug.", false)
+            },
+        }
+        true
+    }
+
+    // One block of the microphone, 80 ms.
+    fn step(mut self) -> ! {
+        phone_engaged = false                                           // here again: the phone may answer when this PC hears nothing
+        let a, none = mic_blocks.wait(0.2)
+        if sleeping && cover != nil && cover.done.isSet() { wake_home() } // clicked away by hand
+        if now() - self.roomed > 1.0 && self.look_around() {
+            self.fresh(true)
+            return
+        }
+        if now() - self.checked > 3.0 && !player.active() {             // opening it again would cut off speech
+            self.checked = now()
+            let ear = self.ear
+            if ear.mic == nil && !ear.phone || ear.phone != face_has.mic || !ear.phone && sound_mic_count() != ear.count || now() - last_audio > 5.0 {      // plugged in, unplugged, gone silent, or switched on or off on the phone
+                ear.close()
+                self.ear = open_mic()
+                self.fresh(true)
+                return
+            }
+        }
+        let mut again = false
+        task.try(fn() { again = self.others() catch e {
+            print("error:", e)
+            false
+        } }) catch e { print("error:", e) }                             // one bad request must not end Nova
+        if again {
+            self.fresh(true)
+            return
+        }
+        if none != nil { return }
+        let lvl = level(a)
+        let cut = player.over(lvl) && self.desk.asked                   // who has read the question need not wait for the voice
+        if self.desk.asked && (cut || !player.active()) {
+            self.hear_answer(cut, a) catch e { print("answer:", e) }
+            self.fresh(true)
+            return
+        }
+        push(self.ring, a)
+        if len(self.ring) > 25 { self.ring = self.ring[1..] }
+        self.n += 1
+        if lvl < noise * 2.0 + 50.0 { noise = 0.98 * noise + 0.02 * lvl }
+        if lvl > thr() {
+            phone_loud = now()
+            if self.calm >= 5 { self.onset = self.n }
+            self.calm = 0
+        } else { self.calm += 1 }
+        let late = mic_blocks.size() > 12       // a second behind: the game keeps the graphics card busy. Only the wake model then, that is quick; checking everything made her answer minutes late
+        if player.active() && !late && self.n % 10 == 0 && level(join_blocks(self.ring)) > thr() * 1.5 && self.interrupted() { return }
+        let score = self.wake.predict(a)
+        let early = self.onset >= 0 && self.n - self.onset >= 12
+        if player.active() && strings.contains(player.words(), "nova") { return }      // its own voice
+        let mut soft = false
+        let mut words = ""
+        if score < WAKE_AT_ONCE {
+            // The model misses some, mostly "nova" without hey. So the first second of everything that is said is written out (0.2 s of work, nothing is kept), and so is the last 2 s when the model hesitates.
+            if early { self.onset = -1 }
+            if player.active() && early || late { return }
+            if !early && (score < CANDIDATE || now() - self.last_check < 0.3) { return }
+            self.last_check = now()
+            let t = self.stt.quick(as_float(self.ring), "Nova, yo Nova, hey Nova, whatsup Nova, ey Nova.")?
+            let mut list: [str] = []
+            for m in PLAIN_WORD.all(strings.toLower(t)) { push(list, m.text) }
+            words = strings.join(list, " ")
+            soft = early && called(words, 3) != nil                     // the small model also hears it in "Noah": confirmed below, with the large model
+            let mut named = false
+            for w in list { named = named || NAME.is(w) }
+            if !soft && (early || !named) { return }
+            if !soft { print("wake via transcript:", words) }
+        }
+        if !phone_woke() {                                              // one of the two
+            print("already done for the phone")
+            self.fresh(false)
+            return
+        }
+        self.command(soft, words) catch e {             // such as speech recognition that fails: the user must notice it
+            print("error:", e)
+            if soft { screen.hide() } else {
+                screen.show("error", "Er ging iets mis.", true)
+                player.say("Er ging iets mis.", false)
+            }
+            self.fresh(true)
+        }
+    }
+
+    // Somebody says stop, or answers, while Nova talks.
+    fn interrupted(mut self) -> bool {
+        let heard = strings.toLower(self.stt.quick(as_float(self.ring), "") catch e {
+            print("ears:", e)
+            ""
+        })
+        let own = player.words()
+        if STOP.has(heard) && !STOP.has(own) {
+            print("stop:", heard)
+            player.stop()
+            self.desk.stop(nil)
+            room.heard()
+            self.fresh(true)
+            return true
+        }
+        if self.desk.asked && ANSWER.has(heard) && !ANSWER.has(own) {   // its own voice is too loud for over(): quiet now, and the answer is asked again
+            print("answer through my own voice")
+            player.stop()
+            return true
+        }
+        false
+    }
+
+    // Nova was called: hear the whole sentence and do it. soft: perhaps, the large model must hear the name too.
+    fn command(mut self, soft: bool, words: str) -> ! {
+        if !soft { room.heard() }
+        if sleeping && !soft { wake_home() }                              // any wake phrase wakes the PC, then the command runs as usual
+        let mut woke: [f32] = []
+        if !player.active() {                                           // not when Nova's own voice is in it
+            woke = as_float(self.ring[if_int(soft, max(0, len(self.ring) - WAKE_BLOCKS), 0)..])
+        }
+        player.stop()
+        let sure = task.newFlag()                                       // said to Nova
+        let over = task.newFlag()                                       // the recording is done: a late task shows nothing any more
+        let noisy = task.newFlag()                                      // other sound was playing
+        let listening = fn() {
+            sure.set()
+            quiet_while(over, noisy)
+            screen.show("listen", "Ik luister…", true)
+            pc_curtain()                                                // locked: the box is on the sign-in screen, behind the clock
+            self.desk.agent.peek()
+        }
+        // While somebody talks: is it said to Nova, whose voice is it, and the text of the first pieces.
+        let ahead = fn(x: [f32]) -> str! {
+            let all = both(woke, x)
+            let mine = both(woke[max(0, len(woke) - WAKE_BLOCKS * 1280)..], x)
+            if soft && !sure.isSet() {                                  // singing or a talk with somebody else: only a guess of the small model so far. Nothing is shown until the large one hears the name too
+                let mut how = listen_all(exe_names())
+                how.quick = true
+                let w = self.stt.hear(all, how)?
+                if called(w.text, 3) != nil {
+                    if !over.isSet() { listening() }
+                } else if len(x) >= 19 * 1280 { return "not for me" }
+                else { return "" }
+            }
+            self.stt.ahead(all, exe_names())
+            speaker_ahead(mine)
+            if speaker_me != nil && len(mine) > 10 * SR && !eyes.here() {       // with a cold the face can still tell
+                let h = speaker_check(mine)?
+                if h.sec >= 10.0 && h.score < speaker_me.limit(h.sec) - 0.1 { return "another voice" }      // say so now, not after the whole story
+            }
+            ""
+        }
+        if !soft { listening() }
+        self.wake.reset()                                               // keep queued sound: the command often starts while the wake word is checked
+        let early = new_early(fn(x: [f32]) -> Understood! { self.understand(woke, x, soft, 0.0)? }, ahead)
+        if soft { early.look([]) }
+        let just_name = soft && called(words, 3) != nil && called(words, 3).text != ""
+        let wait: float = if just_name { 1.5 } else { 4.0 }             // "nova stop" can be complete already
+        let mut audio = record(180.0, wait, early, [])
+        over.set()
+        if sure.isSet() && len(audio) > 0 && early.why == nil { screen.show("think", "Even denken…", false) }       // she stopped listening: say so at once, writing it out can take a while
+        if soft && len(audio) == 0 { audio = as_float([slices.repeat([i16(0)], 1280)]) }
+        if early.why != nil {                                           // stopped halfway
+            print(early.why.text)
+            if early.why.text == "another voice" { screen.show("error", "Ik herken je stem niet", true) }
+            self.fresh(false)
+            return
+        }
+        let mut u = Understood{text: "", lang: "nl", doubt: "", who: nil}
+        if len(audio) > 0 {
+            let r = early.result()
+            u = if r != nil { *r } else { self.understand(woke, audio, soft, 0.0)? }
+            if soft {
+                let said = u.text
+                let r = called(said, 3)
+                if few_words(said, 2) && STOP.has(strings.toLower(said)) { }    // a lone "stop" always counts
+                else if r != nil { u.text = r.text }
+                else {
+                    print("not for me")
+                    if sure.isSet() { if self.desk.job != nil { screen.show("think", "Nog bezig…", false) } else { screen.hide() } }
+                    self.fresh(false)
+                    return
+                }
+                room.heard()
+                if !sure.isSet() { listening() }
+                print("heard ({u.lang}):", said)                        // only now: what was not said to Nova stays out of the log
+                if sleeping { wake_home() }
+            } else { print("heard ({u.lang}):", u.text) }
+            if noisy.isSet() && u.text != "" && u.who != nil && (u.who.what == "no" || u.who.what == "short") && !STOP.has(strings.toLower(u.text)) { u = self.once_more()? }
+            u.text = strings.trimSpace(NAME_FIRST.sub(u.text, ""))
+            let better = router_repair(u.text, [])
+            if better != u.text { print("repaired:", better) }
+            u.text = better
+            print("understood ({self.stt.beam} guesses, {mic_blocks.size()} waiting) {now() - early.ended:.1} s after the last word, sound level {level_of(audio):.0}, needs {thr():.0}")
+        }
+        self.obey(u)?
+        self.fresh(true)
+    }
+
+    // The sentence is known: may it go on, and what is it?
+    fn obey(mut self, u: Understood) -> ! {
+        let text = u.text
+        let desk = self.desk
+        let mut t = router_norm(text)
+        let mut own = false                                             // these ask the Windows PIN: the way out when Nova no longer knows the voice
+        for f in [LEARN, FORGET, REPLAY, KNOW, KNOW_NOT, NOTHING] { own = own || f.is(t) }
+        let watching = now() - self.tv.last < 90.0
+        if watching && GSMISH.is(NOT_WORD.sub(t, "")) { t = "leg je gsm weg" }
+        let free = own || TESTS.is(t) || GSM_OFF.is(t) || says_stop(text) && !stops_other(text)       // anyone may say stop; the test screen shows only what the camera sees
+        if text == "" {
+            if desk.job != nil { screen.show("think", "Nog bezig…", false) } else { screen.hide() }     // heard nothing: a running job goes on
+            return
+        }
+        let mut p = Pass{go: true, clear: false}
+        if !free { p = self.passes(u.who) }
+        if !p.go { return }
+        if TESTS.is(t) {
+            desk.answer(nil, pick(pc_locked(), "De pc is vergrendeld.", "Het testscherm staat open."), false)
+            if !pc_locked() { eyes.open_window(fn(v: &json.Value) { self.asks.put(v) }) }
+        } else if TIK_ON.is(t) || TIK_OFF.is(t) {
+            desk.answer(nil, pick(reel_set_off(TIK_OFF.is(t)), "Oké, ik kijk geen TikTok meer, tot je zegt: TikTok aan.", "Oké, ik mag weer TikTok kijken."), false)
+        } else if MEMES.is(t) {
+            desk.answer(nil, pick(flag_set("memes_on", !OFF.has(t)), "Oké, trek maar een gezicht.", "Oké, geen memes meer."), false)
+            panel.state()
+        } else if SIGNS.is(t) {
+            desk.answer(nil, pick(flag_set("gestures_off", OFF.has(t)), "Oké, ik let niet meer op je handen.", "Oké, ik let weer op je handen."), false)
+            panel.state()
+        } else if PANEL.is(t) {
+            panel.show_panel()
+            desk.answer(nil, "Het paneel staat open.", false)
+        } else if desk.job == nil && GSM.is(t) && reel_off() {
+            desk.answer(nil, "TikTok staat uit. Zeg: TikTok aan.", false)
+        } else if desk.job == nil && (GSM.is(t) || GSM_OFF.is(t)) {
+            self.tv.ask(GSM.is(t))
+            desk.answer(nil, pick(GSM.is(t), "Ik pak hem erbij.", "Oké, ik leg hem weg."), false)
+        } else if STAY.is(t) || GO.is(t) {
+            desk.answer(nil, pick(away_set_stay(STAY.is(t)), "Oké, ik blijf aan, ook als je weg bent. Tot je zegt: ga uit als ik weg ben.", "Oké. Als je weg bent, gaat de pc uit. Zie ik je terug, dan gaat hij weer aan."), false)
+        } else if SENDIT.is(t) && self.tv.on {
+            desk.answer(nil, pick(self.tv.keep(), "Vanop mijn gsm laat TikTok mij niets versturen. Ik laat hem een minuut staan, dan kan je hem zelf opzoeken.", "Er speelt nu niets."), false)
+        } else if (GOOD.is(t) || BAD.is(t)) && self.tv.opinion(GOOD.is(t)) {
+            desk.answer(nil, pick(GOOD.is(t), "Onthouden.", "Oké, minder van dat."), false)
+        } else if desk.job == nil && WATCHES.has(text) && watching {
+            screen.show("think", "Even denken…", false)
+            let mut said = "Dat is niet gelukt."
+            task.try(fn() { said = if_empty(self.tv.about(text), "Ik kijk nu nergens naar.") }) catch e { print("reel:", e) }
+            desk.agent.note(text, said, nil)
+            desk.answer(nil, said, false)
+        } else if desk.job == nil && !pc_locked() && LOOKAT.is(t) {
+            let mut said = "Dat is niet gelukt."
+            task.try(fn() { said = self.watch() }) catch e { print("reel:", e) }
+            eyes.film = nil
+            desk.answer(nil, said, false)
+        } else if desk.job != nil && (own || PHONE.is(t) || APP.is(t) || PROOF.is(t)) {
+            desk.answer(nil, "Even wachten, ik ben nog bezig.", false)
+        } else {
+            let mut done = false
+            task.try(fn() {
+                let mut r: &Special = nil
+                if desk.job == nil && !STOP.has(strings.toLower(text)) && !stops_other(text) {
+                    if !pc_locked() { r = self.peer(text) }
+                    if r == nil { r = special(text, self.trainer(), pc_locked(), desk) catch e {
+                        print("error:", e)
+                        &Special{text: "Er ging iets mis."}
+                    } }
+                }
+                desk.agent.doubt = strings.trimSpace(NAME_FIRST.sub(u.doubt, ""))
+                if r == nil { desk.hear(text, nil, p.clear) } else { desk.answer(nil, r.text, false) }
+                done = true
+            }) catch e { print("error:", e) }
+            if !done { player.say("Er ging iets mis.", false) }
+        }
+    }
+}
+
+let PLAIN_WORD = regex.new(`\w+`)
+let NOT_WORD = regex.new(`\W`)
+
+fn if_value(first: bool, a: &json.Value, b: &json.Value) -> &json.Value { if first { a } else { b } }
+
+fn level_of(audio: [f32]) -> float {
+    let mut n = 0.0
+    for x in audio { n += abs(float(x)) }
+    n / float(max(1, len(audio))) * 32768.0
+}
+
+// The other sound off until the recording is over.
+fn quiet_while(over: &task.Flag, noisy: &task.Flag) {
+    if over.isSet() { return }
+    task.start(fn() {
+        task.try(fn() {
+            if over.isSet() { return }
+            let n = mics_hush() catch e {
+                print("hush:", e)
+                0
+            }
+            if n > 0 {
+                noisy.set()
+                over.wait(180.0)
+            }
+        }) catch e { print("hush:", e) }
+        mics_unhush() catch e { print("unhush:", e) }
+    })
+}
+
+// ---------- gaming mode ----------
+// Playing is: the game is in front. In the background is not playing any more; back in the game switches it on again. Over when the game closes, or by voice.
+let GAME_AWAY = 3.0                             // seconds: a short look at another window is not leaving
+let GAME_FIND = 300.0                           // so long a game may take to start and be recognised
+let mut game_card = fn(on: bool) { }            // the graphics card is for the game: the ears take a smaller model
+let mut game_turn = 0                           // a newer gaming mode, or "gaming mode uit", ends the older one
+struct Game { exe: str, seen: float, start: float }
+let mut game_front = fn() -> Win {
+    let h = pc_act("GetForegroundWindow", [])
+    for w in pc_windows() { if w.h == h { return w } }
+    Win{h: 0, title: "", exe: ""}
+}
+let mut game_runs = fn(exe: str) -> bool { len(filter(pc_windows(), fn(w: Win) -> bool { w.exe == exe })) > 0 }
+let mut game_full = fn(h: int) -> bool {        // the window covers a whole screen, as games do
+    let a = pc_where(h).area
+    let m = pc_monitors()
+    len(filter(keys(m), fn(k: int) -> bool { a.left <= m[k].left && a.top <= m[k].top && a.right >= m[k].right && a.bottom >= m[k].bottom })) > 0
+}
+let GAME_NOT = ["", "explorer", "firefox", "chrome", "msedge", "discord", "spotify", "windowsterminal", "code", "steam", "steamwebhelper", "whatsapp.root", "obs64", "nova", "lockapp"]
+// What must be shown now: "gaming", "idle", or "over". name: what he said, or "".
+fn game_look(g: &Game, name: str, t: float) -> str {
+    let w = game_front()
+    if g.exe == "" && w.h != 0 {
+        let hit: bool = if name != "" { len(filter(pc_match(name), fn(x: Win) -> bool { x.h == w.h })) > 0 } else { !contains(GAME_NOT, w.exe) && (game_full(w.h) || t - g.start > 15.0) }      // later also a game in a window
+        if hit { g.exe = w.exe }
+    }
+    if g.exe == "" { return pick(t - g.start < GAME_FIND, "gaming", "over") }      // still starting, or he plays something that is not recognised
+    if w.exe == g.exe { g.seen = t }
+    if !game_runs(g.exe) { return "over" }
+    pick(t - g.seen < GAME_AWAY, "gaming", "idle")
+}
+fn game_on(name: str) {
+    game_turn += 1
+    let mine = game_turn
+    face_follow.rest("gaming")
+    game_card(true)
+    let g = &Game{exe: "", seen: now(), start: now()}
+    task.start(fn() {
+        let mut shown = "gaming"
+        while mine == game_turn && shown != "over" {
+            sleep(1.0)
+            if mine != game_turn { return }
+            let want = game_look(g, name, now())
+            if want == shown || sleeping { continue }
+            print("game:", g.exe, want)
+            game_card(want == "gaming")
+            if want == "gaming" && face_follow.calm == "idle" { face_follow.rest("gaming") }
+            if want != "gaming" && face_follow.calm == "gaming" { face_follow.rest("idle") }
+            shown = want
+        }
+    })
+}
+fn game_stop() -> str {
+    game_turn += 1
+    game_card(false)
+    if face_follow.calm != "gaming" { return "Gaming mode stond al uit." }
+    face_follow.rest("idle")
+    "Gaming mode uit."
+}
+
+fn listen_for_ever() -> ! {
+    if dll.of("shell32.dll").call("IsUserAnAdmin") != 0 { fail "not started: Nova must not run as administrator. Start it with the Nova shortcut from a normal window." }
+    runtime.lockOSThread()                      // the execution state of fake_sleep belongs to this thread
+    if pc_was_frozen() {                        // crashed or restarted while asleep: the processor is still slow, and the screens can be off
+        cpu_most(100)
+        cover_restore()
+    }
+    pc_thaw()                                   // safety net: go on with everything that a crashed sleep left paused
+    if mics_are_muted() { mics_unmute() catch e { print("unmute:", e) } }
+    task.start(fn() { router_game_index() })    // warm the list of programs
+    print("loading models...")
+    let wake = new_wake()?
+    let stt = new_ears()?
+    voicebox = new_voicebox()?
+    eyes = new_sight(face_look, face_look_away)
+    let no_asks: [&json.Value] = []
+    let desk = new_desk(new_agent(fn(state: str, text: str, aura: bool, on: int) { screen.show_at(state, text, aura, on, false) }, router_find_text, hermes, []), goodnight)
+    let nova = &Nova{desk: desk, stt: stt, wake: wake, tv: nil, ear: Ear{mic: nil, phone: false, count: 0}, asks: task.newQueue(no_asks), tap: nil, asking: nil, ring: [], n: 0, onset: -1, calm: 9, last_check: 0.0, checked: now(), roomed: 0.0, told: 0.0}
+    let show = desk.agent.show
+    desk.agent.show = fn(state: str, text: str, aura: bool, on: int) {         // the phone that asked shows it too
+        show(state, text, aura, on)
+        let j = desk.job
+        if j != nil && j.src != nil && j.src.phone { phone_tell("status", state, text) }
+    }
+    phone_course = fn(i: int, audio: [f32]) -> &json.Value {
+        if i < 0 {
+            if sleeping || pc_locked() { return json.object().set("error", "Maak eerst je computer wakker en ontgrendel hem: daar geef je je pincode in.") }
+            screen.show("listen", "Geef je pincode in, dan leer ik je stem op je telefoon", true)
+            let r = speaker_course_begin()
+            screen.hide()
+            return r
+        }
+        speaker_course_take(i, audio, fn(lang: str, a: [f32]) -> str! {
+            let mut how = listen_all([])
+            how.lang = lang
+            how.no_hint = true
+            let w = stt.hear(a, how)?
+            print("phone, training:", w.text)
+            w.text
+        })
+    }
+    face_picture = fn(t: float, turns: int, jpeg: [byte]) { eyes.picture(t, turns, jpeg) }
+    eyes.room = fn(t: float, who: int, light: float) { room.seen(t, who, light) }
+    face_heard = fn(m: &json.Value) {
+        if m.at("menu").str() == "panel" { panel.show_panel() } else if m.has("menu") { nova.asks.put(m) }
+        if m.at("panel").kind() == "object" { panel.tapped(m.at("panel")) }
+        if m.at("tap").bool() && sleeping {
+            print("tap on the phone: listens again")
+            mics_unmute() catch e { print("unmute:", e) }
+            face_senses(room.gone > 0.0, false)
+        }
+        let yes = m.at("answer").str()
+        if (yes == "yes" || yes == "no") && m.at("id").str() != "" && m.at("id").str() == desk.qid.text {       // the button of an older question does nothing
+            nova.tap = &Why{text: pick(yes == "yes", "ja", "nee")}
+            let e = nova.asking
+            if e != nil { e.why = &Why{text: "tap"} }
+        }
+    }
+    router_gaming = fn(game: str) -> str {      // gaming mode, and the tough face as long as he plays
+        let said = router_gaming_mode(game)
+        game_on(game)
+        said
+    }
+    desk_game_off = game_stop
+    game_card = fn(on: bool) { stt.gaming(on) }
+    back_reopen = fn(exe: str) -> bool {
+        let a = router_find_game(exe, true)
+        if a == nil { return false }
+        router_open(a.target) catch { return false }
+        true
+    }
+    nova.tv = new_reel(fn(text: str) { nova.remark(text) },
+        fn() -> bool { !sleeping && !pc_locked() && desk.job == nil && !desk.asked && face_ready() && (face_follow.calm == "idle" || face_follow.calm == "scrolling") },
+        fn() -> bool { !player.active() && now() - phone_loud > 2.0 })
+    eyes.phone = fn(t: float, held: float) { nova.tv.phone(t, held) }
+    panel = new_panel()
+    panel.free = fn() -> bool { !sleeping && !pc_locked() }
+    panel.gaming = fn() -> bool { face_follow.calm == "gaming" }
+    panel.act = fn(what: str) { panel_act(what, desk) }
+    eyes.signs = fn(t: float, img: &camera.Picture, face: [float], dots: [LookPoint]) -> ! { panel.see(t, img, face, dots)? }
+    panel.start()
+    face_watched = fn(m: &json.Value) { nova.tv.seen(m) }
+    stt.known = fn(x: str) -> bool {
+        let y = router_norm(NAME_SHORT.sub(x, ""))
+        for f in [GSM, GSM_OFF, SENDIT, GOOD, BAD, LOOKAT, LEARN, TESTS, STAY, GO, TIK_ON, TIK_OFF, MEMES, SIGNS, PANEL] { if f.is(y) { return true } }
+        clock_route(y, time.now()) != "" || game_off(y)
+    }
+    mics_unhush() catch e { print("unhush:", e) }           // after a crash
+    phone_speak = fn(text: str) -> [byte]! { voicebox.wav(text)? }
+    phone_talking = fn() -> bool { player.active() }
+    router_goodnight = goodnight
+    router_call = phone_call
+    agent_phone = phone_do
+    session_tell = fn(text: str) {                          // a Claude Code session that got a prompt from Nova is ready
+        let m = new_msg("")
+        m.say = text
+        link_inbox.put(m)
+    }
+    watch_start(fn(t: str) { desk.news.put(t) }, fn(q: str) -> str { hermes_ask(q, false) }, fn() -> bool { !sleeping })
+    nova.ear = open_mic()
+    face_start()
+    face_follow.rest("idle")
+    face_senses(true, false)
+    link_start()
+    phone_start()
+    nova.tv.start()
+    speaker_load() catch e {
+        print("voice files:", e)
+        speaker_me = nil
+        speaker_broken = true
+        player.say("De stemherkenning werkt niet. Ik luister naar niemand tot dat opgelost is.", false)
+    }
+    if speaker_me != nil {                      // loads the model now, not at the first command
+        speaker_net() catch e {
+            print("voice files:", e)
+            player.say("De stemherkenning werkt niet. Ik luister naar niemand tot dat opgelost is.", false)
+        }
+    }
+    print("voice:", pick(speaker_broken, "damaged, nobody can give commands", pick(speaker_me != nil, "trained, others are ignored", "not trained, everybody can give commands")))
+    print("ready: zeg 'hey nova'")
+    dll.of("kernel32.dll").call("CreateMutexW", nil, false, TRAY_READY)       // the icon next to the clock sees that she is on; Windows takes it back when she ends
+    while true {
+        task.try(fn() { nova.step() catch e {
+            print("error:", e)
+            nova.fresh(true)
+        } }) catch e {
+            print("error:", e)
+            screen.hide()
+            nova.fresh(true)
+        }
+    }
+}
+
+fn main() -> ! {
+    let words = args()
+    match if_empty(strings.join(words[..min(1, len(words))], ""), "listen") {
+        "listen" => listen_for_ever()?,
+        "cover" => cover_main(contains(words, "--listen"))?,
+        "overlay" => overlay_main()?,
+        "hands" => hands_main()?,
+        "webcam" => webcam_main()?,
+        "tray" => tray_main()?,
+        "testscreen" => testscreen_main()?,
+        "face" => face_main(words[1..])?,       // pair the face phone, or show a state, by hand
+        "screens" => cover_restore(),            // by hand, after a crash
+        "mics" => mics_unmute()?,
+        _ => { fail "there is no part of Nova with that name" },
+    }
+}

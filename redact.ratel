@@ -1,0 +1,321 @@
+// Privacy filter: what leaves this PC goes through here first. Text by patterns; in a picture the lines that Windows OCR reads (local) and redact_text would change are blurred.
+// ponytail: patterns and his own words in private_terms.txt. Unknown names, faces and photos are NOT found; that needs a local model for names.
+use "./base.ratel"
+use "./shell.ratel"
+use "camera"
+use "dll"
+use "math"
+use "os"
+use "regex"
+use "strings"
+use "unicode/utf8"
+
+// The digits of a text, from the left. Another kind of digit than 0-9 gives nothing: then the checksum counts as right and it is hidden.
+fn redact_digits(m: str) -> [int] {
+    let mut d: [int] = []
+    for b in bytes(m) {
+        if b >= 48 && b <= 57 { push(d, int(b) - 48) }
+        else if b > 127 { return [] }
+    }
+    d
+}
+
+fn redact_luhn(m: str) -> bool {
+    let d = redact_digits(m)
+    let mut sum = 0
+    for i, x in d {
+        let y: int = if (len(d) - i) % 2 == 0 { 2 * x } else { x }
+        sum += y / 10 + y % 10
+    }
+    sum % 10 == 0
+}
+
+// Belgian national number: the last two digits are a checksum.
+fn redact_national(m: str) -> bool {
+    let d = redact_digits(m)
+    if len(d) != 11 { return true }
+    let mut n = 0
+    for x in d[..9] { n = n * 10 + x }
+    let last = d[9] * 10 + d[10]
+    97 - n % 97 == last || 97 - (2000000000 + n) % 97 == last       // born before or after 2000
+}
+
+struct RedactPattern { name: str, find: &regex.Re }
+fn redact_pattern(name: str, pattern: str) -> RedactPattern { RedactPattern{name: name, find: shell_re(pattern)} }
+let REDACT_PATTERNS = [
+    redact_pattern("email", `[\w.+-]+\s?@\s?[\w-]+(?:\.[\w-]+)+`),
+    redact_pattern("iban", `\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b`),
+    redact_pattern("card", `\b\d(?:[ -]?\d){12,18}\b`),
+    redact_pattern("national-number", `(?<!\d)\d{2}\.?\d{2}\.?\d{2}[- .]?\d{3}[. ]?\d{2}(?!\d)`),
+    redact_pattern("phone", `(?<![\w.,])(?:\+\d{2}|00\d{2}|0)(?:[ ./-]?\d){8,11}(?!\w|,\d)`),
+    redact_pattern("secret", `(?i)\b(?:password|passwd|wachtwoord|passcode|pincode|pin|toegangscode|verificatiecode|verification code|code|bearer)\b(?:\s*[:=]\s*|\s+(?:is|was)\s*:?\s+|\s+(?=\S*\d))[^\n|]{3,60}`),
+    redact_pattern("secret", `(?i)(?<=password)\s*[:=]\s*\S+|(?<=wachtwoord)\s*[:=]\s*\S+|(?<=token)\s*[:=]\s*\S+|(?<=api[_ -]key)\s*[:=]\s*\S+`),
+    redact_pattern("key", `\b(?:eyJ[\w-]+\.[\w-]+\.[\w-]+|(?:sk|ghp|gho|xox[bp])[-_][\w-]{16,}|(?=[A-Za-z_-]*\d)(?=[\d_-]*[A-Za-z])[\w-]{32,})`),
+    redact_pattern("address", `(?i)\b[\w'-]*(?:straat|laan|steenweg|lei|dreef|plein)\s+\d+\w?\b`),
+]
+
+// Python also reads these letters as s, i and k when the size of letters does not matter.
+let REDACT_LETTERS = strings.newReplacer("ſ", "s", "ı", "i", "K", "k")
+
+// His own private words, one on a line. An error means that nobody knows what they are.
+fn redact_terms() -> [str]! {
+    let raw, err = os.readFile(home("private_terms.txt"))
+    if err != nil {
+        if os.isNotExist(err) { return [] }
+        fail "{err}"
+    }
+    if !utf8.valid(raw) { fail "private_terms.txt is not UTF-8" }
+    let text: str = if len(raw) > 2 && raw[0] == 0xEF && raw[1] == 0xBB { str(raw[3..]) } else { str(raw) }       // Notepad's mark at the start
+    let mut out: [str] = []
+    for line in strings.split(strings.replaceAll(text, "\r", "\n"), "\n") {
+        let t = shell_strip(line)
+        if t != "" && !strings.hasPrefix(line, "#") { push(out, t) }
+    }
+    out
+}
+
+fn redact_text(text: str) -> str {
+    let plain = REDACT_LETTERS.replace(text)
+    if plain != text {
+        let r = redact_text(plain)
+        if r != plain { return r }
+    }
+    let terms = redact_terms() catch { return "[private]" }          // nothing is better than something that could not be filtered
+    let mut s = text
+    for t in terms { s = regex.new("(?i)" + regex.quote(t)).sub(s, "[private]") }
+    for p in REDACT_PATTERNS {
+        s = p.find.swap(s, fn(m: &regex.Match) -> str {
+            if p.name == "card" && !redact_luhn(m.text) || p.name == "national-number" && !redact_national(m.text) { m.text } else { "[{p.name}]" }
+        })
+    }
+    s
+}
+
+// ---------- reading a picture ----------
+struct RedactLine { text: str, left: float, top: float, right: float, bottom: float, words: [RedactWord] }
+struct RedactWord { text: str, left: float, right: float }
+
+// COM objects that go away together at the end.
+struct RedactHeld { all: [int] }
+impl RedactHeld {
+    // Calls method n of o, which gives another object.
+    fn get(mut self, o: int, n: int, words: [any]) -> int! {
+        let b = dll.bytes(8)
+        let mut w = copy(words)
+        push(w, b)
+        let r = dll.method(o, n, w...)
+        let x = dll.get64(b, 0)
+        if r < 0 || x == 0 { fail "Windows OCR: error {r} in {n}" }
+        push(self.all, x)
+        x
+    }
+    // The part of a class of Windows that makes objects.
+    fn factory(mut self, name: str, id: str) -> int! {
+        let c = dll.of("combase.dll")
+        let h = dll.bytes(8)
+        let b = dll.bytes(8)
+        c.call("WindowsCreateString", name, len(name), h)
+        let r = dll.i32(c.call("RoGetActivationFactory", dll.get64(h, 0), dll.guid(id), b))
+        c.call("WindowsDeleteString", dll.get64(h, 0))
+        if r < 0 || dll.get64(b, 0) == 0 { fail "Windows OCR: {name} is not there, error {r}" }
+        push(self.all, dll.get64(b, 0))
+        dll.get64(b, 0)
+    }
+}
+
+// Every COM call of Nova works from any thread, without a message loop (MTA).
+fn redact_com() { dll.of("ole32.dll").call("CoIncrementMTAUsage", dll.bytes(8)) }
+
+// The method numbers are from windows.media.ocr.h, windows.graphics.imaging.h, windows.storage.streams.h, robuffer.h and asyncinfo.h of SDK 10.0.26100. 0-2 are IUnknown, 3-5 IInspectable.
+fn redact_ocr(p: &camera.Picture) -> [RedactLine]! {
+    redact_com()
+    let held = &RedactHeld{all: []}
+    let out, err = redact_recognize(p, held)
+    for o in held.all { dll.release(o) }
+    if err != nil { fail "{err}" }
+    out
+}
+
+fn redact_recognize(p: &camera.Picture, held: &RedactHeld) -> [RedactLine]! {
+    let n = p.W * p.H
+    if n < 1 || len(p.Pix) != 3 * n { fail "Windows OCR: this picture is damaged" }
+    let mut raw = dll.bytes(4 * n)
+    for i in 0..n {
+        raw[4 * i] = p.Pix[3 * i + 2]
+        raw[4 * i + 1] = p.Pix[3 * i + 1]
+        raw[4 * i + 2] = p.Pix[3 * i]
+        raw[4 * i + 3] = 255
+    }
+    let buffer = held.get(held.factory("Windows.Storage.Streams.Buffer", `{71AF914D-C10F-484B-BC50-14BC623B3A27}`)?, 6, [4 * n])?       // IBufferFactory.Create
+    let access = held.get(buffer, 0, [dll.guid(`{905A0FEF-BC53-11DF-8C49-001E4FC686DA}`)])?     // IBufferByteAccess
+    let at = dll.bytes(8)
+    if dll.method(access, 3, at) < 0 || dll.method(buffer, 8, 4 * n) < 0 { fail "Windows OCR: no room for the picture" }                // Buffer, put_Length
+    dll.poke(dll.get64(at, 0), raw)
+    let bitmap = held.get(held.factory("Windows.Graphics.Imaging.SoftwareBitmap", `{DF0385DB-672F-4A9D-806E-C2442F343E86}`)?, 9, [buffer, 87, p.W, p.H])?   // CreateCopyFromBuffer, 87 is Bgra8
+    let engine = held.get(held.factory("Windows.Media.Ocr.OcrEngine", `{5BFFA85A-3384-3540-9940-699120D428A8}`)?, 10, [])?              // TryCreateFromUserProfileLanguages
+    let job = held.get(engine, 6, [bitmap])?                        // RecognizeAsync
+    let info = held.get(job, 0, [dll.guid(`{00000036-0000-0000-C000-000000000046}`)])?          // IAsyncInfo
+    let state = dll.bytes(4)
+    let end = now() + 30.0
+    while dll.method(info, 7, state) >= 0 && dll.get32(state, 0) == 0 && now() < end { sleep(0.002) }       // get_Status: 0 busy, 1 done
+    if dll.get32(state, 0) != 1 {
+        dll.method(info, 9)
+        fail "Windows OCR did not finish"
+    }
+    let lines = held.get(held.get(job, 8, [])?, 6, [])?             // GetResults, get_Lines
+    let mut out: [RedactLine] = []
+    for i in 0..redact_count(lines)? {
+        let line = held.get(lines, 6, [i])?                         // IVectorView: GetAt 6, get_Size 7
+        let words = held.get(line, 6, [])?
+        let mut l = RedactLine{text: redact_string(line, 7)?, left: math.inf(1), top: math.inf(1), right: 0.0, bottom: 0.0, words: []}
+        for k in 0..redact_count(words)? {
+            let r = dll.bytes(16)                                   // Rect: x, y, width, height, as f32
+            let word = held.get(words, 6, [k])?
+            if dll.method(word, 6, r) < 0 { fail "Windows OCR: a word without a place" }
+            push(l.words, RedactWord{text: redact_string(word, 7)?, left: dll.getF32(r, 0), right: dll.getF32(r, 0) + dll.getF32(r, 8)})
+            l.left = min(l.left, dll.getF32(r, 0))
+            l.top = min(l.top, dll.getF32(r, 4))
+            l.right = max(l.right, dll.getF32(r, 0) + dll.getF32(r, 8))
+            l.bottom = max(l.bottom, dll.getF32(r, 4) + dll.getF32(r, 12))
+        }
+        if math.isInf(l.left, 0) { fail "Windows OCR: a line without words" }
+        push(out, l)
+    }
+    out
+}
+
+fn redact_count(list: int) -> int! {
+    let b = dll.bytes(4)
+    let r = dll.method(list, 7, b)
+    if r < 0 { fail "Windows OCR: error {r}" }
+    dll.get32(b, 0)
+}
+
+fn redact_string(o: int, n: int) -> str! {
+    let b = dll.bytes(8)
+    let r = dll.method(o, n, b)
+    if r < 0 { fail "Windows OCR: error {r}" }
+    let s = dll.textAt(dll.of("combase.dll").call("WindowsGetStringRawBuffer", dll.get64(b, 0), nil))
+    dll.of("combase.dll").call("WindowsDeleteString", dll.get64(b, 0))
+    s
+}
+
+// Makes a picture twice as wide and swaps rows and columns, so twice is the whole job. Lanczos with the same rounding as Pillow, so that Windows reads the same as it did for Python.
+fn redact_wide(p: &camera.Picture) -> &camera.Picture {
+    let w = 2 * p.W
+    let h = p.H
+    let mut out = dll.bytes(3 * w * h)
+    let mut from: [int] = []
+    let mut weights: [[int]] = []
+    for x in 0..w {
+        let mid = (float(x) + 0.5) * 0.5
+        let a = max(0, int(mid - 3.0 + 0.5))
+        let b = min(p.W, int(mid + 3.0 + 0.5))
+        let mut k: [float] = []
+        for i in a..b { push(k, redact_lanczos(float(i) - mid + 0.5)) }
+        let all = sum(k)
+        push(from, a)
+        push(weights, map(k, fn(v: float) -> int { int(math.floor(v / all * 4194304.0 + 0.5)) }))     // 22 bits behind the point
+    }
+    parallel for y in 0..h {
+        for x in 0..w {
+            for c in 0..3 {
+                let mut s = 2097152
+                for i, k in weights[x] { s += k * int(p.Pix[3 * (y * p.W + from[x] + i) + c]) }
+                out[3 * (x * h + y) + c] = byte(max(0, min(255, s >> 22)))
+            }
+        }
+    }
+    &camera.Picture{W: h, H: w, Pix: out}
+}
+fn redact_lanczos(x: float) -> float {
+    if x == 0.0 { return 1.0 }
+    if x < -3.0 || x >= 3.0 { return 0.0 }
+    let a = x * math.pi
+    math.sin(a) / a * math.sin(a / 3.0) / (a / 3.0)
+}
+
+// Reads at twice the size (small text of programs), in tiles below the limit of the engine; the places are in points of p.
+fn redact_read(p: &camera.Picture) -> [RedactLine]! {
+    let tile = 1800
+    let step = 1400             // tiles overlap, for a line on the border
+    let mut out: [RedactLine] = []
+    let mut y = 0
+    while y < max(p.H - 400, 1) {
+        let mut x = 0
+        while x < max(p.W - 400, 1) {
+            for l in redact_ocr(redact_wide(redact_wide(p.cut(x, y, tile, tile))))? {
+                push(out, RedactLine{text: l.text, left: float(x) + l.left / 2.0, top: float(y) + l.top / 2.0, right: float(x) + l.right / 2.0, bottom: float(y) + l.bottom / 2.0, words: []})
+            }
+            x += step
+        }
+        y += step
+    }
+    out
+}
+// All text of a picture.
+fn redact_words(p: &camera.Picture) -> str! { strings.join(map(redact_read(p)?, fn(l: RedactLine) -> str { l.text }), " ") }
+
+fn redact_private(text: str) -> bool {
+    let bare = strings.replaceAll(text, " ", "")
+    redact_text(text) != text || redact_text(bare) != bare
+}
+
+// Every line of text that redact_text would change is blurred; an error means: do not use the picture.
+fn redact_picture(p: &camera.Picture) -> &camera.Picture! {
+    if p.W < 1 || p.H < 1 || len(p.Pix) != 3 * p.W * p.H { fail "this picture is damaged" }
+    let out = &camera.Picture{W: p.W, H: p.H, Pix: copy(p.Pix)}
+    for l in redact_read(p)? {
+        if !redact_private(l.text) { continue }
+        redact_blur(out, Area{left: max(int(l.left) - 6, 0), top: max(int(l.top) - 4, 0), right: min(int(l.right) + 6, p.W), bottom: min(int(l.bottom) + 4, p.H)})
+    }
+    out
+}
+
+// Pillow's GaussianBlur(14) of a piece of p: three times the average of 2 * 13.48 + 1 points, in both directions.
+fn redact_blur(p: &camera.Picture, a: Area) {
+    let w = a.right - a.left
+    let h = a.bottom - a.top
+    if w < 1 || h < 1 { return }
+    for i in 0..3 { for y in a.top..a.bottom { for c in 0..3 { redact_smear(mut p.Pix, 3 * (y * p.W + a.left) + c, 3, w) } } }
+    for i in 0..3 { for x in a.left..a.right { for c in 0..3 { redact_smear(mut p.Pix, 3 * (a.top * p.W + x) + c, 3 * p.W, h) } } }
+}
+let REDACT_WIDE = 13            // whole points on each side, and a part of the next one
+let REDACT_PART = 27.0 * (13.0 * 14.0 - 196.0) / (6.0 * (196.0 / 3.0 - 196.0))
+fn redact_smear(mut pix: [byte], at: int, step: int, n: int) {
+    let full = int(16777216.0 / (2.0 * (13.0 + REDACT_PART) + 1.0))
+    let part = (16777216 - 27 * full) / 2
+    let mut line: [int] = []
+    for i in 0..n { push(line, int(pix[at + i * step])) }
+    let get = fn(i: int) -> int { line[max(0, min(n - 1, i))] }
+    let mut sum = 0
+    for i in -REDACT_WIDE..REDACT_WIDE + 1 { sum += get(i) }
+    for i in 0..n {
+        pix[at + i * step] = byte((sum * full + (get(i - 14) + get(i + 14)) * part + 8388608) >> 24)
+        sum += get(i + 14) - get(i - 13)
+    }
+}
+
+// ---------- tests ----------
+test "redact: what goes and what stays" {
+    let out = redact_text("mail jan.peeters@example.com, IBAN BE68 5390 0754 7034, tel +32 470 12 34 56, password: hunter2, Kerkstraat 12")
+    for leak in ["jan.peeters", "5390", "470 12", "hunter2", "Kerkstraat"] { assert !strings.contains(out, leak) }
+    for x in [["(0470 12 34 56)", "0470"], ["0032470123456", "123456"], ["0032 470 12 34 56", "56"], ["nr 85073003328", "8507"], ["85.07.30-033.28", "033"], ["wachtwoord is Zomer2026", "Zomer"],
+              ["Password hunter2", "hunter"], ["pincode 4821", "4821"], ["code 482 913", "482"], ["Bearer abcDEF123456", "abcDEF"], ["wachtwoord: mijn geheim woord", "geheim"]] {
+        assert !strings.contains(redact_text(x[0]), x[1])
+    }
+    for ok in ["Claude Code session 3", "forgot password", "VS Code", "source code of the app", "product 12345678901", "QR code scannen", "button OK at (1920,179) size 1920x1080, 2 h 33 min, order 12 parts"] {
+        assert redact_text(ok) == ok
+    }
+    assert redact_text("paſſword: abcd") == "[secret]" && redact_text("aſ") == "aſ"
+}
+
+test "redact: a picture that cannot be read does not go out" {
+    for p in [&camera.Picture{W: 0, H: 0, Pix: []}, &camera.Picture{W: 9, H: 9, Pix: dll.bytes(9)}] {
+        let _, err = redact_picture(p)
+        assert err != nil
+    }
+    let empty = redact_picture(&camera.Picture{W: 60, H: 40, Pix: dll.bytes(7200)})?
+    assert empty.W == 60
+    assert redact_words(empty)? == ""
+}

@@ -1,0 +1,6 @@
+use "./pc.ratel"
+use "regex"
+// STUB. Group "talk" replaces this.
+let SESSION_TRIGGER = regex.new(`(?i)^\W*(?:(?:can you|could you|please|kan je|kun je|wil je)\s+)?(?:prompt|promt|pront)\w*\b|\b(?:prompt|promt|pront)\w*\b.*\b(?:session|sessie)\b`)
+let mut session_tell = fn(text: str) { }          // set by nova.ratel
+fn session_send(spoken: str) -> str { "" }

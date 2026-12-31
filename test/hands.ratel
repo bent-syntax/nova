@@ -1,0 +1,3 @@
+use "./redact.ratel"
+// STUB. Group "hands" replaces this. hands_main is its own process: nova.exe hands
+fn hands_main() -> ! { }

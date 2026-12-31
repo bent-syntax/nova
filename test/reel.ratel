@@ -1,0 +1,20 @@
+use "./face.ratel"
+use "./agent.ratel"
+use "regex"
+// STUB. Group "speech" replaces this.
+let REEL_LINK = regex.new("tiktok")
+fn reel_off() -> bool { flag_on("tiktok_off") }
+fn reel_set_off(off: bool) -> bool { flag_set("tiktok_off", off) }
+struct Reel { on: bool, last: float }
+fn new_reel(say: fn(str), free: fn() -> bool, quiet: fn() -> bool) -> &Reel { &Reel{on: false, last: 0.0} }
+impl Reel {
+    fn start(mut self) { }
+    fn phone(mut self, t: float, held: float) { }
+    fn seen(mut self, m: &json.Value) { }
+    fn ask(mut self, on: bool) { }
+    fn about(mut self, question: str) -> str { "" }                  // "": she did not watch anything just now
+    fn keep(mut self) -> bool { false }
+    fn shared(mut self, text: str, answer: fn(str)) -> bool { false }
+    fn show(mut self, pictures: [[byte]], heard: str) -> str { "" }
+    fn opinion(mut self, good: bool) -> bool { false }
+}

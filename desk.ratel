@@ -1,0 +1,441 @@
+// What is asked, what is running and who gets the answer. The microphone loop calls tick() about 12 times a second; nothing in here waits.
+use "./hearing.ratel"
+use "./agent.ratel"
+use "./link.ratel"
+use "./phone.ratel"
+use "./memory.ratel"
+use "./back.ratel"
+use "time"
+
+let mut sleeping = false            // the false sleep: dark screens, paused programs
+
+struct Held { text: str, until: float }
+struct Waiting { text: str, src: &Msg, clear: bool }
+
+struct Desk {
+    qid: &Why,                      // the question that the buttons on the phone answer; "" is none
+    held: &Held,                    // a risky request of somebody who was not recognised without doubt, waits for yes
+    last: str,                      // what Nova said
+    todo: [Waiting],                // src: nil for voice
+    job: &Job,
+    night: str,                     // "lights" or "dark": good night when the job is done
+    asked: bool,                    // a spoken question waits for yes or no
+    agent: &Agent,
+    goodnight: fn(bool) -> str,
+    before: str,                    // the last request, for "do that again"
+    back: &Back,                    // how the last action is taken back
+    doing: &Back,                   // the same for the job that runs
+    undone: float,                  // when something was taken back: what he asks next is what he meant
+    clocked: float,
+    news: &task.Queue<str>,         // things to tell when it is quiet
+}
+let DESK_NO_NEWS: [str] = []
+
+// "Doe dat nog eens"
+let AGAIN = regex.new(`(?:doe|do|probeer|try|zeg|herhaal|repeat)\s+(?:(?:dat|dit|het|that|it|this)\s*)?(?:nog (?:een|1) ?(?:keer|maal)|nog ?(?:eens|maals)|opnieuw|again|once more|one more time)|(?:nog (?:een|1) ?keer|nog ?eens|nog ?maals|opnieuw|again|once more|herhaal (?:dat|het)|repeat that|(?:hetzelfde|same)(?: nog (?:eens|een keer)| again)?)`)
+let GAME_OFF = regex.new(`(?:(?:zet|doe|schakel|stop|turn|switch|exit|leave|verlaat|ga uit|sluit|be[eë]indig|end|quit)\s+(?:(?:maar|met|de|the|off|uit)\s+)*(?:gaming|game|gamen|gamer)[ -]?(?:mode|modus)(?:\s+(?:maar\s+)?(?:uit|af|off))?|(?:gaming|game|gamen|gamer)[ -]?(?:mode|modus)\s+(?:mag |maar )*(?:uit|af|off|stop(?:pen)?))`)
+let GAME_ON = regex.new(`(?:zet|doe|schakel|turn|switch) (?:de |the )?(?:gaming|game|gamen|gamer)[ -]?(?:mode|modus)(?: maar)?`)      // "zet gaming mode" without uit
+let mut desk_game_off = fn() -> str { "" }              // set by nova.ratel
+// The time and the day, without the model: these must be there at once.
+let CLOCK_TIME = regex.new(`(?:(?:zeg|vertel|weet je|weet jij|kan je|kun je|can you|tell me|do you know) (?:me |mij |eens |zeggen )*)?(?:hoe ?laat (?:is|ist|het is|is het|is t|is het nu|het nu is|is het eigenlijk)|what(?: ?.?s| is)? (?:the )?time(?: is it| it is)?)(?: (?:nu|now|right now|please|alsjeblieft|precies|eigenlijk))*`)
+let CLOCK_DAY = regex.new(`(?:welke dag|wat voor dag|de hoeveelste|welke datum|what day|what date|what is the date|what s the date|whats the date)(?: (?:is|het|it|is it|is het|zijn we|vandaag|today|nu|now))*`)
+fn clock_route(t: str, at: time.Time) -> str {
+    if CLOCK_TIME.is(t) {
+        let m = at.minute()
+        return "Het is {at.hour()} uur{if_text(m > 0, " {m}")}."
+    }
+    if CLOCK_DAY.is(t) {
+        let days = ["zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"]
+        let months = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"]
+        return "Het is {days[int(at.weekday())]} {at.day()} {months[int(at.month()) - 1]}."
+    }
+    ""
+}
+// What speech recognition makes of "zet game mode uit" with noise around it (measured).
+let GAME_HEARD = regex.new(`(?:(?:zet|doe) )?(?:de )?(?:geen|game|gain|gem|gaan|kim|keem) (?:mode|modus|mod|moet) (?:maar )?uit`)
+fn game_off(t: str) -> bool { GAME_OFF.is(t) && !GAME_ON.is(t) || GAME_HEARD.is(t) }
+// "Stop" in these is not about what Nova is doing.
+fn stops_other(text: str) -> bool {
+    let t = polite(text)
+    LATER_STOP.is(t) || game_off(t)
+}
+
+fn new_desk(agent: &Agent, goodnight: fn(bool) -> str) -> &Desk {
+    &Desk{qid: &Why{text: ""}, held: nil, last: "", todo: [], job: nil, night: "", asked: false, agent: agent, goodnight: goodnight, before: "", back: nil, doing: nil, undone: 0.0, clocked: 0.0, news: task.newQueue(DESK_NO_NEWS)}
+}
+
+// A slower built-in command (Orca, a prompt for Claude Code) that runs beside the microphone loop.
+fn start_work(work: fn() -> str, req: str, src: &Msg) -> &Job {
+    let j = new_job(req, src)
+    task.start(fn() {
+        let mut said = "Dat is niet gelukt."
+        task.try(fn() { said = work() }) catch e { print("task failed:", e) }
+        if said == "\0" {                       // it was not about the plate in Orca: the agent gets it
+            j.not_mine = true
+            said = ""
+        }
+        j.finish(said)
+    })
+    j
+}
+
+fn polite(text: str) -> str { ROUTER_POLITE.sub(router_norm(text), "") }
+
+fn lights_done(text: str) -> bool {
+    router_lights(polite(text)) catch e {
+        print("lights:", e)
+        false
+    }
+}
+
+fn decide_route(text: str) -> Reply {
+    let mut r: Reply = Unknown
+    task.try(fn() {
+        if game_off(polite(text)) {
+            r = Say(desk_game_off())
+            return
+        }
+        let clock = clock_route(polite(text), time.now())
+        if clock != "" {
+            r = Say(clock)
+            return
+        }
+        let lamps = state_route(polite(text)) catch e {
+            print("lights:", e)
+            "De lampen antwoorden niet."
+        }
+        if lamps != "" {
+            r = Say(lamps)
+            return
+        }
+        r = later_route(text)
+        match r {
+            Unknown => { },
+            Say(t) => { return },
+            Later(f) => { return },
+        }
+        r = router_route(text) catch e {
+            print("error:", e)                  // the agent may still manage
+            Unknown
+        }
+    }) catch e { print("error:", e) }
+    r
+}
+
+fn same_voice(a: &Msg, b: &Msg) -> bool { (a == nil) == (b == nil) }
+
+// Nobody at the PC.
+fn gone() -> bool { sleeping || pc_locked() || away_idle() > 600.0 }
+
+impl Desk {
+    // Tells the user, there where the question came from.
+    fn answer(mut self, src: &Msg, text: str, confirm: bool) {
+        print("say:", text)
+        self.last = text
+        if text == "" {
+            if src != nil && src.phone { phone_send("none", "", "") }   // the app waits for an answer
+            screen.hide()
+            return
+        }
+        let state: str = if confirm { "listen" } else { "done" }
+        if !sleeping { screen.show(state, text, src == nil) }           // on the lock screen only what is said aloud, never WhatsApp
+        if confirm {
+            self.qid = &Why{text: pick(src == nil, "{time.now().unixNano()}.{random(1000000000)}", "")}     // a question on WhatsApp is not for the buttons
+            if self.qid.text != "" { face_follow.ask(text, self.qid.text) }
+        }
+        if src == nil {
+            self.asked = confirm
+            player.say(text, false)                                     // never says "ja" itself: the microphone hears it
+        } else if src.phone {
+            let kind: str = if confirm { "ask" } else { "say" }
+            let more: str = if confirm { " Zeg: ja, doe maar. Of nee." } else { "" }
+            phone_send(kind, text + more, src.text)
+        } else if src.open {
+            src.open = false
+            let more: str = if confirm { " Antwoord ja of nee." } else { "" }
+            link_done(src, text + more, confirm)
+        } else {
+            task.start(fn() { notify_send(text) })                      // that message already has its answer
+        }
+    }
+
+    fn stop(mut self, src: &Msg) {
+        let job = self.job
+        self.job = nil
+        self.night = ""
+        if job != nil {
+            self.agent.stop()
+            if job.src != nil && job.src != src { self.answer(job.src, "Gestopt.", false) }
+        }
+        self.held = nil
+        for w in self.todo { if w.src != nil { self.answer(w.src, "Gestopt.", false) } }
+        self.todo = []
+        screen.hide()
+    }
+
+    // The PC is locked and so is the phone that asks, or it was said to the PC itself: then anyone could be talking. WhatsApp only comes from an unlocked phone.
+    fn shut(self, src: &Msg) -> bool { (src == nil || src.locked) && pc_locked() }
+
+    // A new sentence from the microphone or from WhatsApp. clear: no doubt who said it.
+    fn hear(mut self, text: str, src: &Msg, clear: bool) {
+        if src == nil { face_follow.glad = GLAD.is(router_norm(text)) }
+        let job = self.job
+        let mine = job != nil && same_voice(job.src, src)
+        if says_stop(text) && !stops_other(text) {
+            self.stop(src)
+            if src != nil { self.answer(src, "Gestopt.", false) }
+            return
+        }
+        let held = self.held
+        if src == nil { self.held = nil }
+        if held != nil && src == nil && now() < held.until && (is_yes(text) || is_no(text)) {
+            self.qid = &Why{text: ""}
+            face_follow.answered()
+            if is_yes(text) && !self.shut(src) { self.run(held.text, nil, true) } else { self.answer(nil, "Oké, dan doe ik het niet.", false) }
+            return
+        }
+        if mine && job.question {                                       // only the one who was asked can say yes
+            let yes = is_yes(text)
+            self.qid = &Why{text: ""}
+            face_follow.answered()
+            if src != nil { job.src = src }
+            if !yes && !is_no(text) {                                   // something else: a fixed command runs right away, the rest goes to the model
+                let t = polite(text)
+                if (ROUTER_NIGHT.is(t) || ROUTER_SLEEP.is(t)) && !self.shut(src) {
+                    self.job = nil                                      // nobody is there to answer any more
+                    self.agent.stop()
+                }
+                self.run(text, src, clear)
+            }
+            job.reply(yes && !self.shut(src))                           // locked: a spoken yes could come from anyone
+            return
+        }
+        if job == nil && !strings.hasSuffix(self.last, "?") && !BACK.is(polite(text)) && (is_yes(text) || is_no(text)) {
+            self.answer(src, "Er stond geen vraag meer open.", false)
+            return
+        }
+        self.run(text, src, clear)
+    }
+
+    fn run(mut self, asked: str, src: &Msg, clear: bool) {
+        let again = self.before != "" && AGAIN.is(polite(asked))
+        let text: str = if again { self.before } else { asked }         // all rules below count again
+        if sleeping {
+            self.answer(src, pick(lights_done(text), "Oké.", `De laptop slaapt. Zeg of stuur "wake up" om hem wakker te maken.`), false)
+            return
+        }
+        if self.shut(src) && !ROUTER_NIGHT.is(router_norm(text)) {
+            let more: str = if src != nil { " Ontgrendel je telefoon en vraag het nog eens." } else { "" }
+            self.answer(src, pick(lights_done(text), "Oké.", "De pc is vergrendeld." + more), false)
+            return
+        }
+        if !clear && (RISKY.has(text) || SESSION_TRIGGER.has(text)) {
+            self.held = &Held{text: text, until: now() + 90.0}
+            let c = chars(strings.trim(text, " .!?"))
+            self.answer(src, "Ik ben niet helemaal zeker dat jij het bent. Mag ik dit doen: {strings.join(c[..min(160, len(c))], "")}?", true)
+            return
+        }
+        let t = polite(text)
+        if self.job == nil && self.take_back(t, src) { return }
+        if now() - self.undone < 60.0 {
+            self.undone = 0.0
+            mem_meant(text)
+        }
+        self.before = text
+        let routine = mem_routine(text)
+        let begin = back_start(text)
+        let mut work: fn() -> str = nil
+        if routine == nil { match decide_route(text) {
+            Say(said) => {
+                begin.done(true)
+                self.back = begin
+                self.agent.note(text, said, nil)
+                self.answer(src, pick(said == "" && src != nil, "Oké.", said), false)
+                return
+            },
+            Later(f) => { work = f },
+            Unknown => { },
+        } }
+        if self.job != nil {
+            if work == nil && self.job.src == src && self.agent.add(text) {
+                self.job.clear = self.job.clear && clear
+                screen.show("think", "Neem ik mee: " + text, false)
+                return
+            }
+            push(self.todo, Waiting{text: text, src: src, clear: clear})
+            if src == nil { screen.show("think", "Daarna: " + text, false) }
+            return
+        }
+        screen.show("think", text, false)
+        self.doing = nil
+        if work != nil {
+            self.job = start_work(work, text, src)
+        } else if routine != nil {
+            if state_needed(routine.steps) { state_keep(state_sleeps(routine.steps)) }
+            self.doing = begin
+            self.job = self.agent.routine(text, routine.steps, src)
+        } else {
+            self.doing = begin
+            let steps = router_ui(text)
+            self.job = if len(steps) > 0 { self.agent.direct(text, steps, src) } else { self.agent.ask(text, src) }
+        }
+        self.job.clear = clear
+    }
+
+    // "Draai dat terug". false: it is about something else, or there is nothing of Nova to take back.
+    fn take_back(mut self, t: str, src: &Msg) -> bool {
+        let short = BACK_SHORT.is(t)
+        let b = self.back
+        if !short && !BACK.is(t) || short && (b == nil || now() - b.at > 60.0) { return false }
+        if b == nil || now() - b.at > 1800.0 {
+            self.answer(src, "Ik weet niet wat ik moet terugdraaien.", false)
+            return true
+        }
+        self.back = nil
+        self.undone = now()
+        mem_wrong(b.req, "he took it back" + if_text(b.did != "", ": " + b.did))
+        if !b.deep {
+            let said = b.undo() catch e {
+                print("undo:", e)
+                "Terugdraaien is niet gelukt."
+            }
+            if said != "" {
+                self.agent.note(t, said, nil)
+                self.answer(src, said, false)
+                return true
+            }
+        }
+        screen.show("think", "Terugdraaien…", false)
+        self.doing = nil
+        self.job = self.agent.ask("Take back what you did last, for the request \"{b.req}\": put everything as it was before, and nothing more. " + if_text(b.did != "", "Done was: {b.did}. ") + "If it cannot be taken back, say that.", src)
+        true
+    }
+
+    // What has to happen at this time, and news. Once a second.
+    fn clock(mut self) {
+        if now() - self.clocked < 1.0 || self.asked || player.active() { return }
+        self.clocked = now()
+        let shut = sleeping || pc_locked()
+        let l = later_due(self.job != nil, shut)
+        if l != nil {
+            print("later:", l.act, l.text)
+            if l.act == "run" && now() - l.at < 3600.0 {
+                screen.show("think", l.text, false)
+                self.run(l.text, nil, true)
+                return
+            }
+            let said = later_text(*l)
+            if l.act == "call" { task.start(fn() {
+                let r = router_call(said)
+                if r != "Ik bel je." {                                  // the phone cannot be reached
+                    self.news.put(said)
+                    notify_send(said)
+                }
+            }) } else {
+                self.tell(said)
+                if l.act != "run" {                                     // it stays on the phone until OK
+                    phone_remind(said)
+                    if !phone_online() && !gone() { task.start(fn() { notify_send(said) }) }      // gone: tell did that already
+                }
+            }
+            return
+        }
+        if !sleeping && self.job == nil { self.tell(self.news.take() catch { return }) }
+    }
+    // Something that nobody asked for now. Nobody at the PC: on WhatsApp too.
+    fn tell(mut self, text: str) {
+        if gone() { task.start(fn() { notify_send(text) }) }
+        if sleeping { return }
+        print("tells:", text)
+        self.agent.note("(nobody asked)", text, nil)
+        if self.job == nil { screen.show("done", box_text(text, false), false) }
+        player.say(pick(pc_locked(), "Er is nieuws. Ik heb het op WhatsApp gezet.", text), false)
+    }
+
+    fn tick(mut self) {
+        self.clock()
+        while true {
+            let e = self.agent.events.take() catch { break }
+            self.event(e)
+        }
+        let job = self.job
+        if job == nil {
+            if len(self.todo) > 0 && !player.active() {
+                let w = self.todo[0]
+                self.todo = self.todo[1..]
+                self.run(w.text, w.src, w.clear)
+            }
+            return
+        }
+        if job.done.isSet() {
+            self.job = nil
+            if job.not_mine {                                           // Orca says that it was not about the plate
+                self.job = self.agent.ask(job.req, job.src)
+                self.job.clear = job.clear
+                return
+            }
+            let b = self.doing
+            self.doing = nil
+            if b != nil {
+                b.done(false)
+                b.did = job.did()
+                b.deep = job.deep()
+                if b.did != "" { self.back = b }
+            }
+            if FACE_FAILED.has(job.text) { mem_wrong(job.req, job.text) }
+            if job.text != "" { self.answer(job.src, job.text, false) } else if !job.said { self.answer(job.src, "", false) }
+            self.agent.note(job.req, job.text, job)
+            if job.text != "" && job.src == nil && now() - job.t0 > 45.0 { task.start(fn() { notify_send(job.text) }) }     // the user may have walked away
+            if self.night != "" {
+                let lights = self.night == "lights"
+                self.night = ""
+                (self.goodnight)(lights)
+            }
+        } else if now() > job.deadline {
+            self.job = nil
+            self.agent.stop()
+            self.answer(job.src, "Dat duurde te lang.", false)
+        } else if job.src == nil && !job.said && !job.question && !job.waited && now() - job.t0 > 5.0 {
+            job.waited = true
+            player.say("Momentje.", false)
+        }
+    }
+
+    // The agent says or asks something, or wants a fixed command done.
+    fn event(mut self, e: Event) {
+        if self.job == nil || e.job != self.job {                       // stopped meanwhile
+            if e.reply != nil { e.reply.put("\0") }
+            return
+        }
+        let t = router_norm(e.text)
+        if e.kind == "say" { self.answer(e.job.src, e.text, false) }
+        else if e.kind == "ask" { self.answer(e.job.src, e.text, true) }
+        else if SESSION_TRIGGER.has(e.text) { e.reply.put("\0") }       // only the user can send prompts to a coding session, not a web page through the model
+        else if ROUTER_NIGHT.is(t) || ROUTER_SLEEP.is(t) {
+            self.night = if ROUTER_NIGHT.is(t) { "lights" } else { "dark" }
+            e.reply.put("This starts as soon as you have finished. Answer only: ok")
+        } else {
+            match decide_route(e.text) {
+                Say(said) => e.reply.put(said),
+                Later(work) => {
+                    task.start(fn() {
+                        let mut said = "\0"
+                        task.try(fn() { said = work() }) catch x { print("error:", x) }
+                        e.reply.put(said)
+                    })
+                },
+                Unknown => e.reply.put("\0"),                           // None in Python: not a fixed command
+            }
+        }
+    }
+}
+
+test "desk: the time and the day at once" {
+    let at = time.date(2026, 12, 29, 23, 5, 0, 0, time.local)
+    for t in ["Hoe laat is het?", "hoe laat is het nu", "Weet je hoe laat het nu is?", "What time is it?", "what's the time", "Can you tell me what time it is?"] {
+        if clock_route(polite(t), at) != "Het is 23 uur 5." { print("not the time:", polite(t)) }
+        assert clock_route(polite(t), at) == "Het is 23 uur 5."
+    }
+    for t in ["Welke dag is het vandaag?", "de hoeveelste is het", "What day is it?"] { assert clock_route(polite(t), at) == "Het is dinsdag 29 december." }
+    for t in ["hoe laat is het in Tokio", "hoe laat gaat de bakker open", "hoe laat is mijn afspraak", "welke dag is mijn afspraak"] { assert clock_route(polite(t), at) == "" }
+}

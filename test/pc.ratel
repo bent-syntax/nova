@@ -1,0 +1,28 @@
+use "./base.ratel"
+// STUB: what others may use. Group "pc" replaces this.
+struct Placement { h: int, place: [byte], area: Area }
+let PC_ALIAS = {"rekenmachine": "calculator"}
+let PC_PRONOUNS = ["it", "dit", "dat", "het", "this", "that"]
+let PC_FOLDERS = {"downloads": "Downloads"}
+let PC_RUNS = [".exe"]
+let PC_OPENS = [".pdf"]
+fn pc_monitors() -> {int: Area} { {} }            // 1 laptop, 2 side, 3 main: the part without the task bar
+fn pc_exe(pid: int) -> str { "" }
+fn pc_windows() -> [Win] { pc_look() }
+fn pc_match(q: str) -> [Win] { [] }
+fn pc_close(q: str) -> bool { false }
+let mut fake_locked = false
+fn pc_locked() -> bool { fake_locked }
+fn pc_curtain() { }
+fn pc_move(q: str, display: int) -> bool { false }
+fn pc_key(keys: [int]) { }
+fn pc_nav(t: str) -> Reply { Unknown }
+fn pc_placements() -> [Placement] { [] }
+fn pc_place(saved: [Placement]) -> int { 0 }
+fn pc_freeze_apps() -> int { 0 }
+fn pc_thaw() -> int { 0 }
+fn pc_was_frozen() -> bool { false }              // frozen.json is there
+fn pc_where(h: int) -> Placement { Placement{h: h, place: [], area: Area{left: 0, top: 0, right: 9, bottom: 9}} }
+let mut pc_act = fn(name: str, words: [int]) -> int { 0 }
+let mut pc_look = fn() -> [Win] { [] }
+let mut back_fix: fn() -> ! = nil

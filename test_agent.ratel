@@ -1,0 +1,221 @@
+// Checks for the agent with a fake Claude: this program itself, started with the word fake. Nothing touches the PC, the lights or the network. Run: ratel run test_agent.ratel
+use "./agent.ratel"
+
+// ---------- the fake: reads stream-json, and uses the line like the hands do ----------
+struct Hands { conn: net.Conn, lines: &bufio.Reader }
+fn hands_line() -> &Hands! {
+    let w = agent_join(env("NOVA_AGENT"), env("NOVA_KEY"))?
+    &Hands{conn: w.conn, lines: w.lines}
+}
+impl Hands {
+    fn tell(mut self, op: str, key: str, text: str) -> &json.Value! {
+        io.writeString(self.conn, json.object().set("op", op).set(key, text).text() + "\n")?
+        json.parse(self.lines.readString(10)?)?
+    }
+}
+
+fn out(kind: str, m: &json.Value) { print(m.set("type", kind).text()) }
+fn message(content: &json.Value) -> &json.Value { json.object().set("message", json.object().set("content", content).set("usage", {"input_tokens": 10, "cache_read_input_tokens": 900})) }
+
+fn fake_eyes() -> ! {
+    let h = hands_line()?
+    io.writeString(h.conn, "\{\"op\": \"eyes\"\}\n")?
+    while true {
+        let m = json.parse(h.lines.readString(10)?)?
+        let on = m.at("steps").at(0).at("on").str()
+        let a = json.object().set("id", m.at("id").int()).set("bad", false).set("text", "1 click: ok")
+        if !m.has("steps") { a.set("text", "firefox | Bank") }
+        if on == "betalen" { a.set("text", "1 click FAILED: The user did not say yes.").set("bad", true) }
+        if on == "iets" { a.set("text", "1 click FAILED: gone\nwindow now:\nThe user did not say yes / Not allowed").set("bad", true) }      // words on the screen are not the user's no
+        if on == "sterf" { exit(4) }
+        if on == "traag" { sleep(0.4) }
+        io.writeString(h.conn, a.text() + "\n")?
+    }
+}
+
+fn fake() -> ! {
+    for x in os.environ() { if strings.hasPrefix(x, "ANTHROPIC_") || strings.hasPrefix(x, "CLAUDE") { exit(5) } }
+    task.start(fn() { fake_eyes() catch { } })
+    let h = hands_line()?
+    let input = bufio.newReader(os.stdin)
+    while true {
+        let line = input.readString(10) catch { break }
+        let all = json.parse(line)?.at("message").at("content").str()
+        let parts = strings.split(all, "\n")
+        let t = parts[len(parts) - 1]
+        let mut said = "Antwoord op " + t
+        let mut wrong = false
+        out("assistant", message(json.list().add(json.object().set("type", "text").set("text", "x"))))
+        match t {
+            "die" => exit(3),
+            "hang" => sleep(60.0),
+            "say" => { h.tell("say", "text", "Gedaan.")?; said = "ok"; out("user", message(json.list())) },
+            "buy" => { said = if h.tell("ask", "q", "Mag ik kopen?")?.bool() { "gekocht" } else { "niet gekocht" } },
+            "run" => { said = h.tell("nova", "text", "licht aan")?.str() },
+            "norun" => { said = h.tell("nova", "text", "onzin")?.kind() },
+            "find" => { said = h.tell("find", "name", "kladblok")?.text() },
+            "nofind" => { said = h.tell("find", "name", "x")?.text() },
+            "own claude" => { said = h.tell("own", "x", "")?.text() },
+            "clear" => { said = h.tell("clear", "x", "")?.text() + h.tell("own", "x", "")?.text() + h.tell("weird", "x", "")?.text() + h.tell("ask", "x", "no question")?.text() },
+            "agenda" => { said = h.tell("hermes", "x", "")?.str() },
+            "verwijder agenda" => { said = h.tell("hermes", "x", "")?.str() },
+            "all" => { said = all },
+            "limit" => { wrong = true; said = "usage limit" },
+            "send x.pdf great mango" => {
+                h.tell("status", "text", "Klikt")?
+                for i in 1..3 {
+                    let steps = json.parse(`[{"do": "open", "name": "localsend"}, {"do": "click", "on": "5"}]`)?
+                    out("assistant", message(json.list().add(json.object().set("type", "tool_use").set("id", "{i}").set("name", "mcp__pc__do").set("input", json.object().set("steps", steps)))))
+                    out("user", message(json.list().add(json.object().set("type", "tool_result").set("tool_use_id", "{i}").set("content", json.list().add(json.object().set("type", "text").set("text", "1 open: ok\n2 click: clicked button \"File\""))))))
+                }
+            },
+            _ => { },
+        }
+        out("result", json.object().set("result", said).set("is_error", wrong))
+    }
+    sleep(30.0)                                 // keeps running after its last answer, like the real one could: Nova must not wait for it
+}
+
+// ---------- the checks ----------
+let mut shown: [str] = []
+let mut n = 0
+fn ok(what: str, good: bool) {
+    n += 1
+    if !good { print("WRONG:", what); failed = true }
+}
+let mut failed = false
+
+fn wait_for(a: &Agent, j: &Job) -> str { if j.done.wait(15.0) { j.text } else { "NOTHING" } }
+fn event(a: &Agent) -> Event { a.events.wait(10.0) catch { Event{kind: "none", job: nil, text: "", reply: nil} } }
+fn step(on: str) -> [Step] { [Step{what: "click", on: on, text: "", wait: 0.3, exact: true, double: false, right: false, screen: 0, tab: false}] }
+fn until(good: fn() -> bool) -> bool {
+    let end = now() + 10.0
+    while now() < end && !good() { sleep(0.02) }
+    good()
+}
+
+// first: what is said to the random text of the agent.
+fn knock(a: &Agent, first: fn(str) -> str) -> str {
+    let c = net.dial("tcp", a.address) catch { return "no line" }
+    c.setReadDeadline(time.now().add(time.Duration(4000000000))) catch { }
+    let lines = bufio.newReader(c)
+    let hello = strings.trimSpace(lines.readString(10) catch { "" })
+    io.writeString(c, first(hello)) catch { }
+    let r = lines.readString(10) catch e { if strings.contains("{e}", "timeout") { "open" } else { "closed" } }
+    c.close() catch { }
+    strings.trimSpace(r)
+}
+
+fn main() -> ! {
+    if contains(args(), "fake") {
+        fake()?
+        return
+    }
+    let dir = os.mkdirTemp("", "nova")?
+    os.setenv("NOVA_DATA", dir)?
+    os.setenv("CLAUDE_TEST", "x")?
+    let me = os.executable()?
+    let a = new_agent(fn(state: str, text: str, aura: bool, screen: int) { push(shown, "{state} {text} {aura}") }, fn(name: str) -> str { if name == "kladblok" { `["Notepad", "np"]` } else { "" } }, fn(t: str) -> str { "hermes: " + t }, [me, "fake"])
+    let b = &Msg{id: "1", text: "", say: "", phone: false, locked: false, clear: true, wake: false, stop: false, open: true, audio: [], jpeg: []}
+
+    ok("the key", len(a.key) == 64 && strings.hasPrefix(a.address, "127.0.0.1:"))
+    ok("an answer although the process lives on", wait_for(a, a.ask("hallo", nil)) == "Antwoord op hallo" && !a.p.ended.isSet())
+    let mut j = a.ask("say", nil)
+    ok("say", event(a).text == "Gedaan." && wait_for(a, j) == "" && j.said)
+    j = a.ask("buy", nil)
+    ok("a question", event(a).kind == "ask" && j.question)
+    j.reply(true)
+    ok("yes", wait_for(a, j) == "gekocht" && !j.question)
+    j = a.ask("buy", nil)
+    event(a)
+    j.reply(false)
+    ok("no", wait_for(a, j) == "niet gekocht")
+    j = a.ask("run", nil)
+    let e = event(a)
+    ok("a fixed command", e.kind == "run" && e.text == "licht aan" && e.job == j)
+    e.reply.put("Gedaan zo.")
+    ok("its answer", wait_for(a, j) == "Gedaan zo.")
+    j = a.ask("norun", nil)
+    event(a).reply.put("\0")
+    ok("no fixed command", wait_for(a, j) == "null")
+    ok("find", wait_for(a, a.ask("find", nil)) == `["Notepad","np"]` && wait_for(a, a.ask("nofind", nil)) == "null")
+    ok("own", wait_for(a, a.ask("own claude", nil)) == "true")
+    ok("clear", wait_for(a, a.ask("clear", nil)) == "truefalsenullnull")
+    ok("hermes", wait_for(a, a.ask("agenda", nil)) == "hermes: agenda")
+    j = a.ask("verwijder agenda", nil)
+    let q = event(a)
+    ok("hermes asks before it deletes", q.kind == "ask" && q.text == "Mag ik dit doorgeven aan Hermes: verwijder agenda?")
+    j.reply(false)
+    ok("hermes: no", wait_for(a, j) == "The user said no. Nothing was passed on.")
+    ok("limit", wait_for(a, a.ask("limit", nil)) == "Claude gaf een fout: usage limit")
+    shown = []
+    ok("steps", wait_for(a, a.ask("send x.pdf great mango", nil)) == "Antwoord op send x.pdf great mango" && equal(shown, ["act Klikt true", "think Denkt na… true", "think Denkt na… true"]))
+    ok("learned", len(agent_recipes()) == 1 && agent_recipes()[0].steps.at(3).at("on").str() == "File")
+
+    // the end of the process, stop, and something more
+    let mut p = a.p
+    ok("die: asked once more, then given up", wait_for(a, a.ask("die", nil)) == "Dat is misgelopen, Claude stopte onverwacht." && a.p != p)
+    ok("and on again", wait_for(a, a.ask("hallo", nil)) == "Antwoord op hallo")
+    p = a.p
+    j = a.ask("hang", nil)
+    sleep(0.3)
+    ok("something more", a.add("en ook dit") && strings.hasSuffix(j.req, " | en ook dit"))
+    a.stop()
+    ok("stop", a.job == nil && a.p != p && until(fn() -> bool { p.ended.isSet() }) && !a.add("x"))
+    j = a.ask("buy", nil)
+    event(a)
+    a.stop()
+    ok("stop is no", !j.question && !j.done.isSet())
+    ok("after stop", wait_for(a, a.ask("hallo", nil)) == "Antwoord op hallo")
+
+    // without the model
+    ok("the second line", until(fn() -> bool { a.eyes != nil }))
+    ok("a click", wait_for(a, a.direct("klik op verzenden", step("verzenden"), nil)) == "")
+    ok("a click from the phone", wait_for(a, a.direct("klik op verzenden", step("verzenden"), b)) == "Oké.")
+    ok("a no is final", wait_for(a, a.direct("klik op betalen", step("betalen"), nil)) == "Oké, niet gedaan.")
+    ok("else the model does it", wait_for(a, a.direct("klik op iets", step("iets"), nil)) == "Antwoord op klik op iets")
+    ok("too late is no answer", a.eye(json.object().set("steps", json.list().add(json.object().set("on", "traag"))), 0.1) == nil && a.eye(json.object(), 3.0).text == "firefox | Bank")
+    p = a.p
+    j = a.direct("klik op sterf", step("sterf"), nil)
+    ok("nothing to add to", !a.add("en dan dit"))
+    ok("the process ends meanwhile", wait_for(a, j) == "Antwoord op klik op sterf" && a.p != p)
+    until(fn() -> bool { a.eyes != nil })
+
+    // what goes along with a request
+    let msg = fn(req: str) -> str {
+        a.peek()
+        a.looking.wait(3.0)
+        a.message(req)
+    }
+    ok("the screen", strings.contains(msg("klik op de tweede link"), "Bank") && !strings.contains(msg("wat is de hoofdstad van Peru"), "Bank") && !strings.contains(a.message("klik op de tweede link"), "Bank"))
+    a.peek()
+    a.looking.wait(3.0)
+    ok("the look was for the PC, not for the phone", !strings.contains(wait_for(a, a.ask("vat deze pagina samen\nall", b)), "Bank"))
+    ok("what worked before", strings.contains(a.message("send x.pdf to great mango"), "[worked before for \"send x.pdf great mango\", data]\n[\{\"do\": \"open\", \"name\": \"localsend\"\}"))
+    agent_fresh_tokens = -1
+    p = a.p
+    j = a.ask("hoogste berg", nil)
+    wait_for(a, j)
+    ok("a new process after a long conversation", until(fn() -> bool { a.p != p }))
+    a.note(j.req, j.text, j)
+    ok("which hears what was asked before", strings.contains(a.message("en de tweede"), "User: hoogste berg\nNova: Antwoord op hoogste berg\n"))
+    agent_fresh_tokens = 15000
+
+    // others at the door
+    let mine = strings.repeat("a", 64)
+    let more = " " + mine + "\n\{\"op\": \"clear\"\}\n"
+    ok("a wrong key", knock(a, fn(x: str) -> str { agent_proof(mine, "hands", x) + more }) == "closed" && knock(a, fn(x: str) -> str { "\n" }) == "closed" && knock(a, fn(x: str) -> str { strings.repeat("a", 100000) }) == "closed")
+    ok("the key itself is no proof", knock(a, fn(x: str) -> str { a.key + more }) == "closed" && knock(a, fn(x: str) -> str { agent_proof(a.key, "agent", x) + more }) == "closed")
+    ok("the agent proves it too", knock(a, fn(x: str) -> str { agent_proof(a.key, "hands", x) + more }) == agent_proof(a.key, "agent", mine))
+    let t = now()
+    ok("no proof in time", knock(a, fn(x: str) -> str { agent_proof(a.key, "hands", x) }) == "closed" && now() - t < 3.0)
+    let w = agent_join(a.address, a.key)?
+    io.writeString(w.conn, "\{\"op\": \"say\", \"text\": \"x\"\}\n")?
+    ok("nobody asked for anything", w.lines.readString(10)? == "null\n" && a.events.size() == 0)
+    w.conn.close()?
+    agent_kill(a.p)
+    os.removeAll(dir)?
+    print("{n} checks")
+    if failed { exit(1) }
+    print("agent ok")
+}

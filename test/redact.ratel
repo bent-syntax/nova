@@ -1,0 +1,5 @@
+use "./base.ratel"
+use "camera"
+// STUB. Group "hands" replaces this.
+fn redact_text(text: str) -> str { text }
+fn redact_picture(p: &camera.Picture) -> &camera.Picture! { p }     // every line of text that redact_text would change is blurred; an error means: do not use the picture

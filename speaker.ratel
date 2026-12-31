@@ -1,0 +1,1527 @@
+// Whose voice is it? Training, the check on every command, and the unlock proof: random words + voice + phone near the PC.
+// Everything stays on this PC. Only number vectors of the voice are kept (voiceid\profile.bin, encrypted for this Windows account), never recordings.
+// An error never means yes: speaker_check and speaker_live fail (that is: not the user); speaker_pin, speaker_prove and the phone say no.
+use "./base.ratel"
+use "archive/zip"
+use "bytes"
+use "crypto/rand"
+use "crypto/sha256"
+use "dll"
+use "encoding/binary"
+use "encoding/hex"
+use "io"
+use "json"
+use "math"
+use "math/big"
+use "math/bits"
+use "model"
+use "os"
+use "path/filepath"
+use "regex"
+use "runtime"
+use "slices"
+use "strings"
+use "sync"
+use "task"
+use "time"
+
+let SPEAKER_SR = 16000
+let SPEAKER_SHA = "dcc8131ff24d9d35238b168036b17743feb45e56d69fe0e628cb079a89eadcaf"
+let SPEAKER_VAD = `models\silero_vad_v6.onnx`
+
+struct Heard { score: float, sec: float }
+struct Proof { ok: bool, why: str }
+struct Listened { text: str, audio: [f32] }                          // audio is empty when nobody said anything
+struct Trainer { say: fn(str), show: fn(str), listen: fn(str, str) -> Listened }     // listen(language, hint)
+
+let mut speaker_me: &Voice = nil                                    // nil: no voice trained, everybody may talk (but not when speaker_broken)
+let mut speaker_broken = false                                      // the profile or the model is damaged: obey nobody
+let mut speaker_mic = ""                                            // name of the microphone in use, set by sound.ratel: each one sounds different
+
+fn speaker_file(name: str) -> str { home(filepath.join("voiceid", name)) }
+fn speaker_ready() -> bool { speaker_me != nil && !speaker_broken }
+
+// f with the lock; a crash in f lets go of it too.
+fn speaker_locked(lock: &sync.Mutex, f: fn() -> !) -> ! {
+    lock.lock()
+    let mut bad = ""
+    task.try(fn() { f() catch err { bad = "{err}" } }) catch err { bad = "{err}" }
+    lock.unlock()
+    if bad != "" { fail bad }
+}
+
+// ---------- kept encrypted ----------
+
+// Windows encrypts it with a key of this account: useless on another PC, for another user, or on a disk that was taken out.
+fn speaker_dpapi(name: str, data: [byte]) -> [byte]! {
+    if len(data) == 0 { fail "this file is empty" }
+    let a = dll.bytes(16)                                           // DATA_BLOB: size at 0, address at 8
+    let b = dll.bytes(16)
+    dll.put32(a, 0, len(data))
+    dll.put64(a, 8, dll.address(data))
+    let done = dll.of("crypt32.dll").call(name, a, nil, nil, nil, nil, 1, b)     // 1: never a window
+    dll.keep(data)
+    if dll.i32(done) == 0 { fail "this file is damaged or belongs to another account" }
+    let out = dll.peek(dll.get64(b, 8), dll.u32(dll.get32(b, 0)))
+    dll.of("kernel32.dll").call("LocalFree", dll.get64(b, 8))
+    out
+}
+
+// A list of numpy: numbers (f) or texts (s); the other one is empty.
+struct SpeakerArray { shape: [int], f: [f32], s: [str] }
+
+fn speaker_npy(a: SpeakerArray) -> [byte] {                         // texts are only "nl" and "2026-12-29": no letters above 127
+    let mut wide = 1
+    for t in a.s { wide = max(wide, len(t)) }
+    let kind: str = if len(a.s) > 0 { "<U{wide}" } else { "<f4" }
+    let mut shape = "{a.shape[0]},"
+    for n in a.shape[1..] { shape += " {n}," }
+    if len(a.shape) > 1 { shape = strings.trimSuffix(shape, ",") }
+    let mut head = `{'descr': '` + kind + `', 'fortran_order': False, 'shape': (` + shape + `), }`
+    while (len(head) + 11) % 64 != 0 { head += " " }
+    let mut out: [byte] = [0x93]
+    out = slices.concat(out, bytes("NUMPY"), dll.bytes(4), bytes(head + "\n"))
+    out[6] = 1                                                      // version 1.0, then the length of the text
+    dll.put16(out, 8, len(head) + 1)
+    for x in a.f { out = binary.littleEndian.appendUint32(out, math.float32bits(x)) }
+    for t in a.s {
+        for i in 0..wide {
+            let c: u32 = if i < len(t) { u32(bytes(t)[i]) } else { 0 }
+            out = binary.littleEndian.appendUint32(out, c)
+        }
+    }
+    out
+}
+
+fn speaker_read_npy(b: [byte]) -> SpeakerArray! {
+    if len(b) < 10 || str(b[1..6]) != "NUMPY" || b[6] != 1 { fail "this is not a list that Nova wrote" }
+    let start = 10 + int(binary.littleEndian.uint16(b[8..]))
+    if len(b) < start { fail "this list is too short" }
+    let m = regex.new(`'descr': '<(f4|f8|U(\d+))', 'fortran_order': False, 'shape': \(([\d, ]*)\)`).first(str(b[10..start]))
+    if m == nil { fail "this list has another shape than Nova writes" }
+    let mut a = SpeakerArray{shape: [], f: [], s: []}
+    let mut n = 1
+    for p in strings.split(m.group(3), ",") {
+        if strings.trimSpace(p) == "" { continue }
+        let k = parse_int(strings.trimSpace(p))?
+        if k > 1000000 { fail "this list is too big" }
+        push(a.shape, k)
+        n *= k
+    }
+    let rest = b[start..]
+    let kind = m.group(1)
+    let wide: int = if kind == "f4" { 4 } else if kind == "f8" { 8 } else { 4 * parse_int(m.group(2))? }
+    if wide == 0 || n < 0 || n > len(rest) || len(rest) != n * wide { fail "this list is damaged" }
+    for i in 0..n {
+        let p = rest[i * wide..(i + 1) * wide]
+        if kind == "f4" { push(a.f, f32(dll.getF32(p, 0))) }
+        else if kind == "f8" { push(a.f, f32(dll.getF64(p, 0))) }
+        else {
+            let mut t: [byte] = []
+            for k in 0..wide / 4 {
+                let c = dll.get32(p, 4 * k)
+                if c < 0 || c > 127 { fail "a strange letter in this list" }
+                if c != 0 { push(t, byte(c)) }
+            }
+            push(a.s, str(t))
+        }
+    }
+    a
+}
+
+// Encrypted; inside is the file that numpy's savez writes.
+fn speaker_keep_all(path: str, lists: {str: SpeakerArray}) -> ! {
+    let mut b = &bytes.Buffer{}
+    let z = zip.newWriter(b)
+    for name in keys(lists) {
+        let w = z.createHeader(&zip.FileHeader{Name: name + ".npy", Method: zip.Store})?
+        w.write(speaker_npy(lists[name]))?
+    }
+    z.close()?
+    os.writeFile(path + ".tmp", speaker_dpapi("CryptProtectData", b.bytes())?, 384)?
+    os.rename(path + ".tmp", path)?
+}
+
+fn speaker_npz(data: [byte]) -> {str: SpeakerArray}! {
+    let z = zip.newReader(bytes.newReader(data), i64(len(data)))?
+    let mut out: {str: SpeakerArray} = {}
+    for f in z.file {
+        let r = f.open()?
+        let b = io.readAll(r)?                                      // checks the sum of the file too
+        r.close()?
+        out[strings.trimSuffix(f.name, ".npy")] = speaker_read_npy(b)?
+    }
+    out
+}
+fn speaker_kept_all(path: str) -> {str: SpeakerArray}! { speaker_npz(speaker_dpapi("CryptUnprotectData", os.readFile(path)?)?)? }
+
+fn speaker_keep(path: str, lists: {str: [f32]}, shapes: {str: [int]}) -> ! {
+    let mut all: {str: SpeakerArray} = {}
+    for name, f in lists {
+        let shape: [int] = if has(shapes, name) { shapes[name] } else { [len(f)] }
+        all[name] = SpeakerArray{shape: shape, f: f, s: []}
+    }
+    speaker_keep_all(path, all)?
+}
+fn speaker_kept(path: str) -> {str: [f32]}! {
+    let mut out: {str: [f32]} = {}
+    for name, a in speaker_kept_all(path)? { out[name] = a.f }
+    out
+}
+
+// ---------- voice to numbers ----------
+let mut speaker_model: &model.Model = nil
+let mut speaker_vad: &model.Model = nil
+let mut speaker_lock = &sync.Mutex{}                                // for the two models
+let mut speaker_busy = &sync.Mutex{}                                // one voice at a time
+let mut speaker_done: {str: [float]} = {}                           // sound -> its numbers: what was worked out while somebody was still talking is not done again
+let mut speaker_order: [str] = []
+
+fn speaker_open_net() -> &model.Model! {
+    speaker_locked(speaker_lock, fn() -> ! {
+        if speaker_model != nil { return }
+        let data = os.readFile(speaker_file("redimnet2-b6.onnx"))?
+        let h = sha256.sum256(data)
+        if hex.encodeToString(h[..]) != SPEAKER_SHA { fail "the voice model file was changed" }
+        speaker_model = model.load(data, 4)?
+    })?
+    speaker_model
+}
+
+// Loads the model now, not at the first command. When that fails and a voice was trained, nobody is obeyed any more.
+fn speaker_net() -> ! {
+    speaker_open_net() catch err {
+        if speaker_me != nil { speaker_broken = true }
+        fail "{err}"
+    }
+}
+
+fn speaker_open_vad() -> &model.Model! {
+    speaker_locked(speaker_lock, fn() -> ! { if speaker_vad == nil { speaker_vad = model.open(home(SPEAKER_VAD), 1)? } })?
+    speaker_vad
+}
+
+struct SpeakerPiece { start: int, end: int }
+
+// get_speech_timestamps of faster-whisper with min_silence_duration_ms=200 and speech_pad_ms=60: threshold .5, end below .35, no longest piece (so its rules for that are not here).
+fn speaker_pieces(audio: [f32]) -> [SpeakerPiece]! {
+    let m = speaker_open_vad()?
+    let n = len(audio) / 512 + 1                                    // always something added, up to a whole block
+    let mut x = slices.concat(slices.repeat([f32(0.0)], 64), audio, slices.repeat([f32(0.0)], n * 512 - len(audio)))
+    for i in len(x) - 64..len(x) { x[i] = 0.0 }                     // faster-whisper wipes the end of the last block by accident; the same here, so that the pieces are the same
+    let mut frames: [f32] = []
+    for i in 0..n { for v in x[i * 512..i * 512 + 576] { push(frames, v) } }     // every block with the last 64 numbers of the one before
+    let zero = slices.repeat([f32(0.0)], 128)
+    let p = m.run(model.floats(frames, n, 576), model.floats(zero, 1, 1, 128), model.floats(zero, 1, 1, 128))?[0].f
+    if len(p) != n { fail "the model for speech gave {len(p)} answers for {n} blocks" }
+    let mut out: [SpeakerPiece] = []
+    let mut start = -1
+    let mut stop = 0
+    for i in 0..n {
+        if p[i] >= 0.5 {
+            stop = 0
+            if start < 0 { start = 512 * i }
+        } else if p[i] < 0.35 && start >= 0 {
+            if stop == 0 { stop = 512 * i }
+            if 512 * i - stop >= 3200 {
+                push(out, SpeakerPiece{start: start, end: stop})
+                start = -1
+                stop = 0
+            }
+        }
+    }
+    if start >= 0 && start < len(audio) { push(out, SpeakerPiece{start: start, end: len(audio)}) }
+    for i in 0..len(out) {                                          // 60 ms more on both sides, or half of the silence between two
+        if i == 0 { out[0].start = max(0, out[0].start - 960) }
+        if i == len(out) - 1 { out[i].end = min(len(audio), out[i].end + 960) }
+        else {
+            let gap = out[i + 1].start - out[i].end
+            let pad: int = if gap < 1920 { gap / 2 } else { 960 }
+            out[i].end += pad
+            out[i + 1].start -= pad
+        }
+    }
+    out
+}
+
+// Only the parts where somebody talks. The tests put a fake in speaker_speech_by.
+fn speaker_speech(audio: [f32]) -> [f32]! { speaker_speech_by(audio)? }
+let mut speaker_speech_by = fn(audio: [f32]) -> [f32]! { speaker_speech_real(audio)? }
+fn speaker_speech_real(audio: [f32]) -> [f32]! {
+    let mut out: [f32] = []
+    for p in speaker_pieces(audio)? { for v in audio[p.start..p.end] { push(out, v) } }
+    out
+}
+
+fn speaker_embed(x: [f32]) -> [float]! { speaker_embed_by(x)? }
+let mut speaker_embed_by = fn(x: [f32]) -> [float]! { speaker_embed_real(x)? }
+fn speaker_embed_real(x: [f32]) -> [float]! {
+    let m = speaker_open_net()?
+    let mut raw: [byte] = []
+    for v in x { raw = binary.littleEndian.appendUint32(raw, math.float32bits(v)) }
+    let h = sha256.sum256(raw)
+    let k = str(h[..])
+    let mut e: [float] = []
+    speaker_locked(speaker_busy, fn() -> ! {
+        if !has(speaker_done, k) {
+            let out = m.run(model.floats(x, 1, len(x)))?
+            speaker_done[k] = speaker_unit(map(out[0].f, fn(v: f32) -> float { float(v) }))
+            push(speaker_order, k)
+            if len(speaker_order) > 200 {
+                delete(speaker_done, speaker_order[0])
+                speaker_order = speaker_order[1..]
+            }
+        }
+        e = speaker_done[k]
+    })?
+    e
+}
+
+// Pieces of 1.5 s, one every .75 s, or every 1.5 s in a long sentence. They keep their place when the sentence grows; the last one ends where the speech ends.
+fn speaker_starts(size: int) -> [int] {
+    let n = 24000
+    let mut hop = 12000
+    let mut out: [int] = []
+    if size < 36000 { return out }
+    if size - n > 6 * hop { hop = n }                               // never more than a piece, or somebody else could talk in between unheard
+    let mut a = 0
+    while a < size - n {
+        push(out, a)
+        a += hop
+    }
+    push(out, size - n)
+    out
+}
+fn speaker_windows(x: [f32]) -> [[f32]] { map(speaker_starts(len(x)), fn(a: int) -> [f32] { x[a..a + 24000] }) }
+
+// While somebody still talks: do the work for speaker_check that will not change any more.
+fn speaker_ahead(audio: [f32]) { speaker_ahead_try(audio) catch err { print("ahead:", err) } }     // only lost time: the check itself comes later
+fn speaker_ahead_try(audio: [f32]) -> ! {
+    if !speaker_ready() { return }
+    let x = speaker_speech(audio)?
+    if len(x) >= SPEAKER_COMMAND * SPEAKER_SR { speaker_embed(x[..SPEAKER_COMMAND * SPEAKER_SR])? }
+    let w = speaker_windows(x)
+    if len(w) > 0 { for p in w[..len(w) - 1] { speaker_embed(p)? } }
+}
+
+fn speaker_unit(v: [float]) -> [float] {
+    let mut n = 0.0
+    for x in v { n += x * x }
+    n = math.sqrt(n)
+    map(v, fn(x: float) -> float { x / n })
+}
+fn speaker_add(a: [float], b: [float]) -> [float] {
+    let mut out = copy(a)
+    for i, x in b { out[i] += x }
+    out
+}
+
+// As in numpy: between the two nearest ones.
+fn speaker_percentile(xs: [float], p: float) -> float {
+    let s = sort(xs)
+    let at = p / 100.0 * float(len(s) - 1)
+    let i = int(math.floor(at))
+    if i + 1 >= len(s) { return s[len(s) - 1] }
+    s[i] + (s[i + 1] - s[i]) * (at - float(i))
+}
+
+// The trained voice: one average for Dutch and one for English, and the limits measured against about 1000 strangers.
+// Measured with 56 public speakers, room echo and noise added: at cmd 1 in 100 strangers passes and the owner is refused 4-6 % (12 % at 1 s);
+// at strict 1 in 1000 passes and the owner is refused 6-8 %. The floors keep a lucky draw of strangers from giving a loose limit.
+struct Voice { e: [[float]], lang: [str], day: [str], c: [[float]], near: float, cmd: float, strict: float }
+
+fn new_voice(e: [[float]], lang: [str], day: [str]) -> &Voice! {
+    if len(e) == 0 || len(lang) != len(e) || len(day) != len(e) { fail "the voice profile is damaged" }
+    let size = len(e[0])
+    let mut sums: {str: [float]} = {}
+    for i, x in e {
+        if len(x) != size { fail "the voice profile is damaged" }
+        sums[lang[i]] = if has(sums, lang[i]) { speaker_add(sums[lang[i]], x) } else { x }
+    }
+    let c = map(keys(sums), fn(l: str) -> [float] { speaker_unit(sums[l]) })
+    let s = speaker_read_npy(os.readFile(speaker_file("strangers.npy"))?)?
+    if len(s.shape) != 2 || s.shape[1] != size || s.shape[0] < 2 { fail "strangers.npy was changed" }
+    let mut strangers: [float] = []
+    for i in 0..s.shape[0] {
+        let mut best = -9.0
+        for v in c {
+            let mut dot = 0.0
+            for k in 0..size { dot += v[k] * float(s.f[i * size + k]) }
+            best = max(best, dot)
+        }
+        if best != best { fail "the voice profile or strangers.npy is damaged" }     // not a number
+        push(strangers, best)
+    }
+    &Voice{e: e, lang: lang, day: day, c: c, near: speaker_percentile(strangers, 98.4) + 0.1,     // stricter for an owner whose voice many strangers resemble
+        cmd: max(0.55, speaker_percentile(strangers, 99.0)), strict: max(0.63, speaker_percentile(strangers, 99.9))}
+}
+
+impl Voice {
+    // For the unlock proof; everybody scores lower on a short sentence, strangers too.
+    fn part(self, sec: float) -> float { self.cmd - 0.04 * min(2.0, max(0.0, 3.0 - sec)) }
+
+    // For commands. The owner really scores .41-.55 on "hey nova, ja" (log of 2026-12-23) and was refused. Of about 1000 strangers 0.2 % reach .50 and 1.6 % reach .40.
+    fn limit(self, sec: float) -> float {
+        let less: float = if sec >= SPEAKER_LONG { 0.05 } else { 0.05 * min(2.0, max(0.0, 3.0 - sec)) }
+        max(self.cmd - 0.05, self.near) - less
+    }
+
+    fn score(self, e: [float]) -> float {
+        let mut best = -1.0
+        for c in self.c {
+            let mut dot = 0.0
+            for i, x in c { dot += x * e[i] }
+            if dot > best { best = dot }                            // what is not a number never is
+        }
+        best
+    }
+
+    fn save(self) -> ! {
+        let mut f: [f32] = []
+        for x in self.e { for v in x { push(f, f32(v)) } }
+        speaker_keep_all(speaker_file("profile.bin"), {
+            "e": SpeakerArray{shape: [len(self.e), len(self.e[0])], f: f, s: []},
+            "lang": SpeakerArray{shape: [len(self.lang)], f: [], s: self.lang},
+            "day": SpeakerArray{shape: [len(self.day)], f: [], s: self.day}})?
+    }
+}
+
+// speaker_me = nil: no voice trained, everybody may talk. A file that cannot be read fails and leaves speaker_me as it was; when there was none, nobody is obeyed.
+fn speaker_load() -> ! {
+    let new, err = speaker_load_try()
+    if err != nil {
+        if speaker_me == nil { speaker_broken = true }
+        fail "{err}"
+    }
+    speaker_me = new
+    speaker_broken = false
+}
+fn speaker_load_try() -> &Voice! {
+    let old = speaker_file("profile.npz")
+    let file = speaker_file("profile.bin")
+    if speaker_there(old)? {                                        // from before 2026-12-26, not encrypted
+        if !speaker_there(file)? {
+            let data = os.readFile(old)?
+            speaker_npz(data)?
+            os.writeFile(file + ".tmp", speaker_dpapi("CryptProtectData", data)?, 384)?
+            os.rename(file + ".tmp", file)?
+        }
+        speaker_kept_all(file)?
+        os.remove(old)?                                             // only when the new one can be read
+    }
+    if !speaker_there(file)? { return nil }
+    let z = speaker_kept_all(file)?
+    let e = z["e"]
+    if len(e.shape) != 2 || e.shape[0] < 1 || e.shape[1] < 1 { fail "the voice profile is damaged" }
+    let mut rows: [[float]] = []
+    for i in 0..e.shape[0] { push(rows, map(e.f[i * e.shape[1]..(i + 1) * e.shape[1]], fn(v: f32) -> float { float(v) })) }
+    new_voice(rows, z["lang"].s, z["day"].s)?
+}
+// Only "there is no such file" is no; a disk that does not answer is an error, not "no voice trained".
+fn speaker_there(file: str) -> bool! {
+    let _, err = os.stat(file)
+    if err != nil && !os.isNotExist(err) { fail "{err}" }
+    err == nil
+}
+
+let SPEAKER_COMMAND = 5      // seconds of a command that count for the average; the pieces cover the rest
+let SPEAKER_LONG = 7.5       // seconds of speech from where every piece counts, not only the first 5 s
+
+// Score of a piece of speech. When somebody else speaks in part of it, the average can still look fine, so the weakest 1.5 s counts too
+// (measured: 63 % of such mixed recordings passed without this, 9 % with it). At most 8 windows and most seconds for the average (8, or 5 for a command): more costs seconds and gigabytes.
+fn speaker_judge(me: &Voice, x: [f32], most: int) -> float! {
+    if len(x) < SPEAKER_SR / 2 { return -1.0 }
+    let score = me.score(speaker_embed(x[..min(len(x), most * SPEAKER_SR)])?)
+    if score >= me.limit(float(len(x)) / 16000.0) {
+        for p in speaker_windows(x) {
+            let part = me.score(speaker_embed(p)?)
+            if part < me.cmd - 0.25 { return part }
+        }
+    }
+    score
+}
+
+// Compare the score with speaker_me.limit(sec) or .strict.
+// A long sentence is judged on the average of all its pieces: one bad start no longer refuses a minute of talking. Measured with 33 public speakers in a noisy room, first 5 s against
+// all pieces: owner refused 9 and 6 %, strangers let in 3.3 and 2.9 %. The weakest 1.5 s refused 39 % of the owner's long sentences there, so here the weakest 3 s counts, with a lower floor (3 %).
+// ponytail: the price is that somebody else who talks for 3 s inside a long sentence of the owner passes half of the time.
+fn speaker_check(audio: [f32]) -> Heard! {
+    let me = speaker_me
+    if me == nil || speaker_broken { fail "no voice to compare with" }
+    let x = speaker_speech(audio)?
+    let sec = float(len(x)) / 16000.0
+    if sec < SPEAKER_LONG { return Heard{score: speaker_judge(me, x, SPEAKER_COMMAND)?, sec: sec} }
+    let mut e: [[float]] = []
+    for p in speaker_windows(x) { push(e, speaker_embed(p)?) }
+    let mut all = e[0]
+    for v in e[1..] { all = speaker_add(all, v) }
+    let mut score = me.score(speaker_unit(all))
+    for i in 1..len(e) {
+        let v = me.score(speaker_unit(speaker_add(e[i - 1], e[i])))
+        if v < me.cmd - 0.35 { score = min(score, v) }
+    }
+    Heard{score: score, sec: sec}
+}
+
+// ---------- the Windows PIN ----------
+
+// Asks the PIN; false for every other answer. The tests put a fake here.
+let mut speaker_ask = fn(why: str) -> bool { speaker_pin_real(why, 120.0) }
+
+// The Windows PIN (or password) prompt: training a voice or linking a phone must not be possible by voice alone. Nova hears nothing meanwhile.
+fn speaker_pin(why: str) -> bool { speaker_ask(why) }
+
+// A class of Windows (WinRT) by its name, with the methods of iid.
+fn speaker_factory(name: str, iid: str) -> int! {
+    let com = dll.open("combase.dll")?
+    com.call("RoInitialize", 1)                                     // 1: any thread; already done is fine too
+    let text = speaker_hstring(name)?
+    let out = dll.bytes(8)
+    let hr = dll.i32(com.call("RoGetActivationFactory", text, dll.guid(iid), out))
+    com.call("WindowsDeleteString", text)
+    if hr < 0 || dll.get64(out, 0) == 0 { fail "{name} does not answer ({hr})" }
+    dll.get64(out, 0)
+}
+fn speaker_hstring(text: str) -> int! {
+    let out = dll.bytes(8)
+    let hr = dll.i32(dll.of("combase.dll").call("WindowsCreateString", text, len(dll.wide(text)) / 2 - 1, out))
+    if hr < 0 { fail "no text for Windows ({hr})" }
+    dll.get64(out, 0)
+}
+
+let SPEAKER_CONSENT = "Windows.Security.Credentials.UI.UserConsentVerifier"
+let SPEAKER_CONSENT_ID = "AF4F3F91-564C-4DDC-B8B5-973447627C65"     // IUserConsentVerifierStatics: 6 CheckAvailabilityAsync, 7 RequestVerificationAsync(text)
+let SPEAKER_ASYNC_ID = "00000036-0000-0000-C000-000000000046"       // IAsyncInfo: 7 status, 9 cancel. The answer itself: method 8 of the operation
+
+// Waits for an operation of Windows: its answer, or an error when it fails or takes too long. each runs ten times a second meanwhile.
+fn speaker_wait(op: int, seconds: float, each: fn()) -> int! {
+    let info = dll.bytes(8)
+    if dll.method(op, 0, dll.guid(SPEAKER_ASYNC_ID), info) < 0 { fail "Windows gives no state" }
+    let state = dll.get64(info, 0)
+    let end = now() + seconds
+    let b = dll.bytes(4)
+    let mut ok = dll.method(state, 7, b) >= 0
+    while ok && dll.get32(b, 0) == 0 && now() < end {
+        sleep(0.1)
+        each()
+        ok = dll.method(state, 7, b) >= 0
+    }
+    let status = dll.get32(b, 0)
+    if ok && status == 0 { dll.method(state, 9) }                   // this leaves the window open; typing in it does nothing any more
+    dll.release(state)
+    if ok && status == 0 { fail "no answer" }
+    if !ok || status != 1 { fail "stopped ({status})" }
+    dll.put32(b, 0, -1)                                             // 0 is "verified", so that may not be what is there already
+    if dll.method(op, 8, b) < 0 { fail "Windows gives no answer" }
+    dll.get32(b, 0)
+}
+
+// The windows of the prompt. An unanswered one of before can still be open.
+fn speaker_prompts() -> [int] {
+    let mut out: [int] = []
+    let mut h = 0
+    while true {
+        h = dll.of("user32.dll").call("FindWindowExW", 0, h, "Credential Dialog Xaml Host", nil)
+        if h == 0 || len(out) > 50 { return out }
+        push(out, h)
+    }
+    out
+}
+
+// f on a thread of its own, as Windows wants it. False when it fails or crashes.
+fn speaker_apart(f: fn() -> bool!, what: str) -> bool {
+    let done = task.newFlag()
+    let mut ok = false
+    task.start(fn() {
+        runtime.lockOSThread()                                      // never let go: the thread ends with this task
+        task.try(fn() { ok = f() catch err { print("{what}:", err)
+            false } }) catch err {
+            print("{what}:", err)
+            ok = false
+        }
+        done.set()
+    })
+    while !done.isSet() { done.wait(60.0) }
+    ok
+}
+
+fn speaker_pin_real(why: str, wait: float) -> bool {
+    speaker_apart(fn() -> bool! {
+        let u = dll.of("user32.dll")
+        let old = speaker_prompts()
+        let f = speaker_factory(SPEAKER_CONSENT, SPEAKER_CONSENT_ID)?
+        let text = speaker_hstring(why)?
+        let out = dll.bytes(8)
+        let hr = dll.method(f, 7, text, out)
+        dll.of("combase.dll").call("WindowsDeleteString", text)
+        dll.release(f)
+        if hr < 0 || dll.get64(out, 0) == 0 { fail "Windows shows no prompt ({hr})" }
+        let mut front = false
+        let answer, err = speaker_wait(dll.get64(out, 0), wait, fn() {
+            if front { return }
+            for h in speaker_prompts() {
+                if contains(old, h) { continue }                    // Windows opens it behind the other windows, because Nova itself is hidden
+                u.call("keybd_event", 0x12, 0, 0, 0)                // the Alt tap allows it
+                u.call("keybd_event", 0x12, 0, 2, 0)
+                u.call("SetForegroundWindow", h)
+                front = u.call("GetForegroundWindow") == h
+                return
+            }
+        })
+        dll.release(dll.get64(out, 0))
+        if err != nil { fail "{err}" }
+        answer == 0                                                 // UserConsentVerificationResult.Verified
+    }, "pin prompt")
+}
+
+// ---------- training ----------
+struct SpeakerLine { lang: str, text: str }
+let SPEAKER_READ = [SpeakerLine{lang: "nl", text: "Hey Nova, doe het licht in mijn bureau aan en zet daarna wat rustige muziek op."},
+    SpeakerLine{lang: "en", text: "Hey Nova, open my browser and tell me what the weather will be like tomorrow afternoon."},
+    SpeakerLine{lang: "nl", text: "Hey Nova, verplaats dat venster naar het grote scherm en maak het daarna schermvullend."},
+    SpeakerLine{lang: "en", text: "Hey Nova, move the last file from my downloads to the desktop and open it for me."},
+    SpeakerLine{lang: "nl", text: "Hey Nova, zoek eens op hoe lang de winkel in het dorp vandaag nog open blijft."},
+    SpeakerLine{lang: "en", text: "Hey Nova, can you write a short note about the things I still have to buy this week?"},
+    SpeakerLine{lang: "nl", text: "Hey Nova, wat staat er morgen allemaal in mijn agenda en hoe laat moet ik vertrekken?"},
+    SpeakerLine{lang: "en", text: "Hey Nova, turn the volume down a little and play the next song on the list."},
+    SpeakerLine{lang: "nl", text: "Hey Nova, sluit alle vensters behalve de browser en dim het licht tot twintig procent."},
+    SpeakerLine{lang: "en", text: "Hey Nova, start the printer software and import the last model that I downloaded."},
+    SpeakerLine{lang: "nl", text: "Hey Nova, stuur een berichtje dat ik een kwartier later thuis ben dan gepland."},
+    SpeakerLine{lang: "en", text: "Hey Nova, show me the pictures from last summer on the screen in front of me."},
+    SpeakerLine{lang: "nl", text: "Hey Nova, hoeveel graden is het buiten en gaat het vanavond nog regenen?"},
+    SpeakerLine{lang: "en", text: "Hey Nova, remind me to water the plants before I leave the house on Friday."},
+    SpeakerLine{lang: "nl", text: "Hey Nova, geef me drie ideeën om iets lekkers te koken met kip en rijst."},
+    SpeakerLine{lang: "en", text: "Hey Nova, what is the quickest way to get to the station from here by bike?"}]
+let SPEAKER_FAILED = "Dat is niet gelukt."                          // where Python stops with an error; the reason is in the log
+
+let SPEAKER_PLAIN = strings.newReplacer("é", "e", "è", "e", "ë", "e", "ê", "e", "ï", "i", "í", "i", "ó", "o", "ö", "o", "ô", "o", "ü", "u", "ú", "u", "á", "a", "à", "a", "ä", "a")
+let SPEAKER_OTHER = regex.new(`[^a-z0-9]`)
+fn speaker_letters(t: str) -> str { SPEAKER_OTHER.sub(SPEAKER_PLAIN.replace(strings.toLower(t)), "") }
+fn speaker_alike(a: str, b: str) -> float { alike(speaker_letters(a), speaker_letters(b)) }
+
+// Why this recording is not good enough, or "".
+fn speaker_flaw(want: str, text: str, audio: [f32]) -> str! {
+    let x = speaker_speech(audio)?
+    if speaker_alike(want, text) < 0.7 { return "Dat verstond ik niet goed." }
+    if float(len(x)) < 1.8 * 16000.0 { return "Dat was te kort." }
+    let mut loud = 0
+    for v in audio { if abs(v) > 0.99 { loud += 1 } }
+    if float(loud) / float(len(audio)) > 0.01 { return "Dat was te luid." }
+    let mut power = 0.0
+    for v in x { power += float(v) * float(v) }
+    let noise = speaker_percentile(map(audio, fn(v: f32) -> float { float(v) * float(v) }), 10.0)
+    if math.sqrt(power / float(len(x))) < 2.5 * math.sqrt(noise + 1e-12) { return "Er is te veel ruis. Kom iets dichter bij de microfoon." }
+    ""
+}
+
+let mut speaker_walk = 6.0      // seconds to walk away from the microphone
+
+// Ask the PIN (not when it was given a moment ago), let the user read 24 sentences, store the voice. A second time (best on another day) adds to it. Gives what to say.
+fn speaker_train(t: Trainer, ask_pin: bool) -> str {
+    speaker_train_try(t, ask_pin) catch err {
+        print("voice training:", err)
+        SPEAKER_FAILED
+    }
+}
+fn speaker_files() -> ! {
+    speaker_open_net()?
+    speaker_read_npy(os.readFile(speaker_file("strangers.npy"))?)?
+    speaker_words()?
+}
+fn speaker_train_try(t: Trainer, ask_pin: bool) -> str! {
+    speaker_files_by() catch err {                                  // before the work, not after it
+        print("voice files:", err)
+        return "De bestanden voor stemherkenning ontbreken."
+    }
+    if ask_pin && !speaker_pin("Nova je stem leren") { return "Zonder je pincode leer ik geen stem." }
+    (t.say)("Lees telkens de zin op het scherm voor, met je gewone stem. Zeg stop om te stoppen.")
+    let todo = slices.concat(SPEAKER_READ, SPEAKER_READ[..8])
+    let stop = regex.new(`\bstop`)
+    let mut e: [[float]] = []
+    let mut bad = 0
+    for i, line in todo {
+        if i == len(SPEAKER_READ) {
+            (t.say)("Goed zo. Ga nu ongeveer twee meter van de microfoon staan voor de laatste acht.")
+            sleep(speaker_walk)
+        }
+        while true {
+            (t.show)("{i + 1}/{len(todo)}  {line.text}")
+            let h = (t.listen)(line.lang, "")
+            if len(h.audio) > 0 && len(strings.fields(h.text)) <= 3 && stop.has(strings.toLower(h.text)) { return "Gestopt. Er is niets bewaard." }
+            let why: str = if len(h.audio) > 0 { speaker_flaw(line.text, h.text, h.audio)? } else { "Ik hoorde niets." }
+            if why == "" {
+                push(e, speaker_embed(speaker_speech(h.audio)?)?)
+                break
+            }
+            bad += 1
+            if bad > 12 { return "Dit lukt niet goed. Zet de microfoon dichterbij en probeer opnieuw. Er is niets bewaard." }
+            (t.say)(why + " Nog eens.")
+        }
+    }
+    speaker_learned(e, map(todo, fn(l: SpeakerLine) -> str { l.lang }), 0.0)?
+}
+// Adds these sentences to the voice, or makes a new one. slack: how much less than usual they may resemble the voice that is known.
+fn speaker_learned(e: [[float]], tags: [str], slack: float) -> str! {
+    let mut lang = tags
+    let mut day = slices.repeat([time.now().format("2006-01-02")], len(e))
+    let mut all = e
+    let mut extra = ""
+    let me = speaker_me
+    if speaker_ready() {
+        let old = map(e, fn(x: [float]) -> float { me.score(x) })
+        if speaker_percentile(old, 50.0) < me.strict - slack { return "Dit klinkt niet als de stem die ik al ken. Er is niets bewaard. Zeg eerst: vergeet mijn stem." }
+        extra = " {len(filter(old, fn(x: float) -> bool { x >= me.cmd }))} van de {len(old)} zinnen had ik al herkend."
+        all = slices.concat(me.e, e)
+        lang = slices.concat(me.lang, lang)
+        day = slices.concat(me.day, day)
+    }
+    let p = new_voice(all, lang, day)?
+    p.save()?
+    speaker_load()?
+    print("voice trained: {len(p.e)} sentences, limits {p.cmd:.2} / {p.strict:.2}, own sentences {speaker_percentile(map(e, fn(x: [float]) -> float { p.score(x) }), 5.0):.2} and up")
+    let more: str = if len(slices.compact(sort(day))) < 2 { " Doe dit morgen nog eens, dan herken ik je beter." } else { "" }
+    "Klaar. Vanaf nu luister ik alleen naar jou." + extra + more
+}
+// ---------- training with the microphone of the phone app ----------
+// Another microphone makes the same voice score lower (measured on 2026-12-31: .29-.48 on the phone, .54-.61 on the PC). So the phone gets averages of its own: the language of its sentences ends with -phone.
+// The app shows the sentences and sends the sound; here is decided whether it is good enough. Always begins with the PIN on the PC, so a stolen token teaches nothing.
+struct SpeakerCourse { lock: &sync.Mutex, on: bool, e: [[float]], bad: int, at: float }
+let SPEAKER_NO_ROWS: [[float]] = []
+let speaker_course = &SpeakerCourse{lock: &sync.Mutex{}, on: false, e: SPEAKER_NO_ROWS, bad: 0, at: 0.0}
+let SPEAKER_PHONE_SLACK = 0.28          // .63 - .28 = .35: the known voice through another microphone; 97 in 100 strangers stay below it, and the PIN was given
+
+fn speaker_course_begin() -> &json.Value {
+    let no = fn(why: str) -> &json.Value { json.object().set("error", why) }
+    speaker_files_by() catch err {
+        print("voice files:", err)
+        return no("De bestanden voor stemherkenning ontbreken.")
+    }
+    if !speaker_ready() { return no("Leer eerst je stem op de computer. Zeg daar: hey Nova, leer mijn stem.") }
+    if !speaker_pin("Nova je stem leren met de microfoon van je telefoon") { return no("Zonder je pincode leer ik geen stem.") }
+    let c = speaker_course
+    c.lock.lock()
+    c.on = true
+    c.e = SPEAKER_NO_ROWS
+    c.bad = 0
+    c.at = now()
+    c.lock.unlock()
+    let lines = json.list()
+    for l in SPEAKER_READ { lines.add(l.text) }
+    json.object().set("lines", lines)
+}
+// Sentence i, read aloud. {"next": i + 1}, {"again": why}, {"done": what to say} or {"error": why}.
+fn speaker_course_take(i: int, audio: [f32], hear: fn(str, [f32]) -> str!) -> &json.Value {
+    let c = speaker_course
+    c.lock.lock()
+    let mut r = json.object().set("error", SPEAKER_FAILED)
+    task.try(fn() { r = speaker_course_try(c, i, audio, hear) catch err {
+        print("voice training, phone:", err)
+        c.on = false
+        json.object().set("error", SPEAKER_FAILED)
+    } }) catch err {
+        print("voice training, phone:", err)
+        c.on = false
+    }
+    c.lock.unlock()
+    r
+}
+fn speaker_course_try(c: &SpeakerCourse, i: int, audio: [f32], hear: fn(str, [f32]) -> str!) -> &json.Value! {
+    if !c.on || now() - c.at > 600.0 || i != len(c.e) || i >= len(SPEAKER_READ) {
+        c.on = false
+        return json.object().set("error", "Begin opnieuw met leren.")
+    }
+    c.at = now()
+    let line = SPEAKER_READ[i]
+    let text = hear(line.lang, audio)?
+    let why = speaker_flaw(line.text, text, audio)?
+    if why != "" {
+        c.bad += 1
+        if c.bad <= 15 { return json.object().set("again", why) }
+        c.on = false
+        return json.object().set("error", "Dit lukt niet goed. Probeer het op een stillere plek. Er is niets bewaard.")
+    }
+    push(c.e, speaker_embed(speaker_speech(audio)?)?)
+    if len(c.e) < len(SPEAKER_READ) { return json.object().set("next", len(c.e)) }
+    c.on = false
+    let said = speaker_learned(c.e, map(SPEAKER_READ, fn(l: SpeakerLine) -> str { l.lang + "-phone" }), SPEAKER_PHONE_SLACK)?
+    json.object().set("done", said)
+}
+
+let mut speaker_files_by = fn() -> ! { speaker_files()? }
+
+fn speaker_forget(ask_pin: bool) -> str {
+    if speaker_me == nil && !speaker_broken { return "Ik ken nog geen stem." }
+    if ask_pin && !speaker_pin("Nova je stem laten vergeten") { return "Zonder je pincode vergeet ik niets." }
+    speaker_forget_try() catch err {
+        print("forget voice:", err)
+        return SPEAKER_FAILED
+    }
+    "Je stem is gewist. Iedereen kan mij nu weer opdrachten geven."
+}
+fn speaker_forget_try() -> ! {
+    os.remove(speaker_file("profile.bin"))?
+    speaker_load()?
+}
+
+// ---------- live voice or a phone speaker ----------
+
+// Power of each frequency from 312.5 to 3968.75 Hz, for every 8 ms: pieces of 512 numbers (numpy's hanning). 118 numbers for each piece.
+fn speaker_power(a: [f32]) -> [[float]] {
+    let mut out: [[float]] = []
+    let mut re = slices.repeat([0.0], 512)
+    let mut im = slices.repeat([0.0], 512)
+    let mut at = 0
+    while at + 512 <= len(a) {
+        for i in 0..512 {
+            re[int(bits.reverse16(u16(i)) >> 7)] = float(a[at + i]) * (0.5 - 0.5 * math.cos(2.0 * math.pi * float(i) / 511.0))
+            im[i] = 0.0
+        }
+        let mut half = 1
+        while half < 512 {
+            for k in 0..half {
+                let c = SPEAKER_TURN[k * 256 / half]
+                let s = SPEAKER_TURN[k * 256 / half + 256]
+                let mut i = k
+                while i < 512 {
+                    let j = i + half
+                    let x = re[j] * c - im[j] * s
+                    let y = re[j] * s + im[j] * c
+                    re[j] = re[i] - x
+                    im[j] = im[i] - y
+                    re[i] += x
+                    im[i] += y
+                    i += 2 * half
+                }
+            }
+            half *= 2
+        }
+        let mut row: [float] = []
+        for k in 10..128 { push(row, re[k] * re[k] + im[k] * im[k]) }
+        push(out, row)
+        at += 128
+    }
+    out
+}
+// cos and then sin of -2 pi k / 512, for k below 256
+fn speaker_turns() -> [float] {
+    let mut out: [float] = []
+    for k in 0..256 { push(out, math.cos(math.pi * float(k) / 256.0)) }
+    for k in 0..256 { push(out, -math.sin(math.pi * float(k) / 256.0)) }
+    out
+}
+let SPEAKER_TURN = speaker_turns()
+
+// Strength of 300-500 Hz against 500-4000 Hz in the speech, in dB, room noise subtracted. The speaker of a phone is too small for the low part.
+// Measured 2026-12-23, owner and S25 Edge on the Nor-Tec microphone: live -4.3 to -0.6, phone -23.3 to -10.6, ten sentences each.
+// ponytail: a big speaker, or a recording with the bass turned up, gets past this, and so can a phone while somebody talks loudly next to it. Only the random words of speaker_prove stop those.
+fn speaker_bass(x: [f32], audio: [f32]) -> float {
+    if len(x) < 512 { return -99.0 }
+    let talk = speaker_power(x)
+    let room = speaker_power(audio)
+    let mut low = 0.0
+    let mut high = 0.0
+    for k in 0..118 {
+        let mut mean = 0.0
+        for r in talk { mean += r[k] }
+        let p = max(0.0, mean / float(len(talk)) - speaker_percentile(map(room, fn(r: [float]) -> float { r[k] }), 20.0))
+        if k < 6 { low += p } else { high += p }                    // below 500 Hz, and from there
+    }
+    10.0 * math.log10((low + 1e-9) / (high + 1e-9))
+}
+
+let SPEAKER_PORT = regex.new(`\(\d+- `)
+fn speaker_key(name: str) -> str {                                  // another USB port gives "(2- Nor-Tec...", cut off at 31 characters
+    let c = chars(SPEAKER_PORT.sub(name, "("))
+    strings.join(c[..min(27, len(c))], "")
+}
+fn speaker_limits() -> {str: float}! {
+    let mut out: {str: float} = {}
+    if !speaker_there(speaker_file("live.json"))? { return out }
+    let j = json.parse(read_file(speaker_file("live.json"))?)?
+    if j.kind() != "object" { fail "live.json is damaged" }
+    for k in j.keys() {
+        if j.at(k).kind() != "number" { fail "live.json is damaged" }
+        let v = j.at(k).float()
+        out[speaker_key(k)] = if has(out, speaker_key(k)) { max(v, out[speaker_key(k)]) } else { v }     // two for one microphone: the strictest
+    }
+    out
+}
+// Was the difference with a loudspeaker measured for this microphone? A damaged file says yes here, and then speaker_live fails.
+fn speaker_has_limit() -> bool {
+    let l = speaker_limits() catch err {
+        print("live check:", err)
+        return true
+    }
+    has(l, speaker_key(speaker_mic))
+}
+
+// False when this sounds like a phone speaker. True without a measurement for this microphone ("test opname" makes one).
+// slack: dB milder, for the answer to a question. "Ja, doe maar" has little low sound: the owner went down to -14.5 there (log of 2026-12-25) and was refused.
+fn speaker_live(audio: [f32], slack: float) -> bool! {
+    let l = speaker_limits()?
+    if !has(l, speaker_key(speaker_mic)) {
+        print("live check: not measured for this microphone")
+        return true
+    }
+    let x = speaker_speech(audio)?
+    // Less strict than the measured middle: in real use the owner went down to -7.7 in sentences and -12.4 in "hey nova, ja" ("aa" has little below 500 Hz).
+    // The phone gave -17 to -23 in 9 of 10 sentences.
+    let short: float = if len(x) >= 2 * SPEAKER_SR { 2.5 } else { 6.5 }
+    let limit = l[speaker_key(speaker_mic)] - slack - short
+    let b = speaker_bass(x, audio)
+    print("live check: {b:.1} dB (limit {limit:.1})")
+    b >= limit
+}
+
+// Halfway between the two, at most 3 dB below the owner; if they touch, without the worst one of each side. Fails when they are too close together to tell apart.
+fn speaker_between(real: [float], phone: [float]) -> float! {
+    for k in 0..2 {
+        let a = sort(real)[k]
+        let b = sort(phone)[len(phone) - 1 - k]
+        if a - b >= 4.0 { return parse_float("{max((a + b) / 2.0, a - 3.0):.1}")? }     // never further than 3 dB below the owner: one odd sound must not loosen it
+    }
+    fail "too little difference"
+}
+
+let SPEAKER_SHORT = ["Hey Nova, open Spotify.", "Hey Nova, sluit Discord.", "Hey Nova, zet het licht aan.", "Hey Nova, turn off the lights.", "Hey Nova, wat staat er in mijn agenda?",
+    "Hey Nova, move Firefox to the main screen.", "Hey Nova, volume omlaag.", "Hey Nova, stop de muziek.", "Hey Nova, open the calculator.", "Hey Nova, goeie nacht."]
+
+// The owner reads ten sentences while a phone records them, then plays that recording. Sets the limit for this microphone; no sound is kept.
+fn speaker_collect(t: Trainer) -> str {
+    speaker_collect_try(t) catch err {
+        print("live test:", err)
+        SPEAKER_FAILED
+    }
+}
+// One sentence: its bass, or nothing when nobody spoke.
+fn speaker_take(t: Trainer, i: int, what: str, tries: int) -> [float]! {
+    for _ in 0..tries {
+        (t.show)("{i + 1}/{len(SPEAKER_SHORT)}  {what}")
+        let h = (t.listen)("", "")
+        if len(h.audio) == 0 { continue }
+        let x = speaker_speech(h.audio)?
+        if len(x) > SPEAKER_SR / 2 { return [speaker_bass(x, h.audio)] }
+    }
+    []
+}
+fn speaker_collect_try(t: Trainer) -> str! {
+    if !speaker_ready() { return "Ik ken je stem nog niet. Zeg eerst: leer mijn stem." }
+    if !speaker_pin("Nova het verschil met een telefoon leren") { return "Zonder je pincode doe ik deze test niet." }
+    (t.say)("Start nu een opname op je telefoon en leg hem naast je. Lees dan de tien zinnen op het scherm.")
+    sleep(speaker_walk)
+    let mut real: [float] = []
+    let mut phone: [float] = []
+    for i, x in SPEAKER_SHORT {
+        let b = speaker_take(t, i, x, 3)?
+        if len(b) == 0 { return "Ik hoorde je niet. Er is niets veranderd." }
+        push(real, b[0])
+    }
+    (t.say)("Goed. Stop de opname, zet het volume hoog en speel ze af bij de microfoon.")
+    sleep(speaker_walk)
+    while len(phone) < len(SPEAKER_SHORT) {
+        let tries: int = if len(phone) > 0 { 3 } else { 12 }
+        let b = speaker_take(t, len(phone), "Speel de opname af", tries)?
+        if len(b) == 0 { break }
+        push(phone, b[0])
+    }
+    if len(phone) < 6 { return "Ik hoorde te weinig van je telefoon. Er is niets veranderd." }
+    let limit, none = speaker_between(real, phone)
+    let short_list = fn(xs: [float]) -> str { strings.join(map(xs, fn(x: float) -> str { "{x:.1}" }), " ") }
+    print("live test:", speaker_mic, "real", short_list(real), "phone", short_list(phone), "limit", limit)
+    if none != nil { return "Ik hoor te weinig verschil tussen jou en je telefoon. Er is niets veranderd." }
+    let j = json.object()
+    for k, v in speaker_limits()? { j.set(k, v) }
+    j.set(speaker_key(speaker_mic), limit)
+    write_file(speaker_file("live.json"), j.text())?
+    "Klaar. Vanaf nu herken ik je telefoon."
+}
+
+// ---------- the phone ----------
+struct SpeakerPhone { addr: int, name: str }
+
+// The phones paired with this PC. The tests put a fake here, and in speaker_connect_by.
+let mut speaker_phones = fn() -> [SpeakerPhone]! { speaker_phones_real()? }
+fn speaker_phones_real() -> [SpeakerPhone]! {
+    let b = dll.open("bthprops.cpl")?
+    let s = dll.bytes(40)                                           // BLUETOOTH_DEVICE_SEARCH_PARAMS: size 0, paired 4, remembered 8, unknown 12, connected 16, inquiry 20, timeout 24, radio 32
+    dll.put32(s, 0, 40)
+    dll.put32(s, 4, 1)
+    let d = dll.bytes(560)                                          // BLUETOOTH_DEVICE_INFO: size 0, address 8, class 16, connected 20, remembered 24, paired 28, seen 32, used 48, name 64 (248 letters)
+    dll.put32(d, 0, 560)
+    let mut out: [SpeakerPhone] = []
+    let h = b.call("BluetoothFindFirstDevice", s, d)
+    let mut more = h != 0
+    while more {
+        if dll.get32(d, 28) != 0 && dll.get32(d, 16) >> 8 & 31 == 2 { push(out, SpeakerPhone{addr: dll.get64(d, 8), name: dll.text(d[64..])}) }     // major class 2 = phone
+        more = dll.i32(b.call("BluetoothFindNextDevice", h, d)) != 0
+    }
+    if h != 0 { b.call("BluetoothFindDeviceClose", h) }
+    out
+}
+
+// Open an authenticated and encrypted connection to the phone and close it again. A device that only copies the address cannot do this: it lacks the pairing key.
+fn speaker_connect(addr: int, service: str) -> bool! {
+    if !contains(map(speaker_phones()?, fn(p: SpeakerPhone) -> int { p.addr }), addr) { return false }     // pairing removed
+    if !regex.new(`[0-9a-fA-F]{4}`).is(service) { fail "a strange service in phone.json" }
+    speaker_connect_by(addr, service)?
+}
+let mut speaker_connect_by = fn(addr: int, service: str) -> bool! { speaker_connect_real(addr, service)? }
+fn speaker_connect_real(addr: int, service: str) -> bool! {
+    let w = dll.open("ws2_32.dll")?
+    if dll.i32(w.call("WSAStartup", 0x202, dll.bytes(512))) != 0 { fail "no network" }
+    let s = w.call("socket", 32, 1, 3)                              // AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM
+    if s == -1 { fail "no Bluetooth" }
+    let on = dll.bytes(4)
+    dll.put32(on, 0, 1)
+    let mut ok = dll.i32(w.call("setsockopt", s, 3, 0x80000001, on, 4)) == 0       // SO_BTH_AUTHENTICATE
+    ok = ok && dll.i32(w.call("setsockopt", s, 3, 2, on, 4)) == 0                  // SO_BTH_ENCRYPT
+    let a = speaker_address(addr, service)
+    let found = ok && dll.i32(w.call("connect", s, a, len(a))) == 0
+    w.call("closesocket", s)
+    if !ok { fail "Bluetooth without a pairing check" }
+    found
+}
+// SOCKADDR_BTH, without space between: family 0, address 2, service 10 (16 bytes), port 26.
+fn speaker_address(addr: int, service: str) -> [byte] {
+    let mut a = dll.bytes(30)
+    dll.put16(a, 0, 32)
+    dll.put64(a, 2, addr)
+    for i, x in dll.guid("0000" + service + "-0000-1000-8000-00805f9b34fb") { a[10 + i] = x }
+    a
+}
+
+fn speaker_has_phone() -> bool { exists(speaker_file("phone.json")) }
+
+// True only when the linked phone answers now. Every error means no.
+let mut speaker_near = fn() -> bool { speaker_near_real(8.0) }
+fn speaker_near_real(wait: float) -> bool {
+    let yes = task.newFlag()
+    let done = task.newFlag()
+    task.start(fn() {
+        task.try(fn() { if speaker_near_try() catch err { print("phone check failed:", err)
+            false } { yes.set() } }) catch err { print("phone check failed:", err) }
+        done.set()
+    })
+    done.wait(wait) && yes.isSet()
+}
+fn speaker_near_try() -> bool! {
+    let p = json.parse(read_file(speaker_file("phone.json"))?)?
+    if !p.has("addr") || !p.has("service") { fail "phone.json is damaged" }
+    let first = speaker_connect(p.at("addr").int(), p.at("service").str())?
+    if first { return true }
+    speaker_connect(p.at("addr").int(), p.at("service").str())?     // one retry: a sleeping phone can miss the first call
+}
+
+fn speaker_link_phone() -> str {
+    speaker_link_try() catch err {
+        print("link phone:", err)
+        SPEAKER_FAILED
+    }
+}
+fn speaker_link_try() -> str! {
+    let found = speaker_phones()?
+    if len(found) == 0 { return "Ik zie geen gekoppelde telefoon. Koppel hem eerst bij Bluetooth in de instellingen van Windows." }
+    if len(found) > 1 { return "Er zijn meerdere telefoons gekoppeld. Laat er in Windows maar één staan." }
+    if !speaker_pin("Deze telefoon gebruiken voor Nova: " + found[0].name) { return "Zonder je pincode koppel ik geen telefoon." }
+    for service in ["1105", "111f", "112f", "1132"] {               // file push (Android), hands-free, phone book, messages (iPhone)
+        if speaker_connect(found[0].addr, service)? {
+            write_file(speaker_file("phone.json"), json.object().set("addr", found[0].addr).set("service", service).text())?
+            return "Je telefoon is gekoppeld."
+        }
+    }
+    "Je telefoon antwoordt niet. Zet Bluetooth aan en hou hem dichtbij."
+}
+
+// ---------- proof for unlocking ----------
+fn speaker_words() -> [str]! {
+    let w = strings.fields(read_file(speaker_file("words.txt"))?)
+    if len(slices.compact(sort(w))) < 400 { fail "the word list was changed" }     // a short list could be recorded beforehand
+    w
+}
+
+// n different places of xs, by the random numbers of Windows for secrets.
+fn speaker_sample(xs: [str], n: int) -> [str]! {
+    let mut out = copy(xs)
+    for i in 0..n {
+        let k = i + int(rand.int(rand.reader, big.newInt(i64(len(out) - i)))?.int64())
+        let x = out[i]
+        out[i] = out[k]
+        out[k] = x
+    }
+    out[..n]
+}
+
+// ok when the owner says six fresh random words now, and the phone answers. A recording cannot know the words;
+// the voice is measured on those same words, so a recording plus someone else talking does not work either.
+// ponytail: a live AI copy of the voice can pass this; with phone = false nothing else stops it.
+fn speaker_prove(t: Trainer, phone: bool) -> Proof {
+    let mut p = Proof{ok: false, why: SPEAKER_FAILED}
+    task.try(fn() {
+        p = speaker_prove_try(t, phone) catch err {
+            print("proof:", err)
+            speaker_no(SPEAKER_FAILED)
+        }
+    }) catch err {
+        print("proof:", err)
+        return speaker_no(SPEAKER_FAILED)
+    }
+    p
+}
+fn speaker_no(why: str) -> Proof { Proof{ok: false, why: why} }
+fn speaker_prove_try(t: Trainer, phone: bool) -> Proof! {
+    let me = speaker_me
+    if !speaker_ready() { return speaker_no("Ik ken je stem nog niet. Zeg eerst: leer mijn stem.") }
+    if phone && !speaker_has_phone() { return speaker_no("Er is nog geen telefoon gekoppeld. Zeg eerst: koppel mijn telefoon.") }
+    let here = task.newFlag()
+    let asked = task.newFlag()
+    if phone {
+        task.start(fn() {
+            task.try(fn() { if speaker_near() { here.set() } }) catch err { print("phone check failed:", err) }
+            asked.set()
+        })
+    }
+    let mut parts: [[f32]] = []
+    let mut missed = false
+    while len(parts) < 2 {
+        let some = speaker_sample(speaker_words()?, 30)?
+        let want = speaker_sample(some, 3)?
+        let start: str = if len(parts) == 0 { "Zeg na: " } else { "En nu: " }
+        (t.say)(start + strings.join(want, ", ") + ".")
+        let h = (t.listen)("nl", strings.join(some, ", "))         // 30 words as a hint: helps hearing them, without telling which 3 or in what order
+        if len(h.audio) == 0 { return speaker_no("Ik hoorde niets.") }
+        let x = speaker_speech(h.audio)?
+        let sec = float(len(x)) / 16000.0
+        let score = speaker_judge(me, x, 8)?
+        let same = speaker_alike(strings.join(want, " "), h.text)
+        print("proof {len(parts) + 1}: words {same:.2}, voice {score:.2}, {sec:.1} s")
+        if same < 0.9 {
+            if missed { return speaker_no("Dat waren niet de juiste woorden.") }
+            missed = true
+            continue                                                // misheard once: three other words
+        }
+        if score < me.part(sec) { return speaker_no("Ik herken je stem niet.") }
+        if !speaker_live_by(h.audio)? { return speaker_no("Dat klinkt als een luidspreker.") }     // also a live AI copy of the voice through a small speaker
+        push(parts, x)
+    }
+    let x = slices.concat(parts...)
+    let score = me.score(speaker_embed(x)?)
+    print("proof: voice {score:.2}, limit {me.strict:.2}, {float(len(x)) / 16000.0:.1} s")
+    if len(x) < 2 * SPEAKER_SR || score < me.strict { return speaker_no("Ik ben niet zeker genoeg dat jij het bent.") }
+    if phone && !(asked.wait(10.0) && here.isSet()) { return speaker_no("Je telefoon is niet in de buurt.") }
+    Proof{ok: true, why: ""}
+}
+let mut speaker_live_by = fn(audio: [f32]) -> bool! { speaker_live(audio, 0.0)? }
+
+// ---------- tests ----------
+// Fakes for sound, voice, PIN and phone, in a folder of their own. Never touches the real profile.
+
+fn speaker_rough() -> [float] {                                     // a made-up voice
+    let mut v: [float] = []
+    for _ in 0..192 {
+        let mut x = -6.0
+        for _ in 0..12 { x += float(random(100000)) / 100000.0 }
+        push(v, x)
+    }
+    speaker_unit(v)
+}
+fn speaker_noise(n: int, loud: float) -> [f32] {
+    let mut out: [f32] = []
+    while len(out) < n { for x in speaker_rough() { push(out, f32(x * 13.856 * loud)) } }
+    out[..n]
+}
+fn speaker_zeros(n: int) -> [f32] { slices.repeat([f32(0.0)], n) }
+fn speaker_median(x: [f32]) -> int { int(math.round(speaker_percentile(map(x, fn(v: f32) -> float { float(v) }), 50.0) * 1000.0)) }
+// A voice is its loudness here: person 1 is the owner, 2 somebody else.
+fn speaker_sound(person: int, sec: float) -> [f32] {
+    slices.concat(slices.repeat([f32(0.000001)], 8000), slices.repeat([f32(0.001 * float(person))], int(sec * 16000.0) - 8000))
+}
+
+// Answers the last thing that was shown or said.
+struct SpeakerEar { person: int, sec: float, change: fn(str) -> str, want: str, said: [str] }
+fn speaker_ear(person: int, change: fn(str) -> str) -> &SpeakerEar { &SpeakerEar{person: person, sec: 3.0, change: change, want: "", said: []} }
+fn speaker_echo(t: str) -> str { t }
+impl SpeakerEar {
+    fn trainer(mut self) -> Trainer {
+        Trainer{say: fn(t: str) {
+            push(self.said, t)
+            if strings.contains(t, ": ") { self.want = strings.splitN(t, ": ", 2)[1] }
+        }, show: fn(t: str) { self.want = strings.splitN(t, "  ", 2)[1] }, listen: fn(lang: str, hint: str) -> Listened {
+            let t = (self.change)(self.want)
+            if t == "" { return Listened{text: "", audio: []} }
+            Listened{text: t, audio: speaker_sound(self.person, self.sec)}
+        }}
+    }
+}
+
+struct SpeakerKept { data: str, speech: fn([f32]) -> [f32]!, embed: fn([f32]) -> [float]!, ask: fn(str) -> bool, near: fn() -> bool, live: fn([f32]) -> bool!, phones: fn() -> [SpeakerPhone]!, connect: fn(int, str) -> bool!, files: fn() -> !, mic: str }
+let mut SPEAKER_KEPT: [SpeakerKept] = []
+
+// Starts a test in an empty made-up folder; speaker_test_end puts everything back.
+fn speaker_test_start() -> ! {
+    push(SPEAKER_KEPT, SpeakerKept{data: env("NOVA_DATA"), speech: speaker_speech_by, embed: speaker_embed_by, ask: speaker_ask, near: speaker_near, live: speaker_live_by, phones: speaker_phones, connect: speaker_connect_by, files: speaker_files_by, mic: speaker_mic})
+    let dir = os.mkdirTemp("", "nova-voice-")?
+    os.setenv("NOVA_DATA", dir)?
+    os.mkdir(speaker_file(""), 448)?
+    let mut f: [f32] = []
+    for _ in 0..1000 { for x in speaker_rough() { push(f, f32(x)) } }
+    os.writeFile(speaker_file("strangers.npy"), speaker_npy(SpeakerArray{shape: [1000, 192], f: f, s: []}), 384)?
+    let mut words = ""
+    for a in ["ba", "do", "fi", "gu", "ke", "lo", "mi", "nu"] { for b in ["ra", "se", "ti", "vo", "wu", "za", "pe", "li"] { for c in ["mos", "ker", "dal", "vin", "rop", "sel", "tuf", "gan"] { words += a + b + c + "\n" } } }
+    write_file(speaker_file("words.txt"), words)?
+    speaker_walk = 0.0
+    speaker_me = nil
+    speaker_broken = false
+    speaker_mic = "test"
+    speaker_ask = fn(why: str) -> bool { true }
+    speaker_near = fn() -> bool { true }
+    speaker_phones = fn() -> [SpeakerPhone]! { [] }
+    speaker_connect_by = fn(addr: int, service: str) -> bool! { fail "no test may call a phone" }
+    speaker_files_by = fn() -> ! { speaker_words()? }
+    let owner = speaker_rough()
+    let thief = speaker_rough()
+    speaker_speech_by = fn(a: [f32]) -> [f32]! { filter(a, fn(v: f32) -> bool { abs(v) > 0.00001 }) }
+    speaker_embed_by = fn(x: [f32]) -> [float]! {
+        let who = speaker_median(x)
+        if who != 1 && who != 2 { fail "nobody" }
+        let v: [float] = if who == 1 { owner } else { thief }
+        speaker_unit(speaker_add(map(v, fn(a: float) -> float { a * 3.0 }), speaker_rough()))
+    }
+}
+fn speaker_test_end() -> ! {
+    let k = SPEAKER_KEPT[len(SPEAKER_KEPT) - 1]
+    SPEAKER_KEPT = []
+    if strings.contains(home(""), "nova-voice-") { os.removeAll(home(""))? }
+    os.setenv("NOVA_DATA", k.data)?
+    speaker_speech_by = k.speech
+    speaker_embed_by = k.embed
+    speaker_ask = k.ask
+    speaker_near = k.near
+    speaker_live_by = k.live
+    speaker_phones = k.phones
+    speaker_connect_by = k.connect
+    speaker_files_by = k.files
+    speaker_mic = k.mic
+    speaker_me = nil
+    speaker_broken = false
+}
+
+test "speaker: learn a voice, check it, forget it" {
+    speaker_test_start()?
+    let file = speaker_file("profile.bin")
+    let yes = speaker_ask
+    let no = fn(why: str) -> bool { false }
+    speaker_ask = no
+    assert strings.contains(speaker_train(speaker_ear(1, speaker_echo).trainer(), true), "pincode") && !exists(file)
+    speaker_ask = yes
+    assert strings.contains(speaker_train(speaker_ear(1, fn(t: str) -> str { "stop" }).trainer(), true), "Gestopt") && !exists(file)
+    assert strings.contains(speaker_train(speaker_ear(1, fn(t: str) -> str { "iets anders" }).trainer(), true), "lukt niet") && !exists(file)
+    assert strings.contains(speaker_train(speaker_ear(1, fn(t: str) -> str { "" }).trainer(), true), "lukt niet") && !exists(file)
+    let _, none = speaker_check(speaker_sound(1, 3.0))
+    assert none != nil && speaker_me == nil                         // nothing trained yet: no score, so not the user
+    assert strings.contains(speaker_forget(true), "nog geen stem")
+    assert strings.hasPrefix(speaker_train(speaker_ear(1, speaker_echo).trainer(), true), "Klaar") && len(speaker_me.e) == 24 && equal(slices.compact(sort(speaker_me.lang)), ["en", "nl"]) && speaker_me.cmd < speaker_me.strict
+    assert strings.contains(speaker_train(speaker_ear(2, speaker_echo).trainer(), true), "niet als de stem") && len(speaker_me.e) == 24     // somebody else cannot be added
+    assert speaker_check(speaker_sound(1, 3.0))?.score >= speaker_me.strict
+    assert speaker_check(speaker_sound(2, 3.0))?.score < speaker_me.cmd
+    assert speaker_check(speaker_sound(1, 0.6))?.score == -1.0
+    let half = speaker_check(slices.concat(speaker_sound(2, 2.0), speaker_sound(1, 4.0)))?
+    assert half.score < speaker_me.limit(6.0)                       // somebody else speaks first, then the owner
+    let _, bad = speaker_check(speaker_sound(7, 3.0))
+    assert bad != nil                                               // the model does not work: an error, never a score
+    // a damaged file never opens her to everybody
+    let keep = speaker_me
+    let good = os.readFile(file)?
+    assert !strings.contains(str(good), "NUMPY")
+    os.writeFile(file, bytes("broken"), 384)?
+    let mut failed = false
+    speaker_load() catch { failed = true }
+    assert failed && speaker_me == keep && !speaker_broken
+    speaker_me = nil
+    speaker_load() catch { }
+    assert speaker_me == nil && speaker_broken && !speaker_ready()
+    let _, closed = speaker_check(speaker_sound(1, 3.0))
+    assert closed != nil
+    os.writeFile(file, good[..len(good) - 1], 384)?
+    speaker_load() catch { }
+    assert speaker_broken
+    os.writeFile(file, good, 384)?
+    speaker_load()?
+    assert !speaker_broken && len(speaker_me.e) == 24 && speaker_me.strict == keep.strict
+    let strangers = os.readFile(speaker_file("strangers.npy"))?
+    os.writeFile(speaker_file("strangers.npy"), strangers[..5000], 384)?
+    let mut missing = false
+    speaker_load() catch { missing = true }
+    assert missing && speaker_me != nil
+    os.writeFile(speaker_file("strangers.npy"), strangers, 384)?
+    // the model file was changed
+    os.writeFile(speaker_file("redimnet2-b6.onnx"), bytes("another model"), 384)?
+    let was = speaker_model
+    speaker_model = nil
+    let mut why = ""
+    speaker_net() catch err { why = "{err}" }
+    assert strings.contains(why, "was changed") && speaker_broken
+    speaker_model = was
+    speaker_load()?
+    // again on the same day adds to it
+    assert strings.contains(speaker_train(speaker_ear(1, speaker_echo).trainer(), false), "24 van de 24 zinnen had ik al herkend. Doe dit morgen") && len(speaker_me.e) == 48
+    speaker_ask = no
+    assert strings.contains(speaker_forget(true), "pincode") && speaker_me != nil
+    speaker_ask = yes
+    assert strings.contains(speaker_forget(true), "gewist") && speaker_me == nil && !exists(file) && !speaker_broken
+    // the old file, not encrypted
+    let mut b = &bytes.Buffer{}
+    let z = zip.newWriter(b)
+    let w = z.create("e.npy")?
+    w.write(speaker_npy(SpeakerArray{shape: [1, 192], f: map(speaker_rough(), fn(v: float) -> f32 { f32(v) }), s: []}))?
+    for name in ["lang", "day"] {
+        let q = z.create(name + ".npy")?
+        q.write(speaker_npy(SpeakerArray{shape: [1], f: [], s: ["nl"]}))?
+    }
+    z.close()?
+    os.writeFile(speaker_file("profile.npz"), b.bytes(), 384)?
+    speaker_load()?
+    assert len(speaker_me.e) == 1 && exists(file) && !exists(speaker_file("profile.npz"))
+    speaker_test_end()?
+}
+
+test "speaker: the microphone of the phone" {
+    speaker_test_start()?
+    let echo = fn(lang: str, a: [f32]) -> str! { SPEAKER_READ[len(speaker_course.e)].text }
+    let take = fn(i: int, person: int) -> &json.Value { speaker_course_take(i, speaker_sound(person, 3.0), echo) }
+    assert strings.contains(speaker_course_begin().at("error").str(), "op de computer")              // the PC first
+    assert strings.hasPrefix(speaker_train(speaker_ear(1, speaker_echo).trainer(), true), "Klaar")
+    assert take(0, 1).has("error")                                                                   // not without the PIN
+    let yes = speaker_ask
+    speaker_ask = fn(why: str) -> bool { false }
+    assert strings.contains(speaker_course_begin().at("error").str(), "pincode") && take(0, 1).has("error")
+    speaker_ask = yes
+    assert len(speaker_course_begin().at("lines").items()) == 16
+    let wrong = speaker_course_take(0, speaker_sound(1, 3.0), fn(lang: str, a: [f32]) -> str! { "iets anders" })
+    assert strings.contains(wrong.at("again").str(), "verstond")
+    for i in 0..15 { assert take(i, 1).at("next").int() == i + 1 }
+    assert strings.hasPrefix(take(15, 1).at("done").str(), "Klaar") && len(speaker_me.e) == 40 && len(speaker_me.c) == 4 && contains(speaker_me.lang, "nl-phone")
+    assert take(15, 1).has("error")                                                                  // it is over
+    speaker_course_begin()
+    for i in 0..15 { take(i, 2) }
+    assert strings.contains(take(15, 2).at("done").str(), "niet als de stem") && len(speaker_me.e) == 40      // somebody else
+    speaker_course_begin()
+    assert take(3, 1).has("error") && take(0, 1).has("error")                                        // out of order ends it
+    speaker_test_end()?
+}
+
+test "speaker: the unlock proof" {
+    speaker_test_start()?
+    let prove = fn(e: &SpeakerEar, phone: bool) -> Proof { speaker_prove(e.trainer(), phone) }
+    assert !prove(speaker_ear(1, speaker_echo), false).ok           // nothing trained yet
+    assert strings.hasPrefix(speaker_train(speaker_ear(1, speaker_echo).trainer(), false), "Klaar")
+    assert strings.contains(prove(speaker_ear(1, speaker_echo), true).why, "telefoon")     // no phone linked
+    write_file(speaker_file("phone.json"), `{}`)?
+    assert prove(speaker_ear(1, speaker_echo), true).ok && prove(speaker_ear(1, speaker_echo), false).ok
+    let near = speaker_near
+    speaker_near = fn() -> bool { false }
+    assert !prove(speaker_ear(1, speaker_echo), true).ok && prove(speaker_ear(1, speaker_echo), false).ok
+    speaker_near = fn() -> bool { [true][len(home("")) + 5] }       // a crash in the phone check
+    assert !prove(speaker_ear(1, speaker_echo), true).ok
+    speaker_near = near
+    let live = speaker_live_by
+    speaker_live_by = fn(a: [f32]) -> bool! { false }
+    assert strings.contains(prove(speaker_ear(1, speaker_echo), true).why, "luidspreker")
+    speaker_live_by = fn(a: [f32]) -> bool! { fail "no measurement" }
+    assert !prove(speaker_ear(1, speaker_echo), true).ok
+    speaker_live_by = live
+    write_file(speaker_file("live.json"), "broken")?
+    assert !prove(speaker_ear(1, speaker_echo), true).ok && speaker_has_limit()
+    os.remove(speaker_file("live.json"))?
+    assert !prove(speaker_ear(1, fn(t: str) -> str { "afwas, banaan, tafel." }), true).ok                    // a recording of earlier words
+    assert !prove(speaker_ear(1, fn(t: str) -> str { let w = strings.fields(t)
+        w[2] + " " + w[1] + " " + w[0] }), true).ok
+    assert prove(speaker_ear(1, fn(t: str) -> str { "" }), true).why == "Ik hoorde niets."
+    let mut n = 0
+    assert prove(speaker_ear(1, fn(t: str) -> str { n += 1
+        if n == 1 { "iets anders" } else { t } }), true).ok                                                  // misheard once is fine
+    assert !prove(speaker_ear(2, speaker_echo), true).ok && !prove(speaker_ear(2, speaker_echo), false).ok   // another voice with the right words
+    let mut mixed = speaker_ear(1, speaker_echo)
+    mixed.change = fn(t: str) -> str { mixed.person = if strings.hasPrefix(mixed.said[len(mixed.said) - 1], "Zeg") { 1 } else { 2 }
+        t }
+    assert !prove(mixed, true).ok                                   // the owner's voice for the first half only
+    let mut brief = speaker_ear(1, speaker_echo)
+    brief.sec = 1.2
+    assert !prove(brief, true).ok                                   // too little speech to be sure
+    let crash = Trainer{say: fn(t: str) { }, show: fn(t: str) { }, listen: fn(a: str, b: str) -> Listened { [Listened{text: "", audio: []}][len(a) + 5] }}
+    assert !speaker_prove(crash, false).ok
+    let words = read_file(speaker_file("words.txt"))?
+    assert len(speaker_words()?) == 512
+    assert len(slices.compact(sort(speaker_sample(speaker_words()?, 30)?))) == 30
+    write_file(speaker_file("words.txt"), strings.repeat("hallo ", 500))?
+    assert !prove(speaker_ear(1, speaker_echo), true).ok
+    write_file(speaker_file("words.txt"), words)?
+    speaker_broken = true
+    assert !prove(speaker_ear(1, speaker_echo), true).ok
+    speaker_test_end()?
+}
+
+test "speaker: a long sentence is judged as a whole" {
+    speaker_test_start()?
+    let v = [[0.0, 0.0], [1.0, 0.0], [0.3, 0.954], [-0.2, 0.98]]
+    speaker_speech_by = fn(a: [f32]) -> [f32]! { a }
+    speaker_embed_by = fn(x: [f32]) -> [float]! { v[speaker_median(x) / 1000] }
+    speaker_me = &Voice{e: [], lang: [], day: [], c: [[1.0, 0.0]], near: 0.5, cmd: 0.55, strict: 0.63}
+    let ok = fn(who: [float]) -> bool! {
+        let mut a: [f32] = []
+        for i in 0..len(who) / 2 { a = slices.concat(a, slices.repeat([f32(who[2 * i])], int(who[2 * i + 1] * 16000.0))) }
+        speaker_check(a)?.score >= 0.45
+    }
+    assert ok([2.0, 5.0, 1.0, 25.0])?
+    assert ok([1.0, 10.0, 3.0, 1.5, 1.0, 10.0])?                    // a bad start or one cough is fine
+    assert !ok([3.0, 30.0])?                                        // somebody else is not
+    assert !ok([1.0, 9.0, 3.0, 4.5, 1.0, 9.0])?
+    assert !ok([2.0, 5.0])?
+    speaker_test_end()?
+    let all = speaker_starts(480000)
+    for p in [[48000, 80000], [67200, 96000]] {
+        let a = speaker_starts(p[0])
+        for x in a[..len(a) - 1] { assert contains(speaker_starts(p[1]), x) }     // what speaker_ahead did stays useful
+    }
+    assert len(all) <= 20 && len(speaker_starts(32000)) == 0 && speaker_starts(144000)[len(speaker_starts(144000)) - 1] == 120000
+    for i in 1..len(all) { assert all[i] - all[i - 1] <= 24000 }
+}
+
+// Without the part below 700 Hz, like the loudspeaker of a phone: 4 times what is above it, one after the other.
+fn speaker_thin(a: [f32]) -> [f32] {
+    let mut x = map(a, fn(v: f32) -> float { float(v) })
+    for _ in 0..8 {
+        let mut was = 0.0
+        let mut y = 0.0
+        for i, v in x {
+            y = 0.76 * (y + v - was)
+            was = v
+            x[i] = y
+        }
+    }
+    map(x, fn(v: float) -> f32 { f32(v) })
+}
+
+test "speaker: live or a loudspeaker" {
+    speaker_test_start()?
+    speaker_mic = "Microphone (2- Nor-Tec streamin"
+    speaker_speech_by = fn(a: [f32]) -> [f32]! { a[8000..] }
+    let wide = fn() -> [f32] { slices.concat(speaker_zeros(8000), speaker_noise(32000, 0.1)) }
+    assert speaker_key(speaker_mic) == "Microphone (Nor-Tec streami" && !speaker_has_limit()
+    assert speaker_live(wide(), 0.0)?
+    assert speaker_live(speaker_thin(wide()), 0.0)?                 // not measured yet: everything passes
+    assert speaker_between([-2.0, -3.0, -4.0, -20.0], [-12.0, -15.0, -11.0, 0.0])? == -7.0
+    let _, touch = speaker_between([-5.0, -5.0, -6.0], [-7.0, -8.0, -9.0])
+    assert touch != nil
+    assert strings.contains(speaker_collect(speaker_ear(1, speaker_echo).trainer()), "ken je stem nog niet")
+    speaker_me = &Voice{e: [], lang: [], day: [], c: [], near: 0.5, cmd: 0.55, strict: 0.63}
+    let mut n = 0
+    let turns = Trainer{say: fn(t: str) { }, show: fn(t: str) { }, listen: fn(lang: str, hint: str) -> Listened {
+        n += 1
+        Listened{text: "x", audio: speaker_turn(n, wide())}
+    }}
+    let yes = speaker_ask
+    speaker_ask = fn(why: str) -> bool { false }
+    assert strings.contains(speaker_collect(turns), "pincode") && n == 0
+    speaker_ask = yes
+    assert strings.hasPrefix(speaker_collect(turns), "Klaar") && speaker_has_limit()
+    assert speaker_live(wide(), 0.0)?
+    assert !speaker_live(speaker_thin(wide()), 0.0)?
+    assert !speaker_live(speaker_zeros(8000), 0.0)?
+    let same = Trainer{say: turns.say, show: turns.show, listen: fn(lang: str, hint: str) -> Listened { Listened{text: "x", audio: wide()} }}
+    assert strings.contains(speaker_collect(same), "weinig verschil")
+    assert !speaker_live(speaker_thin(wide()), 0.0)?     // the old limit stays
+    write_file(speaker_file("live.json"), `{"Microphone (Nor-Tec streami": "-3"}`)?
+    let _, bad = speaker_live(wide(), 0.0)
+    assert bad != nil && speaker_has_limit()                        // a damaged limit is not "never measured"
+    speaker_test_end()?
+}
+fn speaker_turn(n: int, wide: [f32]) -> [f32] { if n <= 10 { wide } else if n <= 20 { speaker_thin(wide) } else { [] } }
+
+test "speaker: the phone nearby" {
+    speaker_test_start()?
+    let phone = SpeakerPhone{addr: 0x112233445566, name: "Test"}
+    let mut asked: [str] = []
+    let mut answers = "1105"
+    speaker_connect_by = fn(addr: int, service: str) -> bool! {
+        push(asked, service)
+        if answers == "error" { fail "Bluetooth is off" }
+        addr == phone.addr && service == answers
+    }
+    assert !speaker_near_real(3.0)                                  // no file
+    write_file(speaker_file("phone.json"), "hello")?
+    assert !speaker_near_real(3.0)                                  // an unreadable phone file means no
+    assert strings.contains(speaker_link_phone(), "geen gekoppelde telefoon")
+    speaker_phones = fn() -> [SpeakerPhone]! { [phone, phone] }
+    assert strings.contains(speaker_link_phone(), "meerdere")
+    speaker_phones = fn() -> [SpeakerPhone]! { [phone] }
+    let yes = speaker_ask
+    speaker_ask = fn(why: str) -> bool { false }
+    assert strings.contains(speaker_link_phone(), "pincode") && len(asked) == 0
+    speaker_ask = yes
+    answers = "none"
+    assert strings.contains(speaker_link_phone(), "antwoordt niet") && equal(asked, ["1105", "111f", "112f", "1132"])
+    answers = "1132"
+    assert speaker_link_phone() == "Je telefoon is gekoppeld." && speaker_has_phone() && speaker_near_real(3.0)
+    asked = []
+    answers = "none"
+    assert !speaker_near_real(3.0) && len(asked) == 2               // one retry
+    answers = "error"
+    assert !speaker_near_real(3.0)
+    answers = "1132"
+    speaker_phones = fn() -> [SpeakerPhone]! { [] }
+    assert !speaker_near_real(3.0)                                  // pairing removed
+    speaker_phones = fn() -> [SpeakerPhone]! { [phone] }
+    speaker_connect_by = fn(addr: int, service: str) -> bool! {
+        sleep(0.5)
+        true
+    }
+    assert !speaker_near_real(0.1) && speaker_near_real(3.0)        // too late means no
+    for bad in [`{}`, `{"addr": 18838586676582}`, `{"addr": 18838586676582, "service": "x"}`, `{"addr": 1, "service": "1132"}`, "[]"] {
+        write_file(speaker_file("phone.json"), bad)?
+        assert !speaker_near_real(3.0)
+    }
+    assert hex.encodeToString(speaker_address(0x112233445566, "1105")) == "20006655443322110000" + "0511000000000010800000805f9b34fb" + "00000000"
+    speaker_test_end()?
+}
+
+test "speaker: small things" {
+    assert speaker_letters("Hé, Nova! Ça vä?") == "henovaava"
+    assert speaker_alike("Hey Nova.", "hey nova") == 1.0
+    assert abs(speaker_percentile([4.0, 1.0, 3.0, 2.0], 50.0) - 2.5) < 0.000001 && speaker_percentile([1.0, 2.0], 100.0) == 2.0
+    let a = speaker_read_npy(speaker_npy(SpeakerArray{shape: [2, 2], f: [1.5, 2.0, -3.0, 4.0], s: []}))?
+    assert equal(a.f, [1.5, 2.0, -3.0, 4.0]) && equal(a.shape, [2, 2])
+    let b = speaker_npy(SpeakerArray{shape: [2], f: [], s: ["nl", "2026"]})
+    assert equal(speaker_read_npy(b)?.s, ["nl", "2026"])
+    assert (len(b) - 32) % 64 == 0
+    for bad in [b[..len(b) - 1], b[..20], b[..5], bytes("hello hello hello")] {
+        let _, err = speaker_read_npy(bad)
+        assert err != nil
+    }
+    let _, empty = speaker_dpapi("CryptUnprotectData", bytes("nonsense"))
+    assert empty != nil
+}
+
+test "speaker: Windows has the PIN prompt" {                        // nothing is shown
+    let mut state = -1
+    assert speaker_apart(fn() -> bool! {
+        dll.release(speaker_factory(SPEAKER_CONSENT, "39E050C3-4E74-441A-8DC0-B81104DF949C")?)     // IUserConsentVerifierInterop is there too
+        let f = speaker_factory(SPEAKER_CONSENT, SPEAKER_CONSENT_ID)?
+        let out = dll.bytes(8)
+        if dll.method(f, 6, out) < 0 { fail "no answer" }
+        state = speaker_wait(dll.get64(out, 0), 10.0, fn() { })?
+        true
+    }, "pin prompt")
+    print("the PIN prompt: {state} (0 is ready)")
+    assert state >= 0 && state <= 4
+    assert !speaker_apart(fn() -> bool! { speaker_factory("Windows.Nothing.Here", SPEAKER_CONSENT_ID)? > 0 }, "pin prompt")
+    assert !speaker_apart(fn() -> bool! { [true][len(home("")) + 5] }, "pin prompt")     // a crash means no
+}
+
+test "speaker: the real models" {
+    if env("NOVA_DATA") == "" { return }                            // only with a folder for tests: nothing is read in the real voiceid
+    assert len(speaker_speech(speaker_zeros(16000))?) == 0
+    let e = speaker_embed(speaker_noise(32000, 1.0))?
+    let mut n = 0.0
+    for x in e { n += x * x }
+    assert len(e) == 192 && abs(n - 1.0) < 0.001
+}

@@ -1,0 +1,311 @@
+// Fun in a call, in the process of the webcam (nova.exe webcam), so a call goes on when Nova stops: a picture over the camera in OBS, and sounds that the others hear.
+// Sounds: the microphone of the user and the soundboard go together into the sound cable of Steam; the call must use "Microphone (Steam Streaming Microphone)".
+// Both sides of that cable need the same format, else it sounds garbled: make\cable.py sets it (once; again when Steam puts its own back).
+// panel.ratel (in Nova herself) decides what to show and play, and tells it here with one line of JSON.
+use "./base.ratel"
+use "./mics.ratel"
+use "./pc.ratel"
+use "./sound.ratel"
+use "dll"
+use "io"
+use "json"
+use "mic"
+use "net"
+use "os"
+use "os/exec"
+use "path/filepath"
+use "slices"
+use "strings"
+use "sync"
+use "task"
+
+let CALL_AT = "127.0.0.1:18773"
+let CALL_CABLE = "Speakers (Steam Streaming Micro"      // Windows cuts these names off
+let CALL_RATE = 48000
+let CALL_BLOCK = 960                                    // 20 ms
+let CALL_LOUD = 0.5                                     // how loud the others hear a sound, beside his voice
+let CALL_LOCAL = 0.4                                    // how loud the user hears his own sounds
+let CALL_PICTURES = [".jpg", ".jpeg", ".png", ".gif", ".webp"]
+let CALL_SOUNDS = [".wav", ".mp3", ".ogg", ".m4a", ".flac", ".opus"]
+// These use a microphone too, but it is no call.
+let CALL_NOT = ["nova", "ratel", "ffmpeg", "ffplay", "python", "obs64", "wispr flow", "voicestudio", "lodica", "steam", "steamwebhelper", "robloxplayerbeta", "javaw", "windows.immersivecontrolpanel"]
+
+// The user puts his files in Downloads\memes and Downloads\sounds.
+fn call_dir(what: str) -> str { if env("NOVA_DATA") != "" { home(what) } else { filepath.join(env("USERPROFILE"), "Downloads", what) } }
+fn call_files(what: str) -> [str] {
+    let kinds: [str] = if what == "memes" { CALL_PICTURES } else { CALL_SOUNDS }
+    let mut out: [str] = []
+    for f in os.readDir(call_dir(what)) catch { return out } {
+        if !f.isDir() && contains(kinds, strings.toLower(filepath.ext(f.name()))) { push(out, f.name()) }
+    }
+    out = sort(out)
+    out[..min(len(out), 60)]
+}
+fn call_plain(file: str) -> str { strings.toLower(strings.trimSuffix(file, filepath.ext(file))) }
+
+fn call_tell(m: &json.Value) {
+    if env("NOVA_DATA") != "" { return }        // a test must not play on the real one
+    let c = net.dial("udp", CALL_AT) catch { return }
+    c.write(bytes(m.text())) catch { }
+    c.close() catch { }
+}
+
+// ---------- is there a call ----------
+
+// The programs that use a microphone now, as Windows shows them in its privacy settings. Discord, WhatsApp, a browser: all the same.
+let mut call_apps = call_real_apps
+fn call_real_apps() -> [str] {
+    let root = `Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone`
+    let mut out: [str] = []
+    for x in call_using(root) { push(out, strings.toLower(x[..max(0, strings.index(x, "_"))])) }        // apps of the store: name_code
+    let plain = call_using(root + `\NonPackaged`)
+    if len(plain) > 0 {
+        let runs = map(pc_procs(), fn(p: PcProc) -> str { p.name })
+        for x in plain {
+            let name = strings.trimSuffix(strings.toLower(x[strings.lastIndex(x, "#") + 1..]), ".exe")
+            if contains(runs, name) { push(out, name) }         // a program that crashed stays in the list
+        }
+    }
+    filter(out, fn(x: str) -> bool { x != "" && !contains(CALL_NOT, x) })
+}
+// The keys in it that are in use: a start, and 0 as the end.
+fn call_using(path: str) -> [str] {
+    let a = dll.of("advapi32.dll")
+    let key = dll.bytes(8)
+    let mut out: [str] = []
+    if a.call("RegOpenKeyExW", -2147483647, path, 0, 0x20019, key) != 0 { return out }
+    let k = dll.get64(key, 0)
+    let mut i = 0
+    while true {
+        let name = dll.bytes(1024)
+        let n = dll.bytes(4)
+        dll.put32(n, 0, 512)
+        if a.call("RegEnumKeyExW", k, i, name, n, nil, nil, nil, nil) != 0 { break }
+        i += 1
+        let sub = dll.text(name)
+        let time = fn(what: str) -> int {
+            let b = dll.bytes(8)
+            let size = dll.bytes(4)
+            dll.put32(size, 0, 8)
+            if a.call("RegGetValueW", k, sub, what, 0xFFFF, nil, b, size) != 0 { -1 } else { dll.get64(b, 0) }
+        }
+        if time("LastUsedTimeStop") == 0 && time("LastUsedTimeStart") > 0 { push(out, sub) }
+    }
+    a.call("RegCloseKey", k)
+    out
+}
+
+// ---------- the picture over the camera ----------
+
+struct CallShow { lock: &sync.Mutex, name: str, told: float }
+let call_show = &CallShow{lock: &sync.Mutex{}, name: "", told: 0.0}
+impl CallShow {
+    fn set(mut self, name: str) {
+        self.lock.lock()
+        self.name = name
+        self.told = now()
+        self.lock.unlock()
+    }
+    // Nova says it again every second: when she stops, the picture goes away too.
+    fn get(mut self) -> str {
+        self.lock.lock()
+        let name: str = if now() - self.told < 4.0 { self.name } else { "" }
+        self.lock.unlock()
+        name
+    }
+    // Waits until it is something else than was.
+    fn next(mut self, was: str, most: float) -> str {
+        let end = now() + most
+        while self.get() == was && now() < end { sleep(0.03) }
+        self.get()
+    }
+}
+// Only a picture that is in the folder: never another file.
+fn call_picture(name: str) -> [byte]! {
+    if !contains(call_files("memes"), name) { fail "there is no such picture" }
+    os.readFile(filepath.join(call_dir("memes"), name))?
+}
+
+// ---------- the sounds ----------
+
+struct CallSound { x: [i16], at: int }
+struct CallMix { lock: &sync.Mutex, on: bool, all: [&CallSound], turn: int }       // on: a call hears it. turn: counts the stops
+let CALL_SILENT: [&CallSound] = []
+let call_mix = &CallMix{lock: &sync.Mutex{}, on: false, all: CALL_SILENT, turn: 0}
+
+fn call_wide(b: [byte], n: int) -> [i16] {
+    let mut out: [i16] = []
+    for i in 0..n / 2 { push(out, i16(dll.get16(b, 2 * i))) }
+    out
+}
+fn call_load(name: str) -> [i16]! {
+    if !contains(call_files("sounds"), name) { fail "there is no such sound" }
+    let b = bytes(run_hidden(15.0, "ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-i", "file:" + filepath.join(call_dir("sounds"), name), "-t", "60", "-ac", "1", "-ar", "{CALL_RATE}", "-f", "s16le", "-"])?)
+    call_wide(b, len(b))
+}
+
+impl CallMix {
+    fn play(mut self, name: str) -> ! {
+        let x = call_load(name)?
+        self.lock.lock()
+        if self.on { push(self.all, &CallSound{x: map(x, fn(v: i16) -> i16 { sound_louder(int(v), CALL_LOUD) }), at: 0}) }
+        let turn = self.turn
+        self.lock.unlock()
+        let out = sound_open_on(-1, CALL_RATE)?                  // what Windows uses: the headset of the user
+        let mut at = 0
+        while at < len(x) && self.turn == turn {
+            let end = min(len(x), at + CALL_BLOCK * 5)
+            out.write(map(x[at..end], fn(v: i16) -> i16 { sound_louder(int(v), CALL_LOCAL) }))?
+            at = end
+        }
+        if self.turn == turn { out.close() } else { out.abort() }
+    }
+    fn stop(mut self) {
+        self.lock.lock()
+        self.turn += 1
+        self.all = CALL_SILENT
+        self.lock.unlock()
+    }
+    // The microphone, with the sounds that play now in it.
+    fn add(mut self, voice: [i16]) -> [i16] {
+        self.lock.lock()
+        let mut out: [i16] = []
+        for i, v in voice {
+            let mut sum = int(v)
+            for s in self.all { if s.at + i < len(s.x) { sum += int(s.x[s.at + i]) } }
+            push(out, i16(min(32767, max(-32768, sum))))
+        }
+        for s in self.all { s.at += len(voice) }
+        self.all = filter(self.all, fn(s: &CallSound) -> bool { s.at < len(s.x) })
+        self.lock.unlock()
+        out
+    }
+}
+
+fn call_cable() -> int {
+    for i in 0..dll.i32(sound_card("waveOutGetNumDevs", [])) {
+        let b = dll.bytes(84)
+        if dll.i32(sound_card("waveOutGetDevCapsW", [i, dll.address(b), 84])) == 0 && strings.hasPrefix(dll.text(b[8..72]), CALL_CABLE) { return i }
+    }
+    -1
+}
+// Windows had the cable muted, at volume 0.
+fn call_open_cable() -> ! {
+    mics_com(fn(keep: fn(int) -> int) -> ! {
+        let b = dll.bytes(8)
+        let n = dll.bytes(4)
+        let list = keep(mics_got(dll.method(mics_devices(keep)?, 3, 0, 1, b), b, "loudspeakers")?)
+        mics_good(dll.method(list, 3, n), "loudspeakers")?
+        for i in 0..dll.get32(n, 0) {
+            let dev = keep(mics_got(dll.method(list, 4, i, b), b, "loudspeaker")?)
+            if !strings.hasPrefix(mics_name(dev), CALL_CABLE) { continue }
+            let v = keep(mics_got(dll.method(dev, 3, dll.guid("5CDF2C82-841E-4546-9722-0CF74078229A"), 23, nil, b), b, "volume of the cable")?)
+            mics_good(dll.method(v, 14, 0, nil), "the cable")?
+        }
+    })?
+}
+
+// The same choice as Nova's ears: an external microphone before the one of the laptop.
+struct CallMic { name: str, gain: float }
+fn call_mic(all: [str]) -> CallMic {
+    let low = fn(x: str) -> str { strings.toLower(x) }
+    for x in all { if !strings.contains(low(x), "array") && !strings.contains(low(x), "steam") && !strings.contains(low(x), "mix") { return CallMic{name: x, gain: 25.0} } }
+    for x in all { if strings.contains(low(x), "array") { return CallMic{name: x, gain: 1.0} } }
+    CallMic{name: "", gain: 1.0}
+}
+
+// One call, until no program uses a microphone any more.
+fn call_run(cable: int) -> ! {
+    let m = call_mic(mic.list()?)
+    if m.name == "" { fail "no microphone" }
+    call_open_cable()?
+    let out = sound_open_on(cable, CALL_RATE)?
+    let mut c = exec.command("ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "dshow", "-audio_buffer_size", "20", "-i", "audio=" + m.name, "-ac", "1", "-ar", "{CALL_RATE}", "-f", "s16le", "-")
+    hide(mut c)
+    let from = c.stdoutPipe()?
+    c.start()?
+    print("call: on,", strings.join(call_apps(), ", "), "with", m.name)
+    let over = task.newFlag()
+    task.start(fn() {
+        let mut quiet = 0
+        while quiet < 3 && !over.wait(1.0) { if len(call_apps()) == 0 { quiet += 1 } else { quiet = 0 } }
+        c.process.kill() catch { }
+    })
+    call_mix.lock.lock()
+    call_mix.on = true
+    call_mix.lock.unlock()
+    let b = dll.bytes(2 * CALL_BLOCK)
+    let mut bad = ""
+    while bad == "" {
+        io.readFull(from, b) catch { break }
+        let x = call_mix.add(map(call_wide(b, len(b)), fn(v: i16) -> i16 { sound_louder(int(v), m.gain) }))
+        let left = out.left()
+        if left > 0.2 { continue }                              // the clocks of the two differ: never later than this
+        if left == 0.0 { out.write(slices.repeat([i16(0)], 2 * CALL_BLOCK)) catch e { bad = "{e}" } }
+        if bad == "" { out.write(x) catch e { bad = "{e}" } }
+    }
+    call_mix.lock.lock()
+    call_mix.on = false
+    call_mix.lock.unlock()
+    over.set()
+    c.process.kill() catch { }
+    c.wait() catch { }
+    out.abort()
+    print("call: off", bad)
+}
+
+fn call_hear(m: &json.Value) {
+    if m.has("overlay") { call_show.set(m.at("overlay").str()) }
+    if m.at("stop").bool() { call_mix.stop() }
+    let name = m.at("play").str()
+    if name != "" { task.start(fn() { call_mix.play(name) catch e { print("sound:", e) } }) }
+}
+
+fn call_serve() -> ! {
+    let l = net.listenPacket("udp", CALL_AT)?
+    task.start(fn() {
+        let b = dll.bytes(4096)
+        while true {
+            let n, _, err = l.readFrom(b)
+            if err != nil { sleep(0.2); continue }
+            let m = json.parse(str(b[..n])) catch { continue }
+            call_hear(m)
+        }
+    })
+    task.start(fn() {
+        while true {
+            sleep(1.5)
+            if len(call_apps()) == 0 { continue }
+            let cable = call_cable()
+            if cable < 0 { sleep(30.0); continue }
+            task.try(fn() { call_run(cable) catch e { print("call:", e); sleep(3.0) } }) catch e { print("call:", e); sleep(3.0) }
+        }
+    })
+}
+
+test "call: files, sounds and the picture" {
+    let dir = os.mkdirTemp("", "nova-call")?
+    let was = os.getenv("NOVA_DATA")
+    os.setenv("NOVA_DATA", dir)?
+    os.mkdirAll(home("memes"), 448)?
+    for f in ["b.PNG", "a.jpg", "x.txt"] { write_file(filepath.join(home("memes"), f), f)? }
+    write_file(home("secret.jpg"), "no")?
+    assert equal(call_files("memes"), ["a.jpg", "b.PNG"]) && len(call_files("sounds")) == 0 && call_plain("Fry One.JPG") == "fry one"
+    assert str(call_picture("a.jpg")?) == "a.jpg"
+    for bad in ["x.txt", `..\secret.jpg`, "../secret.jpg", ""] {
+        let _, err = call_picture(bad)
+        assert err != nil
+    }
+    call_show.set("a.jpg")
+    assert call_show.next("", 1.0) == "a.jpg"
+    call_show.told = now() - 5.0                    // Nova is gone
+    assert call_show.next("a.jpg", 1.0) == ""
+    let m = &CallMix{lock: &sync.Mutex{}, on: true, all: CALL_SILENT, turn: 0}
+    push(m.all, &CallSound{x: [100, 200, 300], at: 0})
+    push(m.all, &CallSound{x: [32000], at: 0})
+    assert equal(m.add([1000, 1]), [i16(32767), i16(201)]) && equal(m.add([5, 6]), [i16(305), i16(6)]) && len(m.all) == 0
+    assert call_mic(["Microphone Array (Realtek(R) Audio)", "Microphone (Steam Streaming Microphone)", "Microphone (Nor-Tec streaming mic)"]).name == "Microphone (Nor-Tec streaming mic)"
+    assert call_mic(["Microphone (Steam Streaming Microphone)"]).name == ""
+    os.setenv("NOVA_DATA", was)?
+    os.removeAll(dir)?
+}

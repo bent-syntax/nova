@@ -1,0 +1,3 @@
+use "./base.ratel"
+// STUB. Group "phones" replaces this. Its own process: nova.exe webcam
+fn webcam_main() -> ! { }

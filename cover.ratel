@@ -1,0 +1,245 @@
+// Dark screens for the false sleep: all but one are disconnected, the last one is black and switched off over its cable
+// (or dimmed, if that is the laptop panel), and the mics are muted. Turning every screen off in Windows puts this laptop in Modern Standby,
+// which cuts power to USB: the microphone resets and forgets that it was muted.
+// Its own process: nova.exe cover [--listen]. Closes when its input closes (Nova wakes up or stops), on a click, Esc, Enter or space,
+// or when a monitor is unplugged. Everything is connected again at the end. nova.exe cover 5 tries it for 5 s.
+// --listen: the mics stay on, because he only left the room (away.ratel)
+use "./pc.ratel"
+use "./screens.ratel"
+use "./mics.ratel"
+use "dll"
+use "io"
+use "os"
+use "regex"
+use "runtime"
+use "strings"
+use "sync"
+use "task"
+
+let cover_closing = task.newFlag()
+let cover_done = task.newFlag()
+
+// Reads the brightness of the built-in panel (level ""), or sets it. "" when it cannot.
+fn cover_laptop(level: str) -> str {
+    let mut cmd = "(Get-CimInstance -Namespace root/wmi WmiMonitorBrightness).CurrentBrightness"
+    if level != "" { cmd = `Get-CimInstance -Namespace root/wmi WmiMonitorBrightnessMethods | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{Timeout=[uint32]0;Brightness=[byte]` + level + "\}" }
+    strings.trimSpace(run_hidden(30.0, "powershell", ["-NoProfile", "-Command", cmd]) catch { "" })
+}
+
+// Whatever goes wrong in one step, the next one must still be done: otherwise he sits in front of dark screens.
+fn cover_step(what: str, work: fn()) { task.try(work) catch err { print("{what} failed:", err) } }
+
+fn cover_main(listen: bool) -> ! {
+    // Ctrl+C, or the window of Nova is closed: first connect the screens again.
+    dll.of("kernel32.dll").call("SetConsoleCtrlHandler", dll.callback(1, fn(p: [int]) -> int {
+        cover_closing.set()
+        if dll.u32(p[0]) >= 2 { cover_done.wait(5.0) }
+        1
+    }), true)
+    let plugged = screens_connected()
+    cover_step("cover", fn() {
+        print("disconnect screens:", screens_off())             // Nova waits for this line and the next one before she pauses the programs
+        let mut n = 0
+        let mut bad = ""
+        if !listen { cover_step("mute", fn() { n = mics_mute() catch err { bad = str(err); 0 } }) }
+        if bad == "" { print("muted mics:", n) } else { print("mute failed:", bad) }
+        cover_show(plugged)
+    })
+    cover_restore()
+    cover_done.set()
+}
+// Everything back as it was. Nova already let the programs go on, unless she crashed or was killed; and she needs this herself when the cover was killed.
+fn cover_restore() {
+    cover_step("go on", fn() { pc_resume() })
+    cover_step("unmute", fn() { mics_unmute() catch err { print("unmute failed:", err) } })
+    cover_step("monitor on", fn() { if !screens_panel() { screens_power(1) } })
+    cover_step("connect screens", screens_on)
+}
+
+// The last screen goes dark: off over its cable, or the panel of the laptop dimmed. level: how bright that was, "" is not known.
+let mut cover_bright = cover_laptop
+let mut cover_panel = screens_panel
+struct CoverDim { lock: &sync.Mutex, level: str }
+impl CoverDim {
+    // One at a time: when Windows switches a screen on again, a second one starts, and that would read the 0 of the first as how bright it was.
+    fn dark(mut self) {
+        self.lock.lock()
+        cover_step("dim", fn() {
+            if !cover_panel() {
+                sleep(1.5)
+                print("monitor power:", screens_power(5))
+            } else if self.level == "" {
+                self.level = cover_bright("")
+                if regex.new(`\d+`).is(self.level) { cover_bright("0") }
+            }
+        })
+        self.lock.unlock()
+    }
+    fn back(mut self) { cover_step("brightness", fn() { if regex.new(`\d+`).is(self.level) { cover_bright(self.level) } }) }
+}
+
+// What ends it: any button of the mouse, Esc, Enter, space. Not every key: the mute button of a microphone can send a media key.
+fn cover_ends(msg: int, key: int) -> bool {
+    contains([0x201, 0x204, 0x207, 0x20B, 0x10], msg) || msg == 0x100 && contains([0x1B, 0x0D, 0x20], key)
+}
+// A black window without a border or a mouse pointer, not visible yet.
+fn cover_window() -> int {
+    let u = dll.of("user32.dll")
+    let proc = dll.callback(4, fn(p: [int]) -> int {
+        let msg = dll.u32(p[1])
+        if cover_ends(msg, p[2]) {
+            cover_closing.set()
+            return 0
+        }
+        if msg == 0x20 {                                        // WM_SETCURSOR
+            u.call("SetCursor", nil)
+            return 1
+        }
+        u.call("DefWindowProcW", p[0], p[1], p[2], p[3])
+    })
+    let name = dll.wide("NovaCover")
+    let c = dll.bytes(72)                                       // WNDCLASSW, see mics_on_tap
+    dll.put64(c, 8, proc)
+    dll.put64(c, 48, dll.of("gdi32.dll").call("GetStockObject", 4))     // black
+    dll.put64(c, 64, dll.address(name))
+    u.call("RegisterClassW", c)
+    dll.keep(name)
+    u.call("CreateWindowExW", 0x88, "NovaCover", nil, 0x80000000, 0, 0, 0, 0, nil, nil, nil, nil)       // TOPMOST | TOOLWINDOW, POPUP
+}
+
+// Counts how often in a row a screen is missing.
+fn cover_missing(plugged: [str], there: [str], lost: int) -> int {
+    for p in plugged { if !contains(there, p) { return lost + 1 } }
+    0
+}
+
+fn cover_show(plugged: [str]) {
+    runtime.lockOSThread()
+    let u = dll.of("user32.dll")
+    let h = cover_window()
+    if h == 0 {
+        print("no black window")
+        return
+    }
+    let fit = fn(flags: int) { u.call("SetWindowPos", h, -1, dll.i32(u.call("GetSystemMetrics", 76)), dll.i32(u.call("GetSystemMetrics", 77)), u.call("GetSystemMetrics", 78), u.call("GetSystemMetrics", 79), flags) }      // all screens that are still on
+    fit(0x40)                                                   // SHOWWINDOW
+    u.call("SetForegroundWindow", h)
+    u.call("SetFocus", h)
+
+    let words = args()
+    let seconds: int = if len(words) > 1 && regex.new(`\d+`).is(words[1]) { parse_int(words[1]) catch { 5 } } else { 0 }
+    let begin = now()
+    if seconds == 0 {
+        task.start(fn() {
+            io.copy(io.discard, os.stdin) catch { }
+            cover_closing.set()
+        })
+    }
+
+    let light = &CoverDim{lock: &sync.Mutex{}, level: ""}
+    let mut wg = sync.WaitGroup{}
+    let dim = fn() {
+        wg.add(1)
+        task.start(fn() {
+            light.dark()
+            wg.done()
+        })
+    }
+    dim()
+
+    let tapped = task.newFlag()
+    task.start(fn() { mics_on_tap(fn() { tapped.set() }) })
+    let mut lost = 0
+    let mut look = now() + 2.0
+    let m = dll.bytes(48)
+    while !cover_closing.isSet() {
+        u.call("MsgWaitForMultipleObjects", 0, nil, false, 100, 0x4FF)
+        while dll.i32(u.call("PeekMessageW", m, nil, 0, 0, 1)) != 0 { u.call("DispatchMessageW", m) }
+        if tapped.isSet() {                                     // Nova hears "wake up" again
+            tapped.clear()
+            cover_step("unmute", fn() { mics_unmute() catch err { print("unmute failed:", err) } })
+        }
+        if seconds > 0 && now() > begin + float(seconds) { cover_closing.set() }
+        if now() < look { continue }
+        look = now() + 2.0
+        cover_step("watch", fn() {                              // a crash here must not skip the brightness below
+            lost = cover_missing(plugged, screens_connected(), lost)
+            if lost == 3 { cover_closing.set() }                // unplugged for 4 s (not a hiccup): wake up, so the laptop screen is there
+            else if lost == 0 && len(screens_active().paths) > 1 {      // Windows switched a screen on again by itself
+                screens_off()
+                dim()
+            }
+        })
+        fit(0x54)                                               // NOZORDER | NOACTIVATE | SHOWWINDOW: the status box stays above it
+    }
+    wg.wait()
+    light.back()
+    u.call("DestroyWindow", h)
+    runtime.unlockOSThread()
+}
+
+// ---------- tests ----------
+test "cover: what ends it" {
+    runtime.lockOSThread()
+    let u = dll.of("user32.dll")
+    let h = cover_window()                                      // never shown
+    assert h != 0 && dll.i32(u.call("IsWindowVisible", h)) == 0
+    for key in [0x41, 0xAD, 0xB3] { u.call("SendMessageW", h, 0x100, key, 0) }
+    u.call("SendMessageW", h, 0x200, 0, 0)                      // the mouse only moves
+    assert !cover_closing.isSet()
+    for x in [[0x100, 0x1B], [0x100, 0x0D], [0x100, 0x20], [0x201, 1], [0x204, 2], [0x10, 0]] {
+        u.call("SendMessageW", h, x[0], x[1], 0)
+        assert cover_closing.isSet()
+        cover_closing.clear()
+    }
+    u.call("DestroyWindow", h)
+    runtime.unlockOSThread()
+}
+
+test "cover: the brightness comes back, also when it dims twice" {
+    let real = cover_bright
+    let mut lock = sync.Mutex{}
+    let mut now_is = "70"
+    let mut reads = 0
+    cover_panel = fn() -> bool { true }
+    cover_bright = fn(level: str) -> str {
+        if level == "" {
+            lock.lock()
+            reads += 1
+            lock.unlock()
+            sleep(0.1)
+        }
+        lock.lock()
+        if level != "" { now_is = level }
+        let is = now_is
+        lock.unlock()
+        is
+    }
+    let light = &CoverDim{lock: &sync.Mutex{}, level: ""}
+    let mut wg = sync.WaitGroup{}
+    wg.add(2)
+    for i in 0..2 {
+        task.start(fn() {
+            sleep(float(i) * 0.05)
+            light.dark()
+            wg.done()
+        })
+    }
+    wg.wait()
+    assert now_is == "0" && light.level == "70" && reads == 1
+    light.back()
+    assert now_is == "70"
+    cover_bright = fn(level: str) -> str { cover_test_crash() }         // a crash lets go of the lock
+    let other = &CoverDim{lock: &sync.Mutex{}, level: ""}
+    other.dark()
+    other.dark()
+    other.back()
+    cover_bright = real
+    cover_panel = screens_panel
+}
+fn cover_test_crash() -> str { [""][len(args()) + 1] }
+
+test "cover: a screen is unplugged" {
+    assert cover_missing(["a", "b"], ["b", "a", "c"], 2) == 0
+    assert cover_missing(["a", "b"], ["b"], 2) == 3
+}

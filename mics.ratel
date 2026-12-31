@@ -1,0 +1,379 @@
+// Mutes the microphones for the night and undoes it. What was muted is kept in muted.json, so a crash or restart can still undo it. The same for the sound of other programs, in hushed.json.
+// Core Audio of Windows, by way of COM. Numbers behind dll.method are the places in the tables of mmdeviceapi.h, audiopolicy.h and endpointvolume.h.
+use "./base.ratel"
+use "dll"
+use "json"
+use "os"
+use "runtime"
+use "strings"
+use "sync"
+use "task"
+
+// A microphone, or a program that can make sound.
+struct Sound { id: str, name: str, active: bool, muted: fn() -> bool!, mute: fn(bool) -> ! }
+
+fn mics_good(hr: int, what: str) -> ! { if dll.i32(hr) < 0 { fail "{what}: error {dll.u32(hr)}" } }
+// The object that a method gave, or an error.
+fn mics_got(hr: int, b: [byte], what: str) -> int! {
+    mics_good(hr, what)?
+    if dll.get64(b, 0) == 0 { fail "{what}: nothing" }
+    dll.get64(b, 0)
+}
+// A text that Windows made for us.
+fn mics_text(hr: int, b: [byte], what: str) -> str! {
+    let at = mics_got(hr, b, what)?
+    let s = dll.textAt(at)
+    dll.of("ole32.dll").call("CoTaskMemFree", at)
+    s
+}
+// COM objects belong to one thread; keep gets what has to be let go at the end.
+fn mics_com(work: fn(fn(int) -> int) -> !) -> ! {
+    runtime.lockOSThread()
+    let ole = dll.of("ole32.dll")
+    let hr = dll.i32(ole.call("CoInitializeEx", nil, 0))
+    let mut held: [int] = []
+    let mut bad: error = nil
+    work(fn(x: int) -> int {
+        push(held, x)
+        x
+    }) catch err { bad = err }
+    while len(held) > 0 { dll.release(pop(held)) }
+    if hr >= 0 { ole.call("CoUninitialize") }
+    runtime.unlockOSThread()
+    if bad != nil { fail bad }
+}
+fn mics_devices(keep: fn(int) -> int) -> int! {
+    let b = dll.bytes(8)
+    keep(mics_got(dll.of("ole32.dll").call("CoCreateInstance", dll.guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), nil, 23, dll.guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), b), b, "sound devices")?)
+}
+fn mics_name(dev: int) -> str {
+    let b = dll.bytes(8)
+    if dll.method(dev, 4, 0, b) < 0 { return "" }                   // OpenPropertyStore
+    let store = dll.get64(b, 0)
+    let mut name = ""
+    for id in [14, 2] {                                             // the friendly name, else the description
+        let mut key = dll.guid("A45C254E-DF1C-4EFD-8020-67D146A850E0")
+        for x in [id, 0, 0, 0] { push(key, byte(x)) }
+        let v = dll.bytes(24)                                       // PROPVARIANT: kind 0, value 8
+        if name == "" && dll.method(store, 5, key, v) >= 0 && dll.get16(v, 0) == 31 { name = dll.textAt(dll.get64(v, 8)) }
+        dll.of("ole32.dll").call("PropVariantClear", v)
+    }
+    dll.release(store)
+    name
+}
+
+// Gives the real microphones in use to work.
+let mut mics_all = fn(work: fn([Sound]) -> !) -> ! { mics_ends(1, work)? }
+// The laptop's own speakers, the ones that Nova speaks through (sound_pick_speaker): one or none.
+let mut mics_speakers = fn(work: fn([Sound]) -> !) -> ! {
+    mics_ends(0, fn(all: [Sound]) -> ! { work(filter(all, fn(s: Sound) -> bool { strings.hasPrefix(s.name, "Speakers (Realtek") }))? })?
+}
+// kind: 0 loudspeakers, 1 microphones.
+fn mics_ends(kind: int, work: fn([Sound]) -> !) -> ! {
+    mics_com(fn(keep: fn(int) -> int) -> ! {
+        let b = dll.bytes(8)
+        let n = dll.bytes(4)
+        let list = keep(mics_got(dll.method(mics_devices(keep)?, 3, kind, 1, b), b, "microphones")?)      // EnumAudioEndpoints: active
+        mics_good(dll.method(list, 3, n), "microphones")?
+        let count = dll.get32(n, 0)
+        let mut out: [Sound] = []
+        for i in 0..count {
+            let dev = keep(mics_got(dll.method(list, 4, i, b), b, "microphone")?)
+            let id = mics_text(dll.method(dev, 5, b), b, "id of a microphone")?
+            let name = mics_name(dev)
+            if strings.contains(strings.toLower(name), "steam") { continue }
+            let v = keep(mics_got(dll.method(dev, 3, dll.guid("5CDF2C82-841E-4546-9722-0CF74078229A"), 23, nil, b), b, "volume of a microphone")?)
+            push(out, Sound{id: id, name: name, active: true, muted: fn() -> bool! { mics_flag(dll.bytes(4), v, 15)? }, mute: fn(on: bool) -> ! { mics_good(dll.method(v, 14, on, nil), "mute")? }})
+        }
+        work(out)?
+    })?
+}
+fn mics_flag(b: [byte], object: int, n: int) -> bool! {
+    mics_good(dll.method(object, n, b), "is it muted")?
+    dll.get32(b, 0) != 0
+}
+
+// Gives everything that can make sound on the default speaker to work, except this program. All speakers would take .7 s instead of .05.
+let mut mics_programs = fn(work: fn([Sound]) -> !) -> ! {
+    mics_com(fn(keep: fn(int) -> int) -> ! {
+        let b = dll.bytes(8)
+        let n = dll.bytes(4)
+        let dev = keep(mics_got(dll.method(mics_devices(keep)?, 4, 0, 1, b), b, "speaker")?)            // GetDefaultAudioEndpoint: render, multimedia
+        let mgr = keep(mics_got(dll.method(dev, 3, dll.guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), 23, nil, b), b, "sound manager")?)
+        let list = keep(mics_got(dll.method(mgr, 5, b), b, "programs with sound")?)
+        mics_good(dll.method(list, 3, n), "programs with sound")?
+        let count = dll.get32(n, 0)
+        let mut out: [Sound] = []
+        for i in 0..count {
+            let one = keep(mics_got(dll.method(list, 4, i, b), b, "program with sound")?)
+            let ctl = keep(mics_got(dll.method(one, 0, dll.guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), b), b, "program with sound")?)
+            mics_good(dll.method(ctl, 14, n), "process with sound")?
+            if dll.u32(dll.get32(n, 0)) == os.getpid() { continue }
+            mics_good(dll.method(ctl, 3, n), "state of a sound")?
+            let state = dll.get32(n, 0)
+            let id = mics_text(dll.method(ctl, 12, b), b, "id of a sound")?
+            let v = keep(mics_got(dll.method(one, 0, dll.guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), b), b, "volume of a program")?)
+            push(out, Sound{id: id, name: "", active: state == 1, muted: fn() -> bool! { mics_flag(dll.bytes(4), v, 6)? }, mute: fn(on: bool) -> ! { mics_good(dll.method(v, 5, on, nil), "mute")? }})
+        }
+        work(out)?
+    })?
+}
+
+// The ids in a file; fails when there is no good list in it.
+fn mics_ids(file: str) -> [str]! {
+    let j = json.parse(read_file(home(file))?)?
+    if j.kind() != "list" { fail "{file}: no list" }
+    map(j.items(), fn(x: &json.Value) -> str { x.str() })
+}
+fn mics_keep(file: str, ids: [str]) -> ! { write_file(home(file), json.of(ids).text())? }
+
+// hush and unhush one after the other: a hush in the middle of an unhush lost its hushed.json, and then the music stayed off for ever.
+let mut mics_lock = &sync.Mutex{}
+fn mics_alone(f: fn() -> !) -> ! {
+    mics_lock.lock()
+    let mut bad: error = nil
+    task.try(fn() { f() catch err { bad = err } }) catch err { bad = err }      // a crash lets go of the lock too
+    mics_lock.unlock()
+    if bad != nil { fail bad }
+}
+
+// All other sound off while somebody talks to Nova: otherwise the microphone hears the game or the music through the voice. Gives the number of programs that were playing.
+// Windows remembers the mute of a program: after a crash the next start still undoes it, with hushed.json.
+fn mics_hush() -> int! {
+    let mut count = 0
+    mics_alone(fn() -> ! { count = mics_hush_now()? })?
+    count
+}
+fn mics_hush_now() -> int! {
+    let mut count = 0
+    mics_programs(fn(all: [Sound]) -> ! {
+        let mut on: [Sound] = []
+        for s in all {
+            if !s.active { continue }
+            let off = (s.muted)()?
+            if !off { push(on, s) }
+        }
+        if len(on) == 0 { return }
+        let mut ids = mics_ids("hushed.json") catch { [] }
+        for s in on { if !contains(ids, s.id) { push(ids, s.id) } }
+        mics_keep("hushed.json", sort(ids))?
+        for s in on { (s.mute)(true)? }
+        count = len(on)
+    })?
+    count
+}
+// Only what mics_hush switched off. A program that is gone stays on the list until it is back.
+fn mics_unhush() -> ! { mics_alone(fn() -> ! { mics_unhush_now()? })? }
+fn mics_unhush_now() -> ! {
+    if !exists(home("hushed.json")) { return }
+    let ids = mics_ids("hushed.json") catch { [] }
+    let mut left = ids
+    mics_programs(fn(all: [Sound]) -> ! {
+        for s in all {
+            if contains(ids, s.id) {                                // two sounds of one program have the same id: both on again
+                (s.mute)(false)?
+                left = filter(left, fn(x: str) -> bool { x != s.id })
+            }
+        }
+    })?
+    if len(left) > 0 { mics_keep("hushed.json", sort(left))? } else { os.remove(home("hushed.json"))? }
+}
+
+// Mutes all microphones, but only with an external one: that has a button to unmute it. Without one Nova could never be woken by voice.
+fn mics_mute() -> int! {
+    let mut count = 0
+    mics_all(fn(all: [Sound]) -> ! {
+        let mut own = true
+        let mut todo: [Sound] = []
+        for s in all {
+            if s.name == "" { fail "a microphone without a name" }
+            if !strings.contains(strings.toLower(s.name), "array") { own = false }
+            let off = (s.muted)()?
+            if !off { push(todo, s) }
+        }
+        if own { return }
+        mics_keep("muted.json", map(todo, fn(s: Sound) -> str { s.id }))?
+        for s in todo { (s.mute)(true)? }
+        count = len(todo)
+    })?
+    count
+}
+// Unmutes only what mics_mute muted.
+fn mics_unmute() -> ! {
+    let ids = mics_ids("muted.json") catch { return }
+    mics_all(fn(all: [Sound]) -> ! { for s in all { if contains(ids, s.id) { (s.mute)(false)? } } })?
+    if mics_are_muted() { os.remove(home("muted.json"))? }
+}
+// Windows can have the speakers muted, by a key or a streaming program, and then nobody hears Nova. Lets them sound; the answer puts them back.
+fn mics_aloud() -> fn() {
+    let set = fn(on: bool) -> bool {
+        let mut did = false
+        mics_speakers(fn(all: [Sound]) -> ! {
+            for s in all {
+                let off = (s.muted)()?
+                if off != on {
+                    (s.mute)(on)?
+                    did = true
+                }
+            }
+        }) catch e { print("speakers:", e) }
+        did
+    }
+    if !set(false) { return fn() { } }
+    print("speakers: were muted, on while she speaks")
+    fn() { set(true) }
+}
+fn mics_are_muted() -> bool { exists(home("muted.json")) }
+
+// The mute button of the Nor-Tec mic only switches the mic's own mute; it cannot undo a mute set by the PC. It does report
+// every tap as a media button, so mics_on_tap lets the PC undo its part.
+// data: header (24), size of a report (4), count (4), report; its last byte holds the buttons.
+fn mics_is_tap(name: str, data: [byte]) -> bool { strings.contains(strings.toUpper(name), "VID_1B3F") && len(data) > 32 && int(data[len(data) - 1]) & 0x80 != 0 }
+
+// Calls callback at every tap on the mic. It blocks: run it in the background, once.
+fn mics_on_tap(callback: fn()) {
+    runtime.lockOSThread()
+    let u = dll.of("user32.dll")
+    let proc = dll.callback(4, fn(p: [int]) -> int {
+        if dll.u32(p[1]) == 0xFF {                                  // WM_INPUT
+            let n = dll.bytes(4)
+            u.call("GetRawInputData", p[3], 0x10000003, nil, n, 24)
+            let b = dll.bytes(max(dll.get32(n, 0), 24))
+            u.call("GetRawInputData", p[3], 0x10000003, b, n, 24)
+            let m = dll.bytes(4)
+            let name = dll.bytes(600)
+            dll.put32(m, 0, 300)
+            u.call("GetRawInputDeviceInfoW", dll.get64(b, 8), 0x20000007, name, m)
+            if mics_is_tap(dll.text(name), b) { callback() }
+        }
+        u.call("DefWindowProcW", p[0], p[1], p[2], p[3])
+    })
+    let name = dll.wide("NovaMicTap")
+    let c = dll.bytes(72)                                           // WNDCLASSW: style 0, function 8, extra 16 and 20, program 24, icon 32, cursor 40, brush 48, menu 56, name 64
+    dll.put64(c, 8, proc)
+    dll.put64(c, 64, dll.address(name))
+    u.call("RegisterClassW", c)
+    dll.keep(name)
+    let r = dll.bytes(16)                                           // RAWINPUTDEVICE: page 0, usage 2, flags 4, window 8
+    dll.put16(r, 0, 0x0C)                                           // media buttons, also in the background
+    dll.put16(r, 2, 1)
+    dll.put32(r, 4, 0x100)
+    dll.put64(r, 8, u.call("CreateWindowExW", 0, "NovaMicTap", "", 0, 0, 0, 0, 0, nil, nil, nil, nil))
+    if dll.i32(u.call("RegisterRawInputDevices", r, 1, 16)) == 0 {
+        print("cannot listen for mic taps")
+        return
+    }
+    let m = dll.bytes(48)
+    while dll.i32(u.call("GetMessageW", m, nil, 0, 0)) > 0 { u.call("DispatchMessageW", m) }
+}
+
+// ---------- tests ----------
+struct FakeSound { id: str, name: str, active: bool, muted: bool }
+fn mics_fake(all: [&FakeSound]) -> fn(fn([Sound]) -> !) -> ! {
+    fn(work: fn([Sound]) -> !) -> ! {
+        work(map(all, fn(f: &FakeSound) -> Sound {
+            Sound{id: f.id, name: f.name, active: f.active, muted: fn() -> bool! { f.muted }, mute: fn(on: bool) -> ! { f.muted = on }}
+        }))?
+    }
+}
+
+test "mics: mute and undo" {
+    let folder = os.mkdirTemp("", "nova-mics")?
+    let data_was = env("NOVA_DATA")
+    os.setenv("NOVA_DATA", folder)?
+    let real = mics_all
+    let real_programs = mics_programs
+    let a = &FakeSound{id: "a", name: "Microphone Array (x)", active: true, muted: false}
+    let b = &FakeSound{id: "b", name: "Nor-Tec", active: true, muted: false}
+    let c = &FakeSound{id: "c", name: "Other", active: true, muted: true}
+    mics_all = mics_fake([a])
+    assert mics_mute()? == 0 && !a.muted && !mics_are_muted()       // only the laptop's own: she could never be woken by voice
+    mics_all = mics_fake([a, b, c])
+    assert mics_mute()? == 2 && a.muted && b.muted
+    assert read_file(home("muted.json"))? == `["a","b"]`
+    mics_unmute()?
+    assert !a.muted && !b.muted && c.muted && !mics_are_muted()     // c was muted by himself
+    mics_all = mics_fake([a, &FakeSound{id: "d", name: "", active: true, muted: false}])
+    let _, err = mics_mute()
+    assert err != nil && !a.muted
+
+    let game = &FakeSound{id: "game", name: "", active: true, muted: false}
+    let tab = &FakeSound{id: "web", name: "", active: true, muted: false}
+    let tab2 = &FakeSound{id: "web", name: "", active: true, muted: false}
+    let still = &FakeSound{id: "still", name: "", active: false, muted: false}
+    let own = &FakeSound{id: "own", name: "", active: true, muted: true}
+    mics_programs = mics_fake([game, tab, tab2, still, own])
+    assert mics_hush()? == 3 && game.muted && tab.muted && tab2.muted && !still.muted
+    assert read_file(home("hushed.json"))? == `["game","web"]`
+    assert mics_hush()? == 0
+    mics_programs = mics_fake([tab, tab2, still, own])              // the game is gone for a moment
+    mics_unhush()?
+    assert !tab.muted && !tab2.muted && own.muted
+    assert read_file(home("hushed.json"))? == `["game"]`
+    mics_programs = mics_fake([game])
+    mics_unhush()?
+    assert !game.muted && !exists(home("hushed.json"))
+    mics_all = real
+    mics_programs = real_programs
+    os.removeAll(folder)?
+    os.setenv("NOVA_DATA", data_was)?          // the tests after this one need it
+}
+
+test "mics: hush right behind unhush" {                              // once_more() of nova.ratel does this when there was music in the voice
+    let folder = os.mkdirTemp("", "nova-mics")?
+    let data_was = env("NOVA_DATA")
+    os.setenv("NOVA_DATA", folder)?
+    let real = mics_programs
+    let game = &FakeSound{id: "game", name: "", active: true, muted: false}
+    let done = task.newFlag()
+    let mut first = true
+    mics_programs = fn(work: fn([Sound]) -> !) -> ! {
+        work([Sound{id: "game", name: "", active: true, muted: fn() -> bool! { game.muted }, mute: fn(on: bool) -> ! {
+            game.muted = on
+            if !on && first {
+                first = false
+                task.start(fn() {
+                    let _ = mics_hush() catch { 0 }
+                    done.set()
+                })
+                sleep(0.1)
+            }
+        }}])?
+    }
+    mics_hush()?
+    mics_unhush()?
+    assert done.wait(5.0)
+    mics_unhush()?
+    assert !game.muted && !exists(home("hushed.json"))              // or the music stays off for ever
+    mics_programs = real
+    os.removeAll(folder)?
+    os.setenv("NOVA_DATA", data_was)?          // the tests after this one need it
+}
+
+test "mics: a tap" {
+    let mut b = dll.bytes(35)
+    b[34] = 0x81
+    assert mics_is_tap(`\\?\HID#VID_1b3f&PID_1`, b) && !mics_is_tap("VID_1234", b) && !mics_is_tap("VID_1B3F", b[..32])
+    b[34] = 1
+    assert !mics_is_tap("VID_1B3F", b)
+}
+
+test "mics: the speakers are on only while she speaks" {
+    let was = mics_speakers
+    let a = &FakeSound{id: "a", name: "Speakers (Realtek(R) Audio)", active: true, muted: true}
+    mics_speakers = fn(work: fn([Sound]) -> !) -> ! {
+        work([Sound{id: a.id, name: a.name, active: a.active, muted: fn() -> bool! { a.muted }, mute: fn(on: bool) -> ! { a.muted = on }}])?
+    }
+    let back = mics_aloud()
+    assert !a.muted
+    back()
+    assert a.muted
+    a.muted = false
+    let none = mics_aloud()
+    none()
+    assert !a.muted                                 // they were on, so they stay on
+    mics_speakers = fn(work: fn([Sound]) -> !) -> ! { fail "no speakers" }
+    let gone = mics_aloud()
+    gone()
+    mics_speakers = was
+}

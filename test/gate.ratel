@@ -1,0 +1,495 @@
+// The checks of the main loop: test_voice_gate.py and the part of test_agent.py about the desk, with fakes for everything around it.
+use "./nova.ratel"
+use "./log.ratel"
+
+fn blocks(plan: [int]) -> [[i16]] {
+    let mut out: [[i16]] = []
+    for p in plan { push(out, slices.repeat([i16(if_int(p == 1, 9000, if_int(p == 2, 50, if_int(p == 3, 20000, 0))))], 1280)) }
+    out
+}
+fn times(n: int, x: int) -> [int] { slices.repeat([x], n) }
+
+// A pretend microphone: the plan, then silence, each block quicker than a real one.
+fn feed(plan: [int]) -> &task.Flag {
+    let stop = task.newFlag()
+    let all = blocks(plan)
+    drain()
+    task.start(fn() {
+        let mut i = 0
+        while !stop.isSet() {
+            if mic_blocks.size() == 0 {
+                if i < len(all) { mic_blocks.put(all[i]) } else { mic_blocks.put(slices.repeat([i16(0)], 1280)) }
+                i += 1
+            }
+            sleep(0.004)
+        }
+    })
+    stop
+}
+
+struct Recorded { n: int, text: str, works: [int], most: int }
+fn rec(plan: [int], says: fn(int) -> str) -> Recorded {
+    let mut works: [int] = []
+    let mut most = 0
+    let e = new_early(fn(a: [f32]) -> Understood! {
+        push(works, len(a) / 1280)
+        Understood{text: says(len(a) / 1280), lang: "nl", doubt: "", who: nil}
+    }, fn(a: [f32]) -> str! {
+        most = max(most, len(a))
+        ""
+    })
+    let stop = feed(plan)
+    let a = record(180.0, 4.0, e, [])
+    stop.set()
+    let r = e.result()
+    Recorded{n: len(a) / 1280, text: if_nil(r), works: works, most: most}
+}
+fn if_nil(r: &Understood) -> str { if r == nil { "\0" } else { r.text } }
+
+test "the end of a sentence" {
+    let a = rec(times(40, 1), fn(n: int) -> str { "open spotify" })
+    assert a.n == 50 && a.text == "open spotify" && equal(a.works, [44]) && a.most > 0 && a.most <= 40 * 1280       // done after 0.8 s of silence, the voice check worked ahead
+    let want = {"open spotify en": 38, "Move Firefox to the": 38, "zoek naar...": 38, "": 38, "prompt fix the tests in session website": 38, "Yo Nova.": 38, "Yo Nova, prompt voeg een test toe.": 38, "Stuur Anna dat ik later kom.": 38,
+        "Kan je Anna een bericht sturen": 38, "Zet het volume op": 38, "Prompt Nova, voeg een test toe.": 38, "Laat Anna weten dat ik later kom.": 38, "WhatsApp Anna dat ik later kom.": 38, "Kan je Anna vertellen dat ik later kom.": 38,
+        "Zet tandarts morgen in mijn agenda.": 38, "Ja, doe maar.": 38, "Open WhatsApp.": 30, "Licht uit.": 30, "Open.": 38, "Eh": 38, "Yo Nova, open Spotify.": 30, "Turn the lights on.": 30, "Close this": 30}
+    for t in keys(want) {
+        let r = rec(times(20, 1), fn(n: int) -> str { t })
+        if r.n != want[t] || r.text != t { print("[{t}] {r.n} [{r.text}]") }
+        assert r.n == want[t] && r.text == t
+    }
+}
+
+test "noise that goes on is not talking" {
+    let a = rec(slices.concat(times(20, 1), times(200, 3)), fn(n: int) -> str { "licht uit" })
+    assert a.n < 70 && a.text == "licht uit"
+}
+
+test "a pause in the middle" {
+    let say = fn(n: int) -> str { "{n} blocks" }
+    let a = rec(slices.concat(times(20, 1), times(6, 0), times(20, 1)), say)
+    assert a.n == 56 && a.text == "50 blocks" && equal(a.works, [24, 50])               // thrown away and done again
+    let b = rec(slices.concat(times(20, 1), times(5, 0), times(4, 2)), say)
+    assert b.n <= 38 && b.text != "24 blocks"                                           // something said softly after the pause counts
+    let e = new_early(fn(a: [f32]) -> Understood! { fail "broken" }, nothing_ahead)
+    let stop = feed(times(5, 1))
+    let c = record(180.0, 4.0, e, [])
+    stop.set()
+    assert len(c) == 23 * 1280 && e.result() == nil                                     // an error costs only time
+    let f = new_early(fn(a: [f32]) -> Understood! { Understood{text: "x", lang: "nl", doubt: "", who: nil} }, fn(a: [f32]) -> str! { pick(len(a) > 30 * 1280, "another voice", "") })
+    let stop2 = feed(times(400, 1))
+    let d = record(180.0, 4.0, f, [])
+    stop2.set()
+    assert len(d) < 60 * 1280 && f.why.text == "another voice"                          // refused halfway: the rest is not waited for
+}
+
+test "talking through her voice" {
+    let p = new_player()
+    p.done.clear()
+    p.out = [1000.0]
+    let mut hits = 0
+    for i in 0..40 { if p.over(300.0) { hits += 1 } }
+    assert hits == 0
+    let one = p.over(700.0)
+    let two = p.over(700.0)
+    let after = p.over(300.0)
+    assert !one && two && !after                                                        // learns its own voice (.3) first; one loud block is a click, two is somebody
+    push(p.echo, 2.0)
+    for i in 0..5 { if p.over(3000.0) { hits += 1 } }
+    assert hits == 0                                                                    // as loud as its own voice: nobody
+    p.done.set()
+    let silent = p.over(9000000000.0)
+    assert !silent
+}
+
+test "her own words never approve anything" {
+    let q = "mag ik dit uitvoeren: winget install spacedesk? volgens mij is dat om: het pakket installeren."
+    assert behind("Ja, doe maar.", q) == "Ja, doe maar."
+    assert behind("pakket installeren. Ja, doe maar.", q) == "Ja, doe maar."
+    assert behind("om het Ja.", q) == "Ja."
+    assert behind("het pakket installeren", q) == ""
+    assert !is_yes(behind("ja, doe maar", "mag ik op ja, doe maar klikken?"))
+}
+
+fn quiet_trainer() -> Trainer { Trainer{say: fn(x: str) { }, show: fn(x: str) { }, listen: fn(l: str, h: str) -> Listened { Listened{text: "", audio: []} }} }
+fn sp(t: str, locked: bool) -> str {
+    let r = special(t, quiet_trainer(), locked, nil) catch e { return "error" }
+    if r == nil { "\0" } else { r.text }
+}
+
+test "training, linking and unlocking" {
+    eyes = new_sight(face_look, face_look_away)
+    face_has = &Senses{camera: true, mic: true, known: true}
+    fake_locked = false
+    away_idle = fn() -> float { 0.0 }
+    speaker_me = nil
+    for t in ["leer mijn stem", "Leermensstem.", "Leer men stem.", "Leermijnstem", "Leer mij stem", "train my voice", "learn my voice please"] {
+        assert sp(t, false) == "train"
+        assert sp(t, true) == "De pc is vergrendeld."
+    }
+    assert sp("vergeet mijn stem", false) == "forget" && sp("koppel mijn telefoon", false) == "phone"
+    strikes = 0
+    assert sp("ontgrendel", false) == "nee" && strikes == 0                             // nothing trained yet: a hint, not a failed attempt
+    speaker_me = &Voice{strict: 0.5}
+    for t in ["ontgrendel", "ontgrendel de pc", "unlock", "Unlock my computer.", "test ontgrendelen", "roomplant", "Room plant.", "roomplants", "ontgrendel roomplant", "unlock with roomplant", "on lock", "unlock the screen"] {
+        strikes = 0
+        forget()
+        assert sp(t, false) == "nee"
+        assert equal(seen(), ["prove {!strings.contains(strings.toLower(t), "room")}"])
+    }
+    for t in ["licht aan", "ja", "koppel de apparaten", "unlock the achievement in my game", "zoek een roomplant op", "wat is een stem", "open spotify", "kamer", "plant", "koppel mijn muis", "leer mijn les", "waar is mijn stem"] { assert sp(t, false) == "\0" }
+    strikes = 0
+    forget()
+    for i in 0..4 { sp("ontgrendel", false) }
+    assert equal(seen(), ["prove true", "prove true", "prove true", "pin"])             // three tries, then the PIN
+    strikes = 0
+    forget()
+    sp("roomplant", false)
+    assert strings.contains(sp("roomplant", true), "pincode") && equal(seen(), ["prove false"])      // one try without the phone; locked: no way around
+    strikes = 0
+    fake_boom = true
+    task.try(fn() { sp("roomplant", false) }) catch { }
+    fake_boom = false
+    assert strikes == 3                                                                 // a crash halfway costs the attempt
+    strikes = 0
+    fake_proof = Proof{ok: true, why: ""}
+    assert strings.hasPrefix(sp("ontgrendel", false), "Gelukt") && strikes == 0
+    fake_proof = Proof{ok: false, why: "nee"}
+    assert sp("leer mijn gezicht", false) == "learn" && sp("vergeet mijn gezicht", false) == "forget face"
+    assert strings.contains(sp("vergeet mij", false), "pincode") && sp("leer mij kennen", true) == "De pc is vergrendeld."
+    face_has = &Senses{camera: false, mic: true, known: true}
+    assert strings.contains(sp("leer mij kennen", false), "camera")
+}
+
+test "whose voice" {
+    let one: [f32] = slices.repeat([f32(1.0)], 9000)
+    let none: [f32] = slices.repeat([f32(0.0)], 9000)
+    speaker_me = &Voice{strict: 0.5}
+    speaker_broken = true
+    assert is_me(one, one, false, 0.0).what == "no"                                     // the voice file is damaged
+    speaker_broken = false
+    fake_who = [fake_yes()]
+    assert is_me(one, one, false, 0.0).what == "obey"
+    fake_who = []
+    assert is_me(one, one, false, 0.0).what == "no"
+}
+
+// ---------- the desk ----------
+
+let mut nights: [str] = []
+fn fresh_desk() -> &Desk {
+    player.stop()
+    forget()
+    voicebox = &Voicebox{rate: 22050}
+    fake_locked = false
+    away_idle = fn() -> float { 0.0 }
+    sleeping = false
+    new_desk(new_agent(fn(a: str, b: str, c: bool, n: int) { }, fn(a: str) -> str { "" }, fn(a: str) -> str { "" }, []), fn(lights: bool) -> str {
+        note(pick(lights, "NIGHT", "DARK"))
+        ""
+    })
+}
+fn said(what: str) -> [str] { filter(seen(), fn(x: str) -> bool { strings.hasPrefix(x, what) }) }
+fn until(d: &Desk, ok: fn() -> bool) -> bool {
+    let end = now() + 8.0
+    while now() < end {
+        d.tick()
+        if ok() { return true }
+        sleep(0.01)
+    }
+    print(seen())
+    false
+}
+fn wa(id: str) -> &Msg { let m = new_msg(""); m.id = id; m.open = true; m }
+fn ph(locked: bool) -> &Msg { let m = new_msg(""); m.phone = true; m.locked = locked; m.open = true; m }
+
+test "the desk: questions and answers" {
+    let d = fresh_desk()
+    d.hear("hallo", nil, true)
+    let a = until(d, fn() -> bool { equal(said("say "), ["say Antwoord op hallo"]) })
+    assert a && face_follow.glad
+    forget()
+    d.hear("licht aan", nil, true)
+    sleep(0.05)
+    assert equal(said("say "), ["say Oké."])
+    forget()
+    d.hear("say", nil, true)
+    let b = until(d, fn() -> bool { d.job == nil })
+    sleep(0.05)
+    assert b && equal(said("say "), ["say Gedaan."])                                    // not said twice
+    forget()
+    d.hear("buy", nil, true)
+    let c = until(d, fn() -> bool { equal(said("say "), ["say Mag ik kopen?"]) })
+    d.hear("ja", wa("1"), true)
+    assert c && d.job.question                                                          // a WhatsApp yes is not the voice's yes
+    d.hear("ja", nil, true)
+    let e = until(d, fn() -> bool { contains(seen(), "say gekocht") && len(d.todo) == 0 && d.job == nil })
+    assert e
+    forget()
+    d.hear("buy", nil, true)
+    let f = until(d, fn() -> bool { len(said("say ")) > 0 })
+    d.hear("nee", nil, true)
+    let g = until(d, fn() -> bool { contains(seen(), "say niet gekocht") && d.job == nil })
+    assert f && g
+    d.last = ""
+    forget()
+    d.hear("ja", nil, true)
+    sleep(0.05)
+    assert strings.contains(said("say ")[0], "geen vraag")
+}
+
+test "the desk: WhatsApp and the phone" {
+    let d = fresh_desk()
+    d.hear("buy", wa("2"), true)
+    let a = until(d, fn() -> bool { len(said("link ")) == 1 })
+    d.hear("ja", wa("3"), true)
+    let b = until(d, fn() -> bool { len(said("link ")) == 2 })
+    assert a && b && equal(said("link "), ["link 2|Mag ik kopen? Antwoord ja of nee.|true", "link 3|gekocht|false"]) && len(said("say ")) == 0
+    forget()
+    fake_locked = true
+    d.hear("wat staat er in mijn agenda", ph(true), true)
+    assert strings.contains(said("phone ")[0], "vergrendeld") && d.job == nil           // a locked phone next to a locked PC: anyone
+    forget()
+    d.hear("wat staat er in mijn agenda", nil, true)
+    d.hear("licht aan", nil, true)
+    sleep(0.05)
+    assert d.job == nil && contains(seen(), "show done|De pc is vergrendeld.") && contains(seen(), "show done|Oké.") && len(said("ask ")) == 0
+    forget()
+    d.hear("hallo", ph(false), true)
+    let c = until(d, fn() -> bool { len(said("phone ")) > 0 })
+    assert c && equal(said("phone "), ["phone say|Antwoord op hallo"]) && len(said("say ")) == 0      // the owner's unlocked phone
+    fake_locked = false
+    away_idle = fn() -> float { 0.0 }
+    forget()
+    d.hear("buy", ph(false), true)
+    let e = until(d, fn() -> bool { len(said("phone ask|Mag ik kopen?")) == 1 })
+    d.hear("ja", ph(false), true)
+    let f = until(d, fn() -> bool { contains(seen(), "phone say|gekocht") })
+    assert e && f
+    forget()
+    d.answer(ph(false), "", false)
+    assert contains(seen(), "phone none|")                                              // the app always hears something back
+    forget()
+    sleeping = true
+    d.hear("licht aan", ph(true), true)
+    d.hear("hallo", ph(false), true)
+    sleeping = false
+    assert said("phone ")[0] == "phone say|Oké." && strings.contains(said("phone ")[1], "slaapt") && d.job == nil
+}
+
+test "the desk: a yes while locked does not count" {
+    let d = fresh_desk()
+    d.hear("buy", nil, true)
+    let a = until(d, fn() -> bool { len(said("say ")) > 0 })
+    fake_locked = true
+    d.hear("ja", nil, true)
+    let b = until(d, fn() -> bool { d.job == nil })
+    fake_locked = false
+    away_idle = fn() -> float { 0.0 }
+    assert a && b && contains(seen(), "show done|niet gekocht") && !contains(seen(), "show done|gekocht")
+}
+
+test "the desk: stop, more, and later" {
+    let d = fresh_desk()
+    d.hear("hang", nil, true)
+    d.hear("x", wa("4"), true)
+    assert len(d.todo) == 1
+    d.job.t0 -= 10.0
+    d.tick()
+    sleep(0.05)
+    assert contains(seen(), "say Momentje.")
+    d.hear("stop", nil, true)
+    assert d.job == nil && equal(said("link "), ["link 4|Gestopt.|false"])
+    forget()
+    d.hear("orca x", nil, true)
+    d.hear("hallo", nil, true)
+    let a = until(d, fn() -> bool { equal(said("say "), ["say Orca klaar.", "say Antwoord op hallo"]) })
+    assert a
+    forget()
+    d.hear("orca y", nil, true)
+    let b = until(d, fn() -> bool { equal(said("say "), ["say Antwoord op orca y"]) })
+    assert b
+    forget()
+    d.hear("hang", nil, true)
+    d.job.deadline = now() - 1.0
+    d.tick()
+    sleep(0.05)
+    assert contains(seen(), "say Dat duurde te lang.") && d.job == nil
+}
+
+test "the desk: risky, and not sure who" {
+    let d = fresh_desk()
+    d.hear("verwijder dat bestand", nil, false)
+    sleep(0.05)
+    assert strings.contains(said("say ")[0], "Mag ik dit doen: verwijder dat bestand?") && d.job == nil
+    d.hear("nee", nil, true)
+    sleep(0.05)
+    assert strings.hasPrefix(said("say ")[1], "say Oké") && d.held == nil && len(said("ask ")) == 0
+    forget()
+    d.hear("verwijder dat bestand", nil, false)
+    d.hear("ja", nil, true)
+    let a = until(d, fn() -> bool { contains(seen(), "say Antwoord op verwijder dat bestand") })
+    assert a
+    d.hear("hallo", nil, false)
+    assert !d.job.clear
+}
+
+test "the desk: good night and what the model may not do" {
+    let d = fresh_desk()
+    d.hear("night", nil, true)
+    let a = until(d, fn() -> bool { contains(seen(), "NIGHT") })
+    forget()
+    d.hear("dark", nil, true)
+    let b = until(d, fn() -> bool { contains(seen(), "DARK") })
+    while player.active() { sleep(0.01) }
+    forget()
+    d.hear("inject", nil, true)
+    let c = until(d, fn() -> bool { d.job == nil })
+    sleep(0.05)
+    assert a && b && c && equal(said("say "), ["say \0"])                               // only the user can send prompts to a coding session
+}
+
+test "the microphone of the phone, in the sleep" {
+    drain()
+    eyes = new_sight(face_look, face_look_away)
+    face_has = &Senses{camera: false, mic: true, known: true}
+    let e = open_mic()
+    assert e.phone && e.mic == nil && speaker_mic == "Nova face" && gain == PHONE_GAIN
+    let b = dll.bytes(8)
+    for i, x in [100, -100, 30000, -30000] { dll.put16(b, i * 2, x) }
+    face_sound(now(), b)
+    assert equal(mic_blocks.get(), [i16(600), i16(-600), i16(32767), i16(-32768)])
+    e.close()
+    face_sound(now(), b)
+    assert mic_blocks.size() == 0
+    face_has = &Senses{camera: true, mic: false, known: true}
+    assert !open_mic().phone
+    gain = 1.0
+}
+
+test "what must be noticed" {
+    fake_locked = false
+    away_idle = fn() -> float { 0.0 }
+    player.stop()
+    voicebox = &Voicebox{rate: 22050}
+    fake_crash = true
+    player.say("Deze zin gaat stuk.", false)
+    let end = now() + 3.0
+    while player.active() && now() < end { sleep(0.01) }
+    fake_crash = false
+    assert !player.active()                                                             // a crash in the voice does not keep her talking for ever
+    speaker_me = &Voice{strict: 0.5}
+    fake_pin = true
+    fake_keep = true
+    assert sp("vergeet mij", false) == "Dat is niet gelukt."                            // a file that stays is not forgotten
+    fake_keep = false
+    assert strings.contains(sp("vergeet mij", false), "gewist")
+    fake_pin = false
+}
+
+test "the desk: again, taking back, timers and routines" {
+    let d = fresh_desk()
+    mem_test()
+    d.hear("licht aan", nil, true)
+    sleep(0.05)
+    forget()
+    d.hear("doe dat nog eens", nil, true)
+    sleep(0.05)
+    assert equal(said("say "), ["say Oké."])
+    back_fix = nil
+    let mut back = false
+    d.back = &Back{req: "licht aan", at: now(), wins: [], was: [], after: [], fix: fn() -> ! { back = true }, did: "", deep: false}
+    forget()
+    d.hear("Nee, dat bedoelde ik niet.", nil, true)
+    sleep(0.05)
+    assert back && equal(said("say "), ["say Teruggedraaid."]) && d.back == nil && d.job == nil
+    d.hear("licht aan", nil, true)
+    sleep(0.05)
+    assert strings.contains(mem_brief(), "\"licht aan\": he took it back; he meant: licht aan")
+    forget()
+    d.hear("typ iets", nil, true)
+    sleep(0.05)
+    let a = until(d, fn() -> bool { d.job == nil && d.back != nil && d.back.did != "" })
+    assert a && d.back.deep
+    forget()
+    d.hear("maak dat ongedaan", nil, true)
+    sleep(0.05)
+    let b = until(d, fn() -> bool { d.job == nil })
+    assert b && len(filter(seen(), fn(x: str) -> bool { strings.hasPrefix(x, "ask Take back") && strings.contains(x, "typed typ iets") })) == 1
+    player.stop()
+    forget()
+    d.hear("zet een timer van 1 seconde", nil, true)
+    sleep(0.05)
+    assert equal(said("say "), ["say Timer van 1 seconde loopt."])
+    let c = until(d, fn() -> bool { contains(seen(), "say Je timer van 1 seconde is klaar.") })
+    assert c
+    d.hear("timer van 5 minuten", nil, true)
+    sleep(0.05)
+    forget()
+    d.hear("stop de timer", nil, true)
+    sleep(0.05)
+    assert equal(said("say "), ["say Die is weg."])
+    mem_add_routine("filmavond", json.parse(`[{"do": "open", "name": "netflix"}]`)?)
+    forget()
+    d.hear("start filmavond", nil, true)
+    sleep(0.05)
+    let e = until(d, fn() -> bool { d.job == nil })
+    sleep(0.05)
+    assert e && len(filter(seen(), fn(x: str) -> bool { strings.hasPrefix(x, "routine ") })) == 1 && contains(seen(), "say Klaar.")
+    mem_test()
+}
+
+test "a reminder goes to the phone too, and to WhatsApp when that is out of reach" {
+    let d = fresh_desk()
+    mem_change(fn(v: &json.Value) { v.set("later", mem_of([])) })
+    later_add(now() - 1.0, "", "say", "water drinken")
+    d.clocked = 0.0
+    d.clock()
+    sleep(0.05)
+    assert contains(seen(), "remind Herinnering: water drinken.") && !contains(seen(), "notify Herinnering: water drinken.")
+    fake_phone_there = false
+    later_add(now() - 1.0, "", "timer", "5 minuten")
+    d.clocked = 0.0
+    d.clock()
+    sleep(0.05)
+    assert contains(seen(), "remind Je timer van 5 minuten is klaar.") && contains(seen(), "notify Je timer van 5 minuten is klaar.")
+    fake_phone_there = true
+}
+
+test "gaming mode ends by itself, and by voice" {
+    let front = game_front
+    let runs = game_runs
+    let full = game_full
+    let mut w = Win{h: 1, title: "Roblox", exe: "robloxplayerbeta"}
+    let mut open = true
+    game_front = fn() -> Win { w }
+    game_runs = fn(exe: str) -> bool { open }
+    game_full = fn(h: int) -> bool { h == 1 }
+    let g = &Game{exe: "", seen: 1000.0, start: 1000.0}
+    assert game_look(g, "", 1010.0) == "gaming" && g.exe == "robloxplayerbeta"
+    w = Win{h: 2, title: "x", exe: "discord"}
+    assert game_look(g, "", 1012.0) == "gaming" && game_look(g, "", 1014.0) == "idle"        // a few seconds not in front
+    w = Win{h: 1, title: "Roblox", exe: "robloxplayerbeta"}
+    assert game_look(g, "", 1300.0) == "gaming"
+    open = false
+    assert game_look(g, "", 1310.0) == "over"
+    let h = &Game{exe: "", seen: 1000.0, start: 1000.0}
+    w = Win{h: 2, title: "x", exe: "discord"}
+    assert game_look(h, "", 1200.0) == "gaming" && game_look(h, "", 1301.0) == "over"        // no game seen: five minutes
+    open = true
+    w = Win{h: 3, title: "Roblox", exe: "robloxplayerbeta"}
+    let k = &Game{exe: "", seen: 1000.0, start: 1000.0}
+    assert game_look(k, "", 1010.0) == "gaming" && k.exe == "" && game_look(k, "", 1016.0) == "gaming" && k.exe == "robloxplayerbeta"      // in a window
+    game_front = front
+    game_runs = runs
+    game_full = full
+    let d = fresh_desk()
+    desk_game_off = game_stop
+    face_follow.rest("gaming")
+    let mut card = "none"
+    game_card = fn(on: bool) { card = "{on}" }
+    for t in ["zet game mode uit", "gaming mode uit", "Zet de game mode uit.", "stop gaming mode", "turn off game mode", "schakel gaming modus uit", "game mode mag uit", "Zet geen mode uit.", "Geen mod uit.", "Zet Kim Mod uit."] { assert game_off(polite(t)) }
+    for t in ["gaming mode", "zet gaming mode aan", "gaming mode roblox", "start gaming mode", "zet gaming mode"] { assert !game_off(polite(t)) }
+    d.hear("zet game mode uit", nil, true)
+    sleep(0.05)
+    assert face_follow.calm == "idle" && contains(seen(), "say Gaming mode uit.") && card == "false"
+}

@@ -1,0 +1,140 @@
+// What every part of Nova needs: where her files are, a switch that is remembered, and starting other programs without a window.
+use "os"
+use "os/exec"
+use "path/filepath"
+use "strings"
+use "syscall"
+use "time"
+
+// The settings, keys, models and voice profile stay where the Python version has them, so both know the same user. NOVA_DATA is for tests: another folder.
+fn home(file: str) -> str {
+    let set = env("NOVA_DATA")
+    filepath.join(if_empty(set, filepath.join(env("USERPROFILE"), "nova", "data")), file)
+}
+
+fn if_empty(a: str, b: str) -> str { if a == "" { b } else { a } }
+
+// A switch that is remembered: on is the file being there.
+fn flag_on(file: str) -> bool { exists(home(file)) }
+fn flag_set(file: str, on: bool) -> bool {
+    if on { write_file(home(file), "") catch err { print("switch {file}:", err) } }
+    else if flag_on(file) { os.remove(home(file)) catch err { print("switch {file}:", err) } }
+    flag_on(file)
+}
+
+// Runs a program without a window. It gets nothing to read, and stops after so many seconds. The answer is what it writes; an error when it gives another code than 0.
+fn run_hidden(seconds: float, program: str, words: [str]) -> str! {
+    let mut c = exec.command(program, words...)
+    hide(mut c)
+    c.waitDelay = time.Duration(2000000000)
+    let timer = time.afterFunc(time.Duration(int(seconds * 1000000000.0)), fn() { if c.process != nil { c.process.kill() catch { } } })
+    let out, err = c.output()
+    timer.stop()
+    if err != nil { fail "{program}: {err}" }
+    str(out)
+}
+
+// Text that is safe in a log: one line, not too long.
+fn short(text: str, most: int) -> str {
+    let c = chars(strings.join(strings.fields(text), " "))
+    if len(c) <= most { return strings.join(c, "") }
+    strings.join(c[..most], "") + "…"
+}
+
+// No black window for a program that is started.
+fn hide(mut c: &exec.Cmd) { c.sysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} }
+
+// Python's difflib: how much two texts are alike, 0 to 1. The same pieces as Python finds, so the same decisions.
+fn alike(a: str, b: str) -> float {
+    let x = chars(a)
+    let y = chars(b)
+    if len(x) + len(y) == 0 { return 1.0 }
+    2.0 * float(same_chars(x, y)) / float(len(x) + len(y))
+}
+
+// The longest piece that both have, then the same on its left and on its right.
+fn same_chars(a: [str], b: [str]) -> int {
+    let mut best = 0
+    let mut at_a = 0
+    let mut at_b = 0
+    let mut run: {int: int} = {}
+    for i, c in a {
+        let mut next: {int: int} = {}
+        for j, d in b {
+            if c == d {
+                let k = run[j - 1] + 1
+                next[j] = k
+                if k > best {
+                    best = k
+                    at_a = i - k + 1
+                    at_b = j - k + 1
+                }
+            }
+        }
+        run = next
+    }
+    if best == 0 { return 0 }
+    best + same_chars(a[..at_a], b[..at_b]) + same_chars(a[at_a + best..], b[at_b + best..])
+}
+
+// The one of options that is most like word, or "" when nothing is at least so much alike (difflib.get_close_matches with n=1).
+fn closest(word: str, options: [str], least: float) -> str {
+    let mut best = ""
+    let mut score = 0.0
+    for o in options {
+        let s = alike(o, word)
+        if s >= least && (s > score || s == score && o > best) {
+            best = o
+            score = s
+        }
+    }
+    best
+}
+
+test "base: alike as in Python" {
+    assert abs(alike("abcd", "bcde") - 0.75) < 0.000001
+    assert abs(alike("klos balatro", "kloos balatru") - 0.88) < 0.000001
+    assert closest("appel", ["ape", "apple", "peach", "puppy"], 0.6) == "apple"
+    assert closest("xyz", ["ape"], 0.6) == ""
+    assert short("a  b\nc é", 5) == "a b c…"
+}
+
+test "base: a hidden program" {
+    assert strings.trimSpace(run_hidden(20.0, "cmd", ["/c", "echo hi"])?) == "hi"
+    let out, err = run_hidden(0.5, "ping", ["-n", "5", "127.0.0.1"])
+    assert err != nil
+}
+
+// ---------- shapes that more parts use ----------
+
+// The answer of a fixed command.
+enum Reply {
+    Unknown,                      // not a fixed command: the agent must do it
+    Say(text: str),               // done; "" is nothing to say
+    Later(work: fn() -> str),     // slower work, to run in the background; it gives what to say
+}
+
+// Something that was asked: by WhatsApp (link.ratel) or the phone app (phone.ratel). nil means: said to the PC itself.
+struct Msg {
+    id: str,
+    text: str,
+    say: str,           // not a question: only something to tell
+    phone: bool,        // from the phone app, else WhatsApp
+    locked: bool,       // that phone was locked
+    clear: bool,        // no doubt who said it
+    wake: bool,         // the app heard the wake word itself
+    stop: bool,         // the app wants the running request to stop
+    open: bool,         // still waits for its answer
+    audio: [f32],       // the phone app sends sound at 16000 a second
+    jpeg: [byte],       // what the camera of the phone sees, in a video call; empty is no camera
+}
+fn new_msg(text: str) -> &Msg { &Msg{id: "", text: text, say: "", phone: false, locked: false, clear: true, wake: false, stop: false, open: false, audio: [], jpeg: []} }
+
+// A part of a screen, in real pixels.
+struct Area { left: int, top: int, right: int, bottom: int }
+
+// A window of another program.
+struct Win { h: int, title: str, exe: str }
+
+// One step for the hands: what ui, the router and the agent give each other. Same names as in the Python steps.
+struct Step { what: str, on: str, text: str, wait: float, exact: bool, double: bool, right: bool, screen: int, tab: bool }

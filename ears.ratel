@@ -1,0 +1,421 @@
+// Speech to text for one spoken request. The sound is encoded once and then written out twice, as Dutch and as English, each with its own hint;
+// the most likely one wins. Guessing the language first went wrong in 1 of 5 short commands ("close Balatro" became "Kloos Balatro").
+// Sound goes through a window of 15 s instead of Whisper's usual 30 s: the same words in a comparison, and faster. Longer than 14 s: cut in pieces at quiet spots, and a piece
+// that is written out once is not done again, so a long story is mostly ready before the speaker is.
+use "crypto/sha256"
+use "dll"
+use "encoding/binary"
+use "fmt"
+use "math"
+use "strings"
+use "sync"
+use "task"
+use "whisper"
+use "./base.ratel"
+use "./router.ratel"
+use "./speaker.ratel"
+
+let EARS_RATE = 16000
+// The name stands at the end: there it counts most. Without it "nova" became "never" or "neva" in more than half of the test sentences. {} is for the programs that are open.
+let EARS_HINT = {
+    "nl": `Sluit Balatro. Sluit Discord. Verplaats Firefox naar het hoofdscherm. Open Orca Slicer en importeer de STL. Gaming mode, Bopl Battle. Goeie nacht. Leer mijn stem. Ontgrendel de computer. Koppel mijn telefoon. Leg je gsm weg. Pak je gsm. Test opname. Hoe laat is het? Wat is het weer? {}G-code, USB, Govee, bureau, plafond. Hey Nova, yo Nova, Nova.`,
+    "en": `Close Balatro. Close Discord. Move Firefox to the main screen. Open Orca Slicer and import the STL. Gaming mode, Bopl Battle. Good night. Train my voice. Unlock my computer. Put your phone away. Turn the lights off. Search YouTube for music. Turn the volume down. Lock the computer. What time is it? What is on my calendar today? {}G-code, USB, Govee. Hey Nova, yo Nova, Nova.`,
+}
+
+// doubt: "" is sure; else what it could also have been, or "?".
+struct Written { text: str, lang: str, doubt: str }
+// lang "": Dutch and English, the best wins. hint: this one instead of the usual; no_hint: it must not steer what is heard. unchecked: also when nobody seems to talk.
+// quick: one guess, enough to find a name in it. names: programs that are open now.
+struct Listen { lang: str, names: [str], hint: str, no_hint: bool, unchecked: bool, quick: bool }
+fn listen_all(names: [str]) -> Listen { Listen{lang: "", names: names, hint: "", no_hint: false, unchecked: false, quick: false} }
+
+struct Ears {
+    beam: int,                                  // guesses per language; fewer while a game keeps the graphics card busy
+    known: fn(str) -> bool,                     // is this one of the fixed commands? Then it goes before a guess that only sounds like it
+    write: fn([f32], Listen) -> Written!,       // one piece; a test puts something else here
+    large: &whisper.Model,                      // whisper.large, or whisper.turbo while the graphics card is nearly full
+    small: &whisper.Model,                      // only for "stop" and the name
+    room: EarsRoom,
+    turn: &sync.Mutex,                          // held while large writes, and while it is replaced
+    lock: &sync.Mutex,
+    done: {str: Written},                       // sound -> text
+    order: [str],                               // of done, oldest first
+}
+
+// The large model that does not fit on the card any more took 10 to 45 s for a sentence (Roblox and OBS beside it). The turbo model needs half of that memory and takes 1.2 s.
+// It makes more mistakes when there is noise (28 of 196 words against 19), so the large one comes back when there is room.
+let EARS_TIGHT = 450                            // MB free with the large model on the card
+let EARS_WIDE = 1600                            // MB free with the turbo model: the large one takes 800 more
+// big: the large model is there. play: gaming mode, the game needs the card. since: how long there is room. wait: so long there must be room, longer each time that it was a mistake.
+struct EarsRoom { big: bool, play: bool, since: float, wait: float, came: float }
+fn ears_room(big: bool) -> EarsRoom { EarsRoom{big: big, play: false, since: 0.0, wait: 120.0, came: 0.0} }
+
+// MB free on the NVIDIA card; -1 without one.
+fn ears_free() -> int {
+    let d, err = dll.open("nvml.dll")
+    if err != nil { return -1 }
+    let b = dll.bytes(24)
+    let one = dll.bytes(8)
+    if dll.i32(d.call("nvmlInit_v2")) != 0 { return -1 }
+    if dll.i32(d.call("nvmlDeviceGetHandleByIndex_v2", 0, one)) != 0 || dll.i32(d.call("nvmlDeviceGetMemoryInfo", dll.get64(one, 0), b)) != 0 { return -1 }
+    dll.get64(b, 8) / 1048576
+}
+
+// Must the other model come? free: MB. slow: the last sentence took so long that the model cannot be on the card.
+fn ears_other(mut r: EarsRoom, free: int, slow: bool, t: float) -> bool {
+    if free < 0 { return false }
+    if r.big {
+        if !r.play && !slow && free >= EARS_TIGHT { return false }
+        if !r.play && r.came > 0.0 && t - r.came < 600.0 { r.wait = min(r.wait * 2.0, 3600.0) }      // it came back too early
+        return true
+    }
+    if r.play || free < EARS_WIDE {
+        r.since = 0.0
+        return false
+    }
+    if r.since == 0.0 { r.since = t }
+    t - r.since >= r.wait
+}
+
+fn ears_with(large: &whisper.Model, small: &whisper.Model) -> &Ears {
+    let mut e = &Ears{beam: 5, known: fn(text: str) -> bool { false }, write: fn(a: [f32], how: Listen) -> Written! { fail "not ready" }, large: large, small: small, room: ears_room(true), turn: &sync.Mutex{}, lock: &sync.Mutex{}, done: {}, order: []}
+    e.write = fn(a: [f32], how: Listen) -> Written! { e.one(a, how)? }
+    e
+}
+
+fn ears_model(big: bool) -> str { if big { whisper.large } else { whisper.turbo } }
+
+fn new_ears() -> &Ears! {
+    let small = whisper.open(whisper.small)?
+    let free = ears_free()
+    let big = free < 0 || free >= EARS_WIDE + 900
+    let mut e = ears_with(whisper.open(ears_model(big))?, small)
+    e.room = ears_room(big)
+    let mut hiss: [f32] = []       // the first time is slow
+    for i in 0..EARS_RATE { push(hiss, f32(float(random(2000) - 1000) / 100000.0)) }
+    let mut how = listen_all([])
+    how.unchecked = true
+    e.hear(hiss, how)?
+    e.quick(hiss, "")?
+    e.beam = 5
+    task.start(fn() {
+        while true {
+            sleep(5.0)
+            e.fit(false) catch err { print("ears:", err) }
+        }
+    })
+    e
+}
+
+// Pieces of 8 to 14 s, cut where it is quietest. A cut depends only on the sound up to 14 s after the cut before it, so it stays where it is while the speaker goes on.
+fn ears_pieces(audio: [f32]) -> [[f32]] {
+    let mut out: [[f32]] = []
+    let mut rest = audio
+    while len(rest) > 14 * EARS_RATE {
+        let mut level: [float] = []             // 20 ms each
+        for i in 0..300 {
+            let mut sum = 0.0
+            for x in rest[8 * EARS_RATE + 320 * i..8 * EARS_RATE + 320 * i + 320] { sum += abs(float(x)) }
+            push(level, sum / 320.0)
+        }
+        let mut best = 0
+        let mut least = -1.0
+        for i in 0..286 {                       // 0.3 s at a time
+            let l = sum(level[i..i + 15])
+            if least < 0.0 || l < least {
+                least = l
+                best = i
+            }
+        }
+        let cut = 8 * EARS_RATE + (best + 7) * 320
+        push(out, rest[..cut])
+        rest = rest[cut..]
+    }
+    push(out, rest)
+    out
+}
+
+fn ears_key(audio: [f32], how: Listen) -> str {
+    let mut b: [byte] = []
+    for x in audio { b = binary.littleEndian.appendUint32(b, math.float32bits(x)) }
+    fmt.sprintf("%x %q %q %t", sha256.sum256(b), how.lang, how.hint, how.no_hint)
+}
+
+// The languages to write out, each with its hint.
+fn ears_asks(how: Listen) -> [whisper.Ask] {
+    let mut names = ""
+    for n in how.names { names += n + ", " }
+    names = strings.join(chars(names)[..min(len(chars(names)), 160)], "")
+    let mut asks: [whisper.Ask] = []
+    for l in ["nl", "en"] {
+        if how.lang == "" || how.lang == l {
+            let hint: str = if how.no_hint { "" } else if how.hint != "" { how.hint } else { strings.replaceAll(EARS_HINT[l], `{}`, names) }
+            push(asks, whisper.Ask{Lang: l, Hint: hint})
+        }
+    }
+    asks
+}
+
+// The best guess. "hoe laat is het" goes before "u laat dit" when they sound just as likely.
+fn ears_best(gs: [whisper.Guess], lang: str, known: fn(str) -> bool) -> Written {
+    let mut best = Written{text: "", lang: lang, doubt: ""}
+    let mut most = 0.0
+    let mut score = 0.0
+    for i, g in gs {
+        let worth = ears_worth(g, known)
+        if i == 0 || worth > most {
+            most = worth
+            score = g.score
+            best = Written{text: g.text, lang: g.lang, doubt: ""}
+        }
+    }
+    let mut near = -1000.0
+    for g in gs {
+        let worth = ears_worth(g, known)
+        if router_norm(g.text) == "" || router_norm(g.text) == router_norm(best.text) || most - worth > 0.15 || worth <= near { continue }
+        near = worth
+        best.doubt = g.text
+    }
+    if best.doubt == "" && best.text != "" && score < -0.6 { best.doubt = "?" }
+    best
+}
+fn ears_worth(g: whisper.Guess, known: fn(str) -> bool) -> float {
+    let mut worth = g.score + 0.3 * g.spoken        // without spoken Dutch was sometimes written down in English
+    let w = filter(strings.fields(router_norm(g.text)), fn(w: str) -> bool { !contains(["hey", "hé", "yo", "nova"], w) })
+    if len(w) > 0 && contains(ROUTER_KNOWN, w[0]) { worth += 0.1 }
+    if known(g.text) { worth += 0.3 }
+    worth
+}
+
+impl Ears {
+    // The model that fits on the graphics card now.
+    fn fit(mut self, slow: bool) -> ! {
+        self.turn.lock()
+        let mut bad: error = nil
+        task.try(fn() {                         // also after a crash the lock must open again
+            let _, err = self.fits(slow)
+            bad = err
+        }) catch crash { bad = crash }
+        self.turn.unlock()
+        if bad != nil { fail "{bad}" }
+    }
+    fn fits(mut self, slow: bool) -> bool! {
+        let mut r = self.room
+        let other = ears_other(mut r, ears_free(), slow, now())
+        self.room = r
+        if !other { return false }
+        let t0 = now()
+        self.large.close()                      // first: the two do not fit beside each other
+        let big = !r.big
+        let mut m, err = whisper.open(ears_model(big))
+        if err != nil { m = whisper.open(ears_model(!big))? }
+        self.large = m
+        self.beam = 5
+        self.room.big = if err == nil { big } else { !big }
+        self.room.since = 0.0
+        if self.room.big { self.room.came = now() }
+        print("ears: {ears_model(self.room.big)} in {now() - t0:.1} s")
+        if err != nil { fail "{err}" }
+        true
+    }
+
+    // Gaming mode: the card is for the game.
+    fn gaming(mut self, on: bool) { self.room.play = on }
+
+    fn hear(mut self, audio: [f32], how: Listen) -> Written! {
+        let ps = ears_pieces(audio)
+        let mut got: [Written] = []
+        for p in ps[..len(ps) - 1] { push(got, self.keep(p, how)?) }
+        push(got, (self.write)(ps[len(ps) - 1], how)?)
+        let mut lang = ""
+        let mut most = -1
+        let mut texts: [str] = []
+        let mut doubt = ""
+        for g in got {
+            if g.doubt != "" { doubt = if len(got) == 1 { g.doubt } else { "?" } }
+            if g.text != "" { push(texts, g.text) }
+            if len(chars(g.text)) > most {
+                most = len(chars(g.text))
+                lang = g.lang
+            }
+        }
+        Written{text: strings.join(texts, " "), lang: lang, doubt: doubt}
+    }
+
+    // While somebody still talks: write out the pieces that will not change any more.
+    fn ahead(mut self, audio: [f32], names: [str]) {
+        let ps = ears_pieces(audio)
+        for p in ps[..len(ps) - 1] { self.keep(p, listen_all(names)) catch err { print("ears:", err) } }
+    }
+
+    // The small model: only "stop" and the name.
+    fn quick(mut self, audio: [f32], hint: str) -> str! {
+        let g = self.small.hear(audio, [whisper.Ask{Lang: "nl", Hint: hint}], 1, 0.0, 100.0)?
+        if len(g) == 0 || g[0].score < -1.0 && g[0].quiet > 0.6 { return "" }     // nobody talks: it makes something up
+        g[0].text
+    }
+
+    fn keep(mut self, audio: [f32], how: Listen) -> Written! {
+        let mut h = how
+        h.quick = false
+        let k = ears_key(audio, h)
+        self.lock.lock()                        // held while it works: who asks for the same piece waits for it
+        let had = has(self.done, k)
+        if !had {
+            let mut got = Written{text: "", lang: "", doubt: ""}
+            let mut bad: error = nil
+            task.try(fn() {                     // also after a crash the lock must open again
+                let w, err = (self.write)(audio, h)
+                got = w
+                bad = err
+            }) catch crash { bad = crash }
+            if bad != nil {
+                self.lock.unlock()
+                fail "{bad}"
+            }
+            self.done[k] = got
+            push(self.order, k)
+            if len(self.order) > 40 {
+                delete(self.done, self.order[0])
+                self.order = copy(self.order[1..])
+            }
+        }
+        let out = self.done[k]
+        self.lock.unlock()
+        out
+    }
+
+    fn one(mut self, audio: [f32], how: Listen) -> Written! {
+        if !how.unchecked {                     // silence: Whisper would make something up
+            let speech = speaker_speech(audio)?
+            if len(speech) < EARS_RATE / 5 { return Written{text: "", lang: if_empty(how.lang, "nl"), doubt: ""} }
+        }
+        let t0 = now()
+        let asks = ears_asks(how)
+        if len(asks) == 0 { fail "ears: no language {how.lang}" }
+        let beam: int = if how.quick { 1 } else { self.beam }
+        self.turn.lock()
+        let t1 = now()
+        let mut gs: [whisper.Guess] = []
+        let mut bad: error = nil
+        task.try(fn() {                         // also after a crash the lock must open again
+            let g, err = self.large.hear(audio, asks, beam, 0.3, 0.4)      // 0.4: more than that ears_best never adds, so a guess that is further behind cannot win
+            gs = g
+            bad = err
+        }) catch crash { bad = crash }
+        let slow = now() - t1 > 4.0
+        self.turn.unlock()
+        if bad != nil { fail "{bad}" }
+        if slow { task.start(fn() { self.fit(true) catch e { print("ears:", e) } }) }
+
+        let best = ears_best(gs, asks[0].lang, self.known)
+        let took = now() - t0
+        if !how.quick { self.beam = if took > 4.0 { 1 } else if took > 1.8 { 3 } else if took < 0.7 { 5 } else { max(3, self.beam) } }     // the next sentence. Above 4 s the model does not fit on the graphics card any more (OBS, a game): one guess then, she took up to 63 s with three
+        best
+    }
+}
+
+fn ears_test_sound(sec: float) -> [f32] {       // hiss, with half a second of silence at 11 s
+    let mut x = 1
+    let mut out: [f32] = []
+    for i in 0..int(sec * float(EARS_RATE)) {
+        x = x * 48271 % 2147483647
+        let v: float = if i >= 176000 && i < 184000 { 0.0 } else { float(x) / 1073741824.0 - 1.0 }
+        push(out, f32(v))
+    }
+    out
+}
+
+test "ears: the model that fits on the card" {
+    let mut r = ears_room(true)
+    assert !ears_other(mut r, 900, false, 0.0)
+    assert !ears_other(mut r, -1, true, 0.0)                   // no NVIDIA card: nothing to choose
+    assert ears_other(mut r, 300, false, 0.0) && ears_other(mut r, 900, true, 0.0)
+    r.play = true
+    assert ears_other(mut r, 3000, false, 0.0)
+    r.big = false
+    assert !ears_other(mut r, 3000, false, 10.0)               // still playing
+    r.play = false
+    assert !ears_other(mut r, 3000, false, 10.0) && !ears_other(mut r, 1000, false, 100.0)
+    assert !ears_other(mut r, 3000, false, 200.0) && !ears_other(mut r, 3000, false, 319.0) && ears_other(mut r, 3000, false, 321.0)
+    r.big = true
+    r.came = 321.0
+    assert ears_other(mut r, 100, false, 330.0) && r.wait == 240.0
+}
+
+test "ears: pieces are cut at the quiet spot and stay where they are" {
+    let sound = ears_test_sound(50.0)
+    let full = ears_pieces(sound)
+    assert abs(float(len(full[0])) / 16000.0 - 11.25) < 0.2
+    let mut all: [f32] = []
+    for i, p in full {
+        assert i == len(full) - 1 || len(p) >= 8 * EARS_RATE && len(p) <= 14 * EARS_RATE
+        for x in p { push(all, x) }
+    }
+    assert equal(all, sound)
+    for sec in [14.1, 20.0, 31.0, 45.0] {
+        let ps = ears_pieces(sound[..int(sec * 16000.0)])
+        for i, p in ps[..len(ps) - 1] { assert equal(p, full[i]) }
+    }
+    assert len(ears_pieces(sound[..EARS_RATE * 14])) == 1
+    assert len(ears_pieces([])) == 1
+}
+
+test "ears: a finished piece is not written out again" {
+    let sound = ears_test_sound(50.0)
+    let full = ears_pieces(sound)
+    let mut e = ears_with(nil, nil)
+    let wrote = &Written{text: "", lang: "", doubt: ""}    // a letter for every piece
+    e.write = fn(a: [f32], how: Listen) -> Written! {
+        wrote.text += "x"
+        Written{text: "<{len(wrote.text)}>", lang: "nl", doubt: ""}
+    }
+    for sec in [15, 30, 50] { e.ahead(sound[..sec * EARS_RATE], []) }
+    let n = len(wrote.text)
+    assert n == len(full) - 1
+    let mut want: [str] = []
+    for i, _ in full { push(want, "<{i + 1}>") }
+    assert e.hear(sound, listen_all([]))? == (Written{text: strings.join(want, " "), lang: "nl", doubt: ""})
+    assert len(wrote.text) == n + 1
+    let mut other = listen_all([])
+    other.lang = "en"                           // another question about the same sound
+    e.hear(sound, other)?
+    assert len(wrote.text) == n + 1 + len(full)
+}
+
+test "ears: a mistake or a crash does not lock the store" {
+    let mut e = ears_with(nil, nil)
+    let sound = ears_test_sound(20.0)
+    e.write = fn(a: [f32], how: Listen) -> Written! { fail "no card" }
+    let a, err = e.hear(sound, listen_all([]))
+    assert "{err}" == "no card"
+    e.write = fn(a: [f32], how: Listen) -> Written! {
+        let none: [int] = []
+        Written{text: "{none[len(a)]}", lang: "nl", doubt: ""}
+    }
+    let b, err2 = e.keep(sound, listen_all([]))
+    assert err2 != nil
+    e.write = fn(a: [f32], how: Listen) -> Written! { Written{text: "ja", lang: "nl", doubt: ""} }
+    assert e.hear(sound, listen_all([]))?.text == "ja ja"
+}
+
+test "ears: the most likely guess, and a known command goes first" {
+    let no = fn(t: str) -> bool { false }
+    let gs = [whisper.Guess{Lang: "nl", Text: "hey nova u laat dit", Score: -0.12, Spoken: 0.9}, whisper.Guess{Lang: "nl", Text: "hey nova hoe laat is het", Score: -0.2, Spoken: 0.9}, whisper.Guess{Lang: "en", Text: "new light it", Score: -0.05, Spoken: 0.1}]
+    assert ears_best(gs, "nl", no).text == "hey nova hoe laat is het"      // "hoe" is a word that a request starts with
+    assert ears_best(gs, "nl", fn(t: str) -> bool { t == "new light it" }) == (Written{text: "new light it", lang: "en", doubt: "hey nova hoe laat is het"})
+    assert ears_best(gs[..1], "nl", no).doubt == "" && ears_best(gs[..2], "nl", no).doubt == "hey nova u laat dit"      // two that are nearly as likely
+    assert ears_best([whisper.Guess{Lang: "nl", Text: "blurg", Score: -0.9, Spoken: 0.9}], "nl", no).doubt == "?"
+    assert ears_best([], "en", no) == (Written{text: "", lang: "en", doubt: ""})
+}
+
+test "ears: every language gets its own hint" {
+    let mut how = listen_all(["Orca Slicer", "WhatsApp"])
+    let both = ears_asks(how)
+    assert len(both) == 2 && strings.contains(both[0].hint, "Wat is het weer? Orca Slicer, WhatsApp, G-code") && strings.contains(both[1].hint, "today? Orca Slicer, WhatsApp, G-code")
+    how.lang = "nl"
+    how.hint = "ja nee"
+    assert equal(ears_asks(how), [whisper.Ask{Lang: "nl", Hint: "ja nee"}])
+    how.no_hint = true
+    assert ears_asks(how)[0].hint == ""
+}

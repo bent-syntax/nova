@@ -1,0 +1,600 @@
+// The phone app (data\phone). Listens on this PC only (127.0.0.1); "tailscale serve" passes on what comes from the user's own Tailscale network.
+// Every request needs the token that pairing gave to the app.
+//
+// POST /pair    {"code": "123456"}                -> 200 {"token": "..."} | 403. Only for five minutes after "koppel de app".
+// All others need the header X-Token, else 403:
+// POST /wake    empty                             -> 200 {"go": true|false} within 3 s. false = the PC heard the user too and answers; the app stays silent.
+// POST /say?wake=1|0&locked=1|0   16 kHz mono PCM16 little endian, at most 50 s -> 200 {}. wake=1: starts with the wake word. locked=0 only when the phone is unlocked (KeyguardManager.isDeviceLocked() is false). The answer comes as an event.
+//               The PC always goes first: when it hears its name after all, the sentence of the phone is dropped (event none).
+// POST /stop    empty                             -> 200 {}. Stops what Nova is doing for the phone.
+// GET  /events?after=N                            -> 200 {"events": [...]}, waits up to 100 s for something with n > N. A new request ends the older ones.
+// Any other GET with a valid token gives 404; the app uses that to see that the PC is there.
+// Event: {"n": number, "kind": k, "text": "...", "heard": "what was understood, or empty", "wav": base64 WAV or ""}   k = say (answer), ask (yes/no question: listen without wake word), none (nothing for Nova was said),
+// call (ring; wav is what to say after picking up), bye (say it and hang up), remind (stays on the screen until OK; heard is its id, wav is empty).
+// /say has &jpeg=N in a video call: the last N bytes are the picture of the camera at that moment.
+// Event act: do something on the phone; text is JSON (Hands.java), heard is its id. Then
+// POST /did?id=N  JSON: how it went               -> 200 {}
+// Events only to show: heard (text is what he said) and status (heard is the state of the bar on the PC, text what she does).
+// POST /train?i=N  sound as in /say               -> 200 {"lines": [..]} after i=-1 and the PIN on the PC, {"next": n}, {"again": why}, {"done": text} or {"error": why}: he reads sentence i aloud
+// POST /ok?id=N  empty                            -> 200 {}. He tapped OK on this reminder.
+use "./base.ratel"
+use "./face.ratel"
+use "./memory.ratel"
+use "crypto/hmac"
+use "dll"
+use "encoding/base64"
+use "io"
+use "json"
+use "log"
+use "net"
+use "net/http"
+use "os"
+use "strings"
+use "sync"
+use "task"
+use "time"
+
+let PHONE_TOKEN = "phone_token.txt"
+let PHONE_PORT = 18770
+let PHONE_MAX = 50 * 32000
+let PHONE_JPEG = 1500000
+let PHONE_NEVER = -1000.0        // the clock below starts at 0, and phone_online looks 130 s back
+let PHONE_NONE: [&Msg] = []
+let phone_inbox = task.newQueue(PHONE_NONE)                         // sentences of the app, and its stop: read by the main loop
+let mut phone_engaged = false                                       // the PC is listening to a command or carrying out something that needs its microphone
+let mut phone_loud = 0.0                                            // as now(): when the microphone of the PC last heard a sound above the noise
+let mut phone_speak = fn(text: str) -> [byte]! { fail "not set" }   // text to a wav file
+let mut phone_talking = fn() -> bool { false }                      // the PC is speaking
+
+// Seconds that only go forward: setting the clock back does not make a code valid again.
+let PHONE_BEGIN = time.now()
+fn phone_clock() -> float { time.since(PHONE_BEGIN).seconds() }
+
+// ---------- pairing ----------
+
+// woke: when the PC heard its name; through: when the phone was let through; taken: when a sentence of the phone was accepted.
+// course: until when he reads sentences to the phone for the voice training. The PC hears them too and must not carry them out.
+struct PhoneState { course: float, lock: &sync.Mutex, woke: float, through: float, taken: float, code: str, until: float, tries: int }
+let phone_state = &PhoneState{course: PHONE_NEVER, lock: &sync.Mutex{}, woke: PHONE_NEVER, through: PHONE_NEVER, taken: PHONE_NEVER, code: "", until: 0.0, tries: 0}
+
+fn phone_token() -> str { strings.trimSpace(read_file(home(PHONE_TOKEN)) catch { "" }) }
+
+// A new code for the app. Pairing again replaces the old phone.
+fn phone_pair() -> str {
+    let s = phone_state
+    let code = phone_code()
+    s.lock.lock()
+    s.code = code
+    s.until = phone_clock() + 300.0
+    s.tries = 0
+    s.lock.unlock()
+    code
+}
+// Six digits, each as likely: from 250 on a byte is thrown away.
+fn phone_code() -> str {
+    let mut code = ""
+    while len(code) < 6 { for b in face_random(8) { if b < 250 && len(code) < 6 { code += "{int(b) % 10}" } } }
+    code
+}
+
+fn phone_pairing() -> bool {
+    let s = phone_state
+    s.lock.lock()
+    let on = s.code != "" && phone_clock() < s.until
+    s.lock.unlock()
+    on
+}
+
+// The new token, or "": wrong, too late or too many guesses.
+fn phone_redeem(code: str) -> str {
+    let s = phone_state
+    s.lock.lock()
+    s.tries += 1
+    let good = s.code != "" && s.tries <= 5 && phone_clock() <= s.until && hmac.equal(bytes(s.code), bytes(code))
+    let mut t = ""
+    if good {
+        s.code = ""
+        t = base64.rawURLEncoding.encodeToString(face_random(32))
+        write_file(home(PHONE_TOKEN), t) catch e {
+            print("phone app: not paired:", e)
+            t = ""
+        }
+    }
+    s.lock.unlock()
+    if t != "" { print("phone app paired") }
+    t
+}
+
+// ---------- who answers: the PC or the phone ----------
+
+// The PC heard its name and takes over, also when the phone was let through already. false = this sentence was just carried out for the phone: not twice.
+fn phone_woke() -> bool {
+    let s = phone_state
+    s.lock.lock()
+    let mine = phone_clock() - s.taken >= 3.0 && phone_clock() > s.course
+    if mine {
+        s.woke = phone_clock()
+        phone_engaged = true
+    }
+    s.lock.unlock()
+    mine
+}
+
+// A sentence that began with the wake word comes in. false = the PC took over in the meantime.
+fn phone_says() -> bool {
+    let s = phone_state
+    s.lock.lock()
+    let ok = !phone_engaged && s.woke < s.through       // equal is also no: a clock moves in steps
+    if ok { s.taken = phone_clock() }
+    s.lock.unlock()
+    ok
+}
+
+let mut phone_course = fn(i: int, audio: [f32]) -> &json.Value { json.object().set("error", "not ready") }      // set by nova.ratel: the voice training
+fn phone_train(i: int, audio: [f32]) -> &json.Value {
+    let r = phone_course(i, audio)
+    let s = phone_state
+    s.lock.lock()
+    let more: float = if r.has("done") || r.has("error") { 2.0 } else { 60.0 }
+    s.course = phone_clock() + more
+    s.lock.unlock()
+    r
+}
+
+// The PC goes first: it gets a moment to notice the same words, and a longer one when its microphone hears something too.
+fn phone_may() -> bool {
+    let s = phone_state
+    let t = phone_clock()
+    let begin = now()
+    while true {
+        let talks = phone_talking()
+        s.lock.lock()
+        let no = phone_engaged || talks || s.woke > t - 3.0
+        let yes = !no && phone_clock() > t + phone_patience(phone_loud > begin - 2.5)
+        if yes { s.through = phone_clock() }
+        s.lock.unlock()
+        if no || yes { return yes }
+        sleep(0.04)
+    }
+    false
+}
+fn phone_patience(on: bool) -> float { if on { 2.6 } else { 1.2 } }
+
+// ---------- events ----------
+
+struct PhoneEvent { n: int, line: str, keep: str }                  // keep: the id of a reminder, which waits for the phone, or of an act; "" for the rest
+// more: goes on when something comes; turn: only the newest request of the app waits
+struct PhoneEvents { lock: &sync.Mutex, list: [PhoneEvent], more: &task.Flag, turn: int, polls: int, last: float }
+let PHONE_QUIET: [PhoneEvent] = []
+let phone_out = &PhoneEvents{lock: &sync.Mutex{}, list: PHONE_QUIET, more: task.newFlag(), turn: 0, polls: 0, last: PHONE_NEVER}
+
+fn phone_wav(text: str) -> str {
+    let mut wav = ""
+    task.try(fn() { wav = base64.stdEncoding.encodeToString(phone_speak(text) catch e {
+        print("phone voice failed:", e)         // the text still arrives
+        []
+    }) }) catch e { print("phone voice failed:", e) }
+    wav
+}
+
+fn phone_send(kind: str, text: str, heard: str) { phone_put(kind, text, heard, text, "") }
+fn phone_put(kind: str, text: str, heard: str, aloud: str, keep: str) {
+    let wav: str = if aloud == "" { "" } else { phone_wav(aloud) }
+    let o = phone_out
+    o.lock.lock()
+    let mut n = int(now() * 1000.0)
+    if len(o.list) > 0 { n = max(n, o.list[len(o.list) - 1].n + 1) }
+    push(o.list, PhoneEvent{n: n, line: "\{\"n\": {n}, \"kind\": {face_quote(kind)}, \"text\": {face_quote(text)}, \"heard\": {face_quote(heard)}, \"wav\": \"{wav}\"\}", keep: keep})
+    let loose = filter(o.list, fn(e: PhoneEvent) -> bool { e.keep == "" })
+    if len(loose) > 20 { o.list = filter(o.list, fn(e: PhoneEvent) -> bool { e.n != loose[0].n }) }
+    o.wake()
+    o.lock.unlock()
+}
+
+// Only for the bar on the phone.
+fn phone_tell(kind: str, state: str, text: str) { if phone_token() != "" && phone_online() { phone_put(kind, text, state, "", "") } }
+
+// Reminders stay on the phone until he taps OK there, and here until the phone tells that. So a phone that is out of reach gets them later, also after a restart of Nova.
+fn phone_reminders() -> [&json.Value] { mem_get("phone_reminders").items() }
+fn phone_remind(text: str) {
+    if phone_token() == "" { return }
+    let id = "{int(now() * 1000.0)}{random(1000)}"
+    mem_change(fn(v: &json.Value) {
+        let all = v.at("phone_reminders").items()
+        v.set("phone_reminders", mem_of(all[max(0, len(all) - 19)..]).add(json.object().set("id", id).set("text", text)))
+    })
+    phone_put("remind", text, id, "", id)
+}
+fn phone_reminded(id: str) {
+    mem_change(fn(v: &json.Value) { v.set("phone_reminders", mem_of(filter(v.at("phone_reminders").items(), fn(x: &json.Value) -> bool { x.at("id").str() != id }))) })
+    phone_forget(id)
+    print("reminder: OK on the phone")
+}
+fn phone_forget(id: str) {
+    let o = phone_out
+    o.lock.lock()
+    o.list = filter(o.list, fn(e: PhoneEvent) -> bool { e.keep != id })
+    o.lock.unlock()
+}
+
+// Something to do on the phone, and how it went. Too late is taken back: nothing may happen there minutes later.
+struct PhoneAct { id: str, got: &task.Queue<&json.Value> }
+let PHONE_NO_ACTS: [&PhoneAct] = []
+struct PhoneActs { lock: &sync.Mutex, all: [&PhoneAct] }
+let phone_acts = &PhoneActs{lock: &sync.Mutex{}, all: PHONE_NO_ACTS}
+let mut PHONE_ACT_SECONDS = 50.0        // the phone itself stops after 40
+fn phone_do(act: &json.Value) -> &json.Value {
+    let no = fn(why: str) -> &json.Value { json.object().set("error", why) }
+    if phone_token() == "" { return no("the phone app is not paired") }
+    if !phone_online() { return no("the phone cannot be reached: the Nova app must be on, with Tailscale") }
+    let none: [&json.Value] = []
+    let a = &PhoneAct{id: "{int(now() * 1000.0)}{random(1000000)}", got: task.newQueue(none)}
+    let o = phone_acts
+    o.lock.lock()
+    push(o.all, a)
+    o.lock.unlock()
+    phone_put("act", act.text(), a.id, "", a.id)
+    let r = a.got.wait(PHONE_ACT_SECONDS) catch { no("the phone did not answer: is the newest Nova app on it?") }
+    o.lock.lock()
+    o.all = filter(o.all, fn(x: &PhoneAct) -> bool { x.id != a.id })
+    o.lock.unlock()
+    phone_forget(a.id)
+    r
+}
+fn phone_did(id: str, m: &json.Value) {
+    let o = phone_acts
+    o.lock.lock()
+    for a in o.all { if a.id == id && a.got.size() == 0 { a.got.put(m) } }
+    o.lock.unlock()
+}
+
+fn phone_online() -> bool { phone_clock() - phone_out.last < 130.0 }
+
+// Ring the phone and tell this after picking up. Gives what Nova says about it.
+fn phone_call(text: str) -> str {
+    if phone_token() == "" { return "De telefoon-app is nog niet gekoppeld." }
+    if !phone_online() { return "Ik kan je telefoon nu niet bereiken." }
+    phone_send("call", if_empty(text, "Hallo, met Nova. Wat kan ik voor je doen?"), "")
+    "Ik bel je."
+}
+
+impl PhoneEvents {
+    fn wake(mut self) {
+        self.more.set()
+        self.more = task.newFlag()
+    }
+    fn after(mut self, after: int) -> [str] {
+        let end = phone_clock() + 100.0
+        let mut out: [str] = []
+        self.lock.lock()
+        self.turn += 1
+        let mine = self.turn
+        self.wake()                                         // polls that the phone dropped must not pile up
+        while mine == self.turn {
+            self.last = phone_clock()
+            let fresh = int(now() * 1000.0) - 60000         // an old answer or a missed call is not played hours later
+            for e in self.list { if e.n > after && (e.n > fresh || e.keep != "") { push(out, e.line) } }
+            if len(out) > 0 || phone_clock() > end { break }
+            let more = self.more
+            self.lock.unlock()
+            more.wait(min(20.0, max(0.01, end - phone_clock())))
+            self.lock.lock()
+        }
+        self.lock.unlock()
+        out
+    }
+    // Eight requests wait at most.
+    fn enter(mut self) -> bool {
+        self.lock.lock()
+        let ok = self.polls < 8
+        if ok { self.polls += 1 }
+        self.lock.unlock()
+        ok
+    }
+    fn leave(mut self) {
+        self.lock.lock()
+        self.polls -= 1
+        self.lock.unlock()
+    }
+}
+
+// ---------- the server ----------
+
+fn phone_answer(w: http.ResponseWriter, code: int, body: str) {
+    http.newResponseController(w).setWriteDeadline(time.now().add(face_seconds(20.0))) catch { }
+    w.header().set("Content-Type", "application/json")
+    w.header().set("Content-Length", "{len(body)}")
+    if code != 200 { w.header().set("Connection", "close") }        // an unread body must not become the next request
+    w.writeHeader(code)
+    w.write(bytes(body)) catch { }                                  // the phone is gone: it asks again
+}
+
+fn phone_ok(r: &http.Request) -> bool {
+    let t = phone_token()
+    t != "" && hmac.equal(bytes(t), bytes(r.header.get("X-Token")))
+}
+
+// The values of a name that are not empty.
+fn phone_asked(r: &http.Request, name: str) -> [str] {
+    let q = r.URL.query()
+    filter(q[name], fn(x: str) -> bool { x != "" })
+}
+
+// Exactly n bytes. The phone may take 20 seconds for each piece.
+fn phone_body(w: http.ResponseWriter, r: &http.Request, n: int) -> [byte]! {
+    let b = dll.bytes(n)
+    let c = http.newResponseController(w)
+    let mut at = 0
+    while at < n {
+        c.setReadDeadline(time.now().add(face_seconds(20.0)))?
+        let k, err = r.body.read(b[at..])
+        at += k
+        if err != nil && at < n { fail err }
+    }
+    c.setReadDeadline(time.time{})?
+    b
+}
+
+fn phone_get(w: http.ResponseWriter, r: &http.Request) {
+    if !phone_ok(r) { phone_answer(w, 403, "\{\}"); return }
+    if r.URL.escapedPath() != "/events" { phone_answer(w, 404, "\{\}"); return }
+    let words = phone_asked(r, "after")
+    let mut after = 0
+    if len(words) > 0 { after = parse_int(strings.trimPrefix(strings.trimSpace(words[0]), "+")) catch { phone_answer(w, 400, "\{\}"); return } }
+    if !phone_out.enter() { phone_answer(w, 429, "\{\}"); return }
+    let events = phone_out.after(after)
+    phone_out.leave()
+    if !phone_ok(r) { phone_answer(w, 403, "\{\}"); return }        // another phone was paired meanwhile
+    phone_answer(w, 200, "\{\"events\": [{strings.join(events, ", ")}]\}")
+}
+
+fn phone_post(w: http.ResponseWriter, r: &http.Request) {
+    let no = fn(code: int) { phone_answer(w, code, "\{\}") }
+    let path = r.URL.escapedPath()
+    let n = parse_int(r.header.get("Content-Length")) catch { no(411); return }
+    if path == "/pair" {
+        if n <= 0 || n > 200 { no(400); return }
+        let b = phone_body(w, r, n) catch { no(400); return }
+        let m = json.parse(str(b)) catch { no(400); return }
+        if !m.has("code") { no(400); return }
+        let code = m.at("code")
+        let t = phone_redeem(if_empty(code.str(), code.text()))
+        if t == "" { no(403) } else { phone_answer(w, 200, "\{\"token\": {face_quote(t)}\}") }
+        return
+    }
+    if !phone_ok(r) { no(403); return }
+    if n < 0 || n > PHONE_MAX + PHONE_JPEG { no(413); return }
+    let b = phone_body(w, r, n) catch { no(400); return }
+    match path {
+        "/wake" => phone_answer(w, 200, "\{\"go\": {phone_may()}\}"),
+        "/ok" => {
+            for id in phone_asked(r, "id") { phone_reminded(id) }
+            no(200)
+        },
+        "/train" => {
+            let mut i = -2
+            for x in phone_asked(r, "i") { i = parse_int(x) catch { -2 } }
+            if i < -1 || n > PHONE_MAX || n % 2 != 0 || i >= 0 && n < 3200 { no(400); return }
+            phone_answer(w, 200, phone_train(i, phone_sound(b)).text())
+        },
+        "/did" => {
+            let m = json.parse(str(b)) catch { no(400); return }
+            for id in phone_asked(r, "id") { phone_did(id, m) }
+            no(200)
+        },
+        "/stop" => {
+            let m = phone_msg()
+            m.stop = true
+            phone_inbox.put(m)
+            no(200)
+        },
+        "/say" => {
+            let mut shot = 0
+            for x in phone_asked(r, "jpeg") { shot = parse_int(x) catch { -1 } }
+            if shot < 0 || shot > PHONE_JPEG || shot > n { no(400); return }
+            let n = n - shot                                        // the sound
+            if n > PHONE_MAX { no(413); return }
+            if n < 3200 || n % 2 != 0 || phone_inbox.size() > 5 { no(400); return }
+            let m = phone_msg()
+            m.wake = equal(phone_asked(r, "wake"), ["1"])
+            m.locked = !equal(phone_asked(r, "locked"), ["0"])
+            if m.wake && !phone_says() {
+                print("the PC took over from the phone")
+                phone_send("none", "", "")
+                no(200)
+                return
+            }
+            m.audio = phone_sound(b[..n])
+            m.jpeg = b[n..]
+            phone_inbox.put(m)
+            no(200)
+        },
+        _ => no(404),
+    }
+}
+fn phone_sound(b: [byte]) -> [f32] {
+    let mut a: [f32] = []
+    for i in 0..len(b) / 2 { push(a, f32(i16(int(b[2 * i]) | int(b[2 * i + 1]) << 8)) / 32768.0) }
+    a
+}
+fn phone_msg() -> &Msg {
+    let m = new_msg("")
+    m.phone = true
+    m.clear = false
+    m.locked = true
+    m
+}
+
+struct PhoneServer { port: int, http: &http.Server }
+
+fn phone_serve(port: int) -> &PhoneServer! {
+    let l = net.listen("tcp", "127.0.0.1:{port}")?
+    let s = &http.Server{ReadHeaderTimeout: face_seconds(20.0), IdleTimeout: face_seconds(20.0), MaxHeaderBytes: 65536, ErrorLog: log.new(io.discard, "", 0), Handler: http.HandlerFunc(fn(w: http.ResponseWriter, r: &http.Request) {
+        match r.method {
+            "GET" => phone_get(w, r),
+            "POST" => phone_post(w, r),
+            _ => phone_answer(w, 501, "\{\}"),
+        }
+    })}
+    task.start(fn() { s.serve(l) catch { } })
+    let at = l.addr().string()
+    &PhoneServer{port: parse_int(at[strings.lastIndex(at, ":") + 1..])?, http: s}
+}
+
+fn phone_start() {
+    for x in phone_reminders() { phone_put("remind", x.at("text").str(), x.at("id").str(), "", x.at("id").str()) }
+    phone_serve(PHONE_PORT) catch e { print("phone app: not listening:", e) }
+}
+
+// ---------- tests ----------
+
+struct PhoneAnswer { code: int, m: &json.Value, text: str }
+fn phone_try(url: str, method: str, path: str, token: str, body: str) -> PhoneAnswer {
+    let bad = PhoneAnswer{code: 0, m: nil, text: ""}
+    let q = http.newRequest(method, url + path, strings.newReader(body)) catch { return bad }
+    if token != "" { q.header.set("X-Token", token) }
+    let c = &http.Client{Timeout: face_seconds(9.0)}
+    let r = c.do(q) catch { return bad }
+    let b = io.readAll(r.body) catch { [] }
+    r.body.close() catch { }
+    PhoneAnswer{code: r.statusCode, m: json.parse(str(b)) catch { nil }, text: str(b)}
+}
+
+test "phone: the app" {
+    let dir = os.mkdirTemp("", "nova-phone")?
+    let was = os.getenv("NOVA_DATA")
+    os.setenv("NOVA_DATA", dir)?
+    let s = phone_state
+    let srv = phone_serve(0)?
+    let url = "http://127.0.0.1:{srv.port}"
+    let post = fn(path: str, token: str, body: str) -> PhoneAnswer { phone_try(url, "POST", path, token, body) }
+    let pair = fn(code: str) -> PhoneAnswer { post("/pair", "", "\{\"code\": \"{code}\"\}") }
+    let other = fn(code: str) -> str { if strings.hasPrefix(code, "1") { "2" + code[1..] } else { "1" + code[1..] } }
+    assert pair("").code == 403 && post("/wake", "", "").code == 403                                // nothing is paired: an empty token is no token
+    let c = phone_pair()
+    assert len(c) == 6 && phone_pairing()
+    for i in 0..6 { assert pair(other(c)).code == 403 }
+    assert pair(c).code == 403                                                                      // too many guesses: the right code no longer works
+    let d = phone_pair()
+    s.until = phone_clock() - 1.0
+    assert !phone_pairing() && pair(d).code == 403                                                  // too late
+    let e = phone_pair()
+    let t = pair(e).m.at("token").str()
+    assert len(t) == 43 && pair(e).code == 403 && phone_token() == t
+    assert post("/pair", "", "x").code == 400 && post("/pair", "", "[]").code == 400 && post("/pair", "", "\{\}").code == 400 && post("/pair", "", strings.repeat(" ", 201)).code == 400
+    assert post("/wake", t[..42], "").code == 403 && post("/wake", t + "x", "").code == 403 && phone_try(url, "GET", "/events", "", "").code == 403 && phone_try(url, "PUT", "/say", t, "").code == 501
+    let mut raw = dll.bytes(32000)
+    raw[11] = 0x40
+    let sound = str(raw)
+    let go = fn() -> str { post("/wake", t, "").text }
+    assert go() == `{"go": true}` && phone_woke()                                                   // the phone was let through, but the PC noticed after all: it takes over
+    phone_engaged = false
+    let last = fn() -> str { phone_out.list[len(phone_out.list) - 1].line }
+    assert post("/say?wake=1", t, sound).text == "\{\}" && phone_inbox.size() == 0 && strings.contains(last(), `"kind": "none"`)
+    s.woke = PHONE_NEVER
+    phone_loud = now()
+    let t0 = now()
+    assert go() == `{"go": true}` && now() - t0 > 2.5 && now() - t0 < 3.2                           // the PC hears sound: it gets longer
+    phone_loud = 0.0
+    phone_engaged = true
+    assert go() == `{"go": false}`
+    phone_engaged = false
+    phone_talking = fn() -> bool { true }
+    assert go() == `{"go": false}`
+    phone_talking = fn() -> bool { false }
+    assert phone_woke() && go() == `{"go": false}`                                                  // the PC was first
+    s.woke = PHONE_NEVER
+    phone_engaged = false
+    let both = task.newQueue([""])
+    both.clear()
+    task.start(fn() { both.put(go()) })
+    sleep(0.6)
+    assert phone_woke()
+    assert both.wait(5.0)? == `{"go": false}`                                                       // both, the PC a bit later
+    s.woke = PHONE_NEVER
+    phone_engaged = false
+    assert post("/say?wake=1", t, sound).code == 200
+    let m = phone_inbox.wait(1.0)?
+    assert m.phone && m.wake && m.locked && !m.clear && !m.stop && len(m.audio) == 16000 && m.audio[5] == 0.5 && !phone_woke()      // already carried out for the phone
+    assert post("/say?locked=0", t, sound).code == 200
+    let open = phone_inbox.wait(1.0)?
+    assert !open.locked && !open.wake
+    assert post("/say?locked=0&locked=1", t, sound).code == 200
+    let odd = phone_inbox.wait(1.0)?
+    assert odd.locked
+    assert post("/stop", t, "").code == 200
+    let halt = phone_inbox.wait(1.0)?
+    assert halt.stop && halt.locked
+    assert post("/say", t, strings.repeat("x", 3201)).code == 400 && post("/say", t, "xx").code == 400 && post("/say", t, strings.repeat("x", PHONE_MAX + 2)).code == 413 && post("/nope", t, "").code == 404 && phone_inbox.size() == 0
+    assert strings.contains(phone_call("x"), "niet bereiken")
+    let events = fn(after: int, token: str) -> PhoneAnswer { phone_try(url, "GET", "/events?after={after}", token, "") }
+    let newest = fn() -> int { phone_out.list[len(phone_out.list) - 1].n }
+    let got = task.newQueue([PhoneAnswer{code: 0, m: nil, text: ""}])
+    got.clear()
+    task.start(fn() { got.put(events(newest(), t)) })
+    sleep(0.3)
+    phone_speak = fn(text: str) -> [byte]! { bytes("RIFF") }
+    assert phone_call("De print is klaar.") == "Ik bel je."
+    let ring = got.wait(5.0)?
+    let first = ring.m.at("events").at(0)
+    assert first.at("kind").str() == "call" && first.at("text").str() == "De print is klaar." && first.at("wav").str() == "UklGRg=="
+    phone_remind("Herinnering: test.")                                                              // it waits for the phone, however old, until OK
+    let r1 = events(first.at("n").int(), t).m.at("events").at(0)
+    assert r1.at("kind").str() == "remind" && r1.at("text").str() == "Herinnering: test." && len(phone_reminders()) == 1 && r1.at("wav").str() == ""
+    phone_out.list[len(phone_out.list) - 1].n = 5
+    assert len(events(4, t).m.at("events").items()) >= 1 && post("/ok?id=5", "", "").code == 403
+    assert post("/ok?id={r1.at("heard").str()}", t, "").code == 200 && len(phone_reminders()) == 0 && len(filter(phone_out.list, fn(e: PhoneEvent) -> bool { e.keep != "" })) == 0
+    assert post("/say?wake=0&jpeg=5", t, sound + "photo").code == 200
+    let film = phone_inbox.wait(1.0)?
+    assert str(film.jpeg) == "photo" && len(film.audio) == 16000
+    for bad in ["-1", "x", "32006", "1500001"] { assert post("/say?jpeg=" + bad, t, sound).code == 400 }
+    phone_course = fn(i: int, audio: [f32]) -> &json.Value { if i < 0 { json.object().set("lines", 1) } else { json.object().set("done", "{i} {len(audio)}") } }
+    assert post("/train?i=-1", "", "").code == 403 && post("/train", t, "").code == 400 && post("/train?i=0", t, "xx").code == 400
+    s.taken = PHONE_NEVER
+    assert post("/train?i=-1", t, "").m.has("lines") && !phone_woke()                               // he reads aloud now: the PC does not carry it out
+    assert post("/train?i=4", t, sound).m.at("done").str() == "4 16000"
+    s.course = PHONE_NEVER
+    assert phone_woke()
+    s.woke = PHONE_NEVER
+    phone_engaged = false
+    let went = task.newQueue([""])
+    went.clear()
+    task.start(fn() { went.put(phone_do(json.object().set("steps", "x")).at("text").str()) })                                      // an act goes there, and its answer comes back
+    sleep(0.3)
+    let act = filter(phone_out.list, fn(e: PhoneEvent) -> bool { strings.contains(e.line, `"kind": "act"`) })
+    assert len(act) == 1 && post("/did?id=" + act[0].keep, "", `{"text": "no"}`).code == 403 && post("/did?id=1", t, `{"text": "no"}`).code == 200 && post("/did?id=" + act[0].keep, t, "x").code == 400
+    assert post("/did?id=" + act[0].keep, t, `{"text": "yes"}`).code == 200
+    let how = went.wait(2.0)?
+    assert how == "yes"
+    PHONE_ACT_SECONDS = 0.1
+    assert strings.contains(phone_do(json.object()).at("error").str(), "did not answer")
+    PHONE_ACT_SECONDS = 50.0
+    assert len(filter(phone_out.list, fn(e: PhoneEvent) -> bool { strings.contains(e.line, `"kind": "act"`) })) == 0 && len(phone_acts.all) == 0      // nothing happens later
+    phone_send("say", "a", "vraag")
+    phone_send("say", "b", "")
+    let two = events(first.at("n").int(), t).m.at("events")
+    assert len(two.items()) == 2 && two.at(0).at("heard").str() == "vraag" && two.at(1).at("text").str() == "b"
+    for i in 0..12 {
+        task.start(fn() { got.put(events(newest(), t)) })
+        sleep(0.05)
+    }
+    let t2 = pair(phone_pair()).m.at("token").str()
+    phone_send("say", "geheim", "")
+    let mut refused = 0
+    let mut fine = 0
+    for i in 0..12 {
+        let a = got.wait(9.0)?
+        assert !strings.contains(a.text, "geheim")
+        if a.code == 403 { refused += 1 }
+        if a.code == 200 { fine += 1 }
+    }
+    assert refused == 1 && fine == 11                                                               // old polls end; a replaced phone gets nothing
+    assert phone_try(url, "GET", "/nope", t2, "").code == 404 && phone_try(url, "GET", "/nope", t, "").code == 403
+    let taken, err = phone_serve(srv.port)
+    assert err != nil
+    for i in 0..30 { phone_send("none", "", "") }
+    assert len(phone_out.list) == 20
+    srv.http.close()?
+    os.setenv("NOVA_DATA", was)?
+    os.removeAll(dir)?
+}

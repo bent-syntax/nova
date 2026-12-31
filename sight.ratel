@@ -1,0 +1,1330 @@
+// Nova's eyes: is that the owner, is it a real live face, does the mouth go with the voice, and where is the face (her eyes follow it).
+// look.ratel measures one picture; here the pictures become a decision. Pictures come from the face phone (face.ratel) and are never kept: only number vectors, encrypted, in voiceid\face.bin.
+// The rule that counts: a face alone gives no power until it did a small random action in this same, uninterrupted view. A photo cannot do that and a video does not know which one.
+use "./look.ratel"
+use "./speaker.ratel"
+use "bytes"
+use "camera"
+use "crypto/rand"
+use "encoding/base64"
+use "io"
+use "json"
+use "math"
+use "math/big"
+use "os"
+use "os/exec"
+use "bufio"
+use "slices"
+use "strings"
+use "sync"
+use "task"
+
+struct VoiceMark { known: bool, score: float, limit: float, sec: float, real: int }      // known false: no voice trained. real: 1 live, 0 a loudspeaker, -1 never measured for this microphone. score -1: too short
+struct Ruling { what: str, clear: bool, why: str }                                       // obey, prove (ask for an action first), short or no
+struct Trial { passed: int, say: str }                                                   // passed: 1, 0, or -1 for not known
+struct Film { on: bool, pictures: [[byte]] }
+
+// ---------- the limits; the test screen changes them (with the PIN) ----------
+
+struct SightLimits { same: float, live: float, lips: float, ripple: float }
+let mut sight_t = &SightLimits{same: 0.5, live: 0.35, lips: 0.3, ripple: 1.2}
+let SIGHT_RANGE = {"same": [0.35, 0.8], "live": [0.1, 0.9], "lips": [-0.5, 2.0], "ripple": [1.0, 1.6]}
+fn sight_file() -> str { speaker_file("face.bin") }
+fn sight_limits_file() -> str { speaker_file("sight.json") }
+fn sight_limits_json(t: &SightLimits) -> &json.Value { json.object().set("same", t.same).set("live", t.live).set("lips", t.lips).set("ripple", t.ripple) }
+// t with what new has for it, each within its range. An error when something in it is no number: then nothing changes.
+fn sight_mix(t: &SightLimits, new: &json.Value) -> &SightLimits! {
+    let all = sight_limits_json(t)
+    for k, r in SIGHT_RANGE {
+        if !new.has(k) { continue }
+        if new.at(k).kind() != "number" { fail "the limit {k} is no number" }
+        all.set(k, min(max(new.at(k).float(), r[0]), r[1]))
+    }
+    &SightLimits{same: all.at("same").float(), live: all.at("live").float(), lips: all.at("lips").float(), ripple: all.at("ripple").float()}
+}
+// Gives the limits. new: what changes first; nil only reads.
+fn sight_limits(new: &json.Value) -> &json.Value {
+    if new != nil && len(new.keys()) > 0 { sight_write_limits(new) catch err { print("limits:", err) } }
+    sight_limits_json(sight_t)
+}
+fn sight_write_limits(new: &json.Value) -> ! {
+    write_file(sight_limits_file(), sight_limits_json(sight_mix(sight_t, new)?).text())?
+    sight_read_limits()
+}
+fn sight_read_limits() {
+    let text = read_file(sight_limits_file()) catch { return }
+    let v = json.parse(text) catch { return }
+    sight_t = sight_mix(sight_t, v) catch { return }
+}
+
+fn sight_median(q: [float]) -> float {       // 0 for an empty list
+    if len(q) == 0 { return 0.0 }
+    let s = sort(q)
+    (s[(len(s) - 1) / 2] + s[len(s) / 2]) / 2.0
+}
+// A list that keeps only its last ones.
+fn sight_add<T: any>(xs: [T], x: T, most: int) -> [T] {
+    let mut out = xs
+    push(out, x)
+    out[max(0, len(out) - most)..]
+}
+
+// ---------- one face ----------
+
+struct SightRow { t: float, yaw: float, pitch: float, u: float, v: float, eye: float, mouth: float }
+impl SightRow {
+    fn at(self, k: str) -> float { match k { "yaw" => self.yaw, "pitch" => self.pitch, "u" => self.u, _ => self.v } }
+}
+
+// One face, followed without a gap. What it proved is lost together with the track.
+struct Track {
+    t: float, box: [float], soft: [float],       // box: x, y, w, h
+    rows: [SightRow], me: [float], skins: [float], odd: [int], waves: [float],
+    proved: bool, n: int, lean: float,
+    known: bool,                                 // it was the user once; it stays so while the face is followed without a gap, also when he pulls a face
+    who: [f32], codes: int,                      // the last numbers of this face, and how many there were
+}
+fn new_track(t: float, box: [float]) -> &Track { &Track{t: t, box: box, soft: box, rows: [], me: [], skins: [], odd: [], waves: [], proved: false, n: 0, lean: 0.0, known: false, who: [], codes: 0} }
+impl Track {
+    fn follows(self, t: float, b: [float]) -> bool {
+        let a = self.box
+        let far = math.hypot(a[0] + a[2] / 2.0 - b[0] - b[2] / 2.0, a[1] + a[3] / 2.0 - b[1] - b[3] / 2.0)
+        t - self.t <= 1.0 && far < 0.7 * max(a[2], b[2]) && 1.0 / 1.5 < b[2] / a[2] && b[2] / a[2] < 1.5
+    }
+    fn move(mut self, t: float, box: [float]) {
+        self.t = t
+        self.box = box
+        self.n += 1
+        let mut soft: [float] = []
+        for i, x in box { push(soft, self.soft[i] * 0.7 + x * 0.3) }
+        self.soft = soft
+    }
+    fn score(self) -> float { sight_median(self.me) }
+    fn same(self) -> bool { len(self.me) >= 2 && self.score() >= sight_t.same }
+    // For hand signs and memes: a pulled face looks less like him, so then less is enough.
+    fn mine(mut self) -> bool {
+        self.known = self.known || self.same()
+        self.known && self.score() >= sight_t.same - 0.25
+    }
+    fn fake(self) -> str {
+        if sum(self.odd) >= 2 { return "scherm" }
+        if len(self.waves) >= 4 && sight_median(self.waves) > sight_t.ripple { return "strepen van een scherm" }
+        if len(self.skins) >= 4 && sight_median(self.skins) < min(0.2, sight_t.live) { return "foto of scherm" }
+        ""
+    }
+    // 1: proved. 0: this is a picture. -1: not known yet.
+    fn live(mut self) -> int {
+        if self.fake() != "" {
+            self.proved = false
+            return 0
+        }
+        if self.proved && !(sight_median(self.skins) >= sight_t.live) || len(self.me) == 7 && self.score() < sight_t.same - 0.12 { self.proved = false }
+        if self.proved { 1 } else { -1 }
+    }
+}
+
+// ---------- the small actions ----------
+
+struct SightTurn { k: str, deg: str, sign: float }
+let SIGHT_TURN = {
+    "naar links": SightTurn{k: "u", deg: "yaw", sign: 1.0}, "naar rechts": SightTurn{k: "u", deg: "yaw", sign: -1.0},
+    "omhoog": SightTurn{k: "v", deg: "pitch", sign: -1.0}, "omlaag": SightTurn{k: "v", deg: "pitch", sign: 1.0},
+}
+let SIGHT_TURNS = ["naar links", "naar rechts", "omhoog", "omlaag"]
+let SIGHT_NEED = {"u": [0.2, 18.0], "v": [0.11, 12.0]}       // how far the nose must move between eyes and chin, and the degrees that belong to it
+let mut sight_seconds = 6.0                                  // for one action; a test makes it shorter
+
+// Two small actions, picked at random, in a random order: one turn of the head (needs a head with depth) and two blinks or an open mouth.
+struct Dare { steps: [str], i: int, t: float, base: [SightRow], half: int, shut: bool, blinks: int, open: int }
+fn sight_pick(n: int) -> int! {
+    let x = rand.int(rand.reader, big.newInt(i64(n)))?
+    int(x.int64())
+}
+fn new_dare() -> &Dare! {
+    let turn = SIGHT_TURNS[sight_pick(4)?]
+    let other = ["knipper", "mond"][sight_pick(2)?]
+    if sight_pick(2)? == 0 { dare_of([turn, other]) } else { dare_of([other, turn]) }
+}
+fn dare_of(steps: [str]) -> &Dare { &Dare{steps: steps, i: 0, t: 0.0, base: [], half: 0, shut: false, blinks: 0, open: 0} }
+impl Dare {
+    fn text(self) -> str {
+        let x = self.steps[self.i]
+        let ask: str = if x == "naar links" || x == "naar rechts" { "draai je hoofd {x}" } else if has(SIGHT_TURN, x) { "kijk even {x} met je hoofd" }
+            else if x == "knipper" { "knipper twee keer rustig met je ogen" } else { "doe je mond wijd open" }
+        if self.i > 0 && has(SIGHT_TURN, self.steps[0]) { return "Kijk weer recht, en {ask}." }
+        strings.toUpper(ask[..1]) + ask[1..] + "."
+    }
+    // The question was asked: from now on it counts.
+    fn go(mut self, t: float, rows: [SightRow]) {
+        let mut now = filter(rows, fn(r: SightRow) -> bool { t - r.t < 0.8 })
+        if len(now) == 0 { now = rows[max(0, len(rows) - 3)..] }
+        self.t = t
+        self.base = []
+        if len(now) > 0 {
+            let mid = fn(f: fn(SightRow) -> float) -> float { sight_median(map(now, f)) }
+            self.base = [SightRow{t: 0.0, yaw: mid(fn(r: SightRow) -> float { r.yaw }), pitch: mid(fn(r: SightRow) -> float { r.pitch }), u: mid(fn(r: SightRow) -> float { r.u }), v: mid(fn(r: SightRow) -> float { r.v }), eye: mid(fn(r: SightRow) -> float { r.eye }), mouth: mid(fn(r: SightRow) -> float { r.mouth })}]
+        }
+        self.half = 0
+        self.shut = false
+        self.blinks = 0
+        self.open = 0
+    }
+    // -1: not yet; 1: this action was done; 0: wrong or too late.
+    fn feed(mut self, r: SightRow) -> int {
+        if len(self.base) == 0 || !(r.t - self.t <= sight_seconds) { return 0 }
+        let base = self.base[0]
+        let x = self.steps[self.i]
+        let wide = r.mouth > max(0.12, base.mouth + 0.1)
+        if has(SIGHT_TURN, x) {
+            let turn = SIGHT_TURN[x]
+            let need = SIGHT_NEED[turn.k]
+            let other: str = if turn.k == "u" { "v" } else { "u" }
+            let a = (r.at(turn.k) - base.at(turn.k)) * turn.sign / need[0]
+            if a < -1.0 || abs(r.at(other) - base.at(other)) > 2.0 * SIGHT_NEED[other][0] { return 0 }
+            if 0.2 < a && a < 0.9 { self.half += 1 }
+            if a >= 1.0 && (r.at(turn.deg) - base.at(turn.deg)) * turn.sign >= need[1] { return if self.half > 0 { 1 } else { 0 } }       // without anything in between it is a cut in a video
+            return -1
+        }
+        if abs(r.u - base.u) > SIGHT_NEED["u"][0] * 1.2 { return 0 }
+        if x == "mond" {
+            self.open = if wide { self.open + 1 } else { 0 }
+            return if self.open >= 2 { 1 } else { -1 }
+        }
+        if wide { return 0 }
+        let e = r.eye / (base.eye + 0.000001)
+        if e < 0.65 { self.shut = true }
+        else if e > 0.8 && self.shut {
+            self.shut = false
+            self.blinks += 1
+        }
+        if self.blinks >= 2 { 1 } else { -1 }
+    }
+}
+
+// ---------- the decision ----------
+
+// clear: sure enough for deleting, installing, sending and paying without another question.
+// face: same (true), live (true, false or null), lips (a number or null); nil = no face in view.
+fn sight_decide(v: VoiceMark, face: &json.Value) -> Ruling {
+    let t = sight_t
+    let short = !v.known || v.score == -1.0
+    let voice = !short && v.score >= v.limit && v.real != 0
+    let same = face != nil && face.at("same").bool()
+    let seen = same && face.at("lips").kind() == "number"
+    let mouth: float = if seen { face.at("lips").float() } else { 0.0 }
+    let lips = seen && mouth >= t.lips
+    let mine = lips && face.at("live").bool()
+    if voice { return Ruling{what: "obey", clear: mine || v.real == 1 && v.score >= v.limit + 0.05, why: ""} }
+    let no = fn(why: str) -> Ruling { Ruling{what: "no", clear: false, why: why} }
+    let other = !short && v.sec >= 2.0 && v.score < v.limit - 0.3       // clearly somebody else's voice: my mouth must really go with it
+    if other && lips && mouth < t.lips + 1.0 { return no("Ik hoor een andere stem dan die van jou. Dat doe ik liever niet.") }
+    if mine { return Ruling{what: "obey", clear: false, why: ""} }
+    if same && face.at("live").kind() == "bool" && !face.at("live").bool() { return no("Ik zie een foto of een scherm, geen echt gezicht. Daarom doe ik dit niet.") }
+    if lips { return Ruling{what: "prove", clear: false, why: ""} }
+    if short && v.known { return Ruling{what: "short", clear: false, why: "Dat was te kort, zeg het nog eens."} }
+    if v.known && v.real == 0 { return no("Dat klinkt als een luidspreker. Daarom doe ik dit niet.") }
+    if seen { return no("Ik zie je wel, maar je mond beweegt niet mee met wat ik hoor. Daarom doe ik dit niet.") }
+    no("Sorry, ik ben niet zeker dat jij het bent. Kijk even naar mij en zeg het nog eens.")
+}
+
+// The face is on a screen that somebody holds or that stands there, and not in front of one: then the person sticks out of it.
+fn sight_in_device(f: [float], things: [LookThing]) -> bool {
+    let inside = fn(b: LookThing, m: float) -> bool { b.x1 - m * f[2] <= f[0] && b.y1 - m * f[3] <= f[1] && f[0] + f[2] <= b.x2 + m * f[2] && f[1] + f[3] <= b.y2 + m * f[3] }
+    let out = fn(p: LookThing, d: LookThing) -> bool {
+        let a = (p.x2 - p.x1) * (p.y2 - p.y1)
+        a - max(0.0, min(p.x2, d.x2) - max(p.x1, d.x1)) * max(0.0, min(p.y2, d.y2) - max(p.y1, d.y1)) > 0.3 * a
+    }
+    for d in things {
+        if d.kind == 0 || !inside(d, 0.1) { continue }
+        let mut before = false
+        for p in things { if p.kind == 0 && inside(p, 0.3) && out(p, d) { before = true } }
+        if !before { return true }
+    }
+    false
+}
+
+// ---------- the eyes ----------
+
+// What is measured in a picture. The tests put fakes in it.
+struct SightLook {
+    find: fn(&camera.Picture) -> [Look]!, who: fn(&camera.Picture, Look) -> [f32]!, points: fn(&camera.Picture, Look) -> [LookPoint]!, row: fn([LookPoint]) -> LookRow,
+    skin: fn(&camera.Picture, Look) -> float!, ripple: fn(&camera.Picture, Look) -> float, things: fn(&camera.Picture) -> [LookThing]!, lips: fn(&camera.Picture, [float]) -> [byte],
+    talk: fn([f32], [float], [[byte]]) -> LookTalk!,
+}
+fn sight_real_look() -> &SightLook {
+    &SightLook{
+        find: fn(i: &camera.Picture) -> [Look]! { look_find(i)? }, who: fn(i: &camera.Picture, f: Look) -> [f32]! { look_who(i, f)? }, points: fn(i: &camera.Picture, f: Look) -> [LookPoint]! { look_points(i, f)? }, row: look_row,
+        skin: fn(i: &camera.Picture, f: Look) -> float! { look_skin(i, f)? }, ripple: look_ripple, things: fn(i: &camera.Picture) -> [LookThing]! { look_things(i, 0.3)? }, lips: look_lips,
+        talk: fn(a: [f32], times: [float], mouths: [[byte]]) -> LookTalk! { sight_talk(a, times, mouths)? },
+    }
+}
+
+struct SightHeard { t: float, x: [i16] }         // t: when it ended
+struct SightCrop { t: float, x: [byte] }
+struct SightPicture { t: float, turns: int, jpeg: [byte] }
+struct SightOwner { t: float, box: [float] }
+struct SightFace { live: int, why: str, known: bool, lips: float, track: &Track }        // known: lips was measured
+struct SightWindow { c: &exec.Cmd, to: io.WriteCloser, dead: &task.Flag }
+
+struct Sight {
+    ready: bool,                                 // knows the face of the owner
+    blocked: float,                              // until then no question for an action
+    film: &Film,                                 // pictures of what he shows, only while he asked for it
+    phone: fn(float, float),                     // told once a second whether he holds a phone: 1 seen, .5 perhaps, 0 no
+    room: fn(float, int, float),                 // told once a second who is in view: 2 he, 1 somebody, 0 nobody; and how light it is
+    signs: fn(float, &camera.Picture, [float], [LookPoint]) -> !,       // every picture: his face (x, y, wide, high) and its points, or two empty lists
+    gaze: fn(float, float, float, float), gone: fn(),
+    look: &SightLook,
+    dots: [LookPoint],                           // of the followed face in this picture
+    e: [f32],                                    // his face: rows of 128 numbers
+    track: &Track, crops: [SightCrop], heard: [SightHeard],        // about 12 s, only in memory
+    lock: &sync.Mutex,                           // for track and what is in it, crops and heard
+    fresh: &SightPicture, news: &task.Flag, running: bool,
+    owner: &SightOwner,                          // when and where his face was last seen
+    fails: int, looking: bool, n: int, at: float, phoned: float, filmed: float, roomed: float,
+    last: &json.Value, window: &SightWindow, window_lock: &sync.Mutex,
+}
+
+let mut sight_loaded = false       // the face was read from its file
+
+fn new_sight(gaze: fn(float, float, float, float), gone: fn()) -> &Sight {
+    let s = &Sight{
+        ready: false, blocked: 0.0, film: nil, phone: fn(t: float, held: float) { }, room: fn(t: float, who: int, light: float) { }, signs: fn(t: float, img: &camera.Picture, face: [float], dots: [LookPoint]) -> ! { }, gaze: gaze, gone: gone, look: sight_real_look(), dots: [],
+        e: [], track: nil, crops: [], heard: [], lock: &sync.Mutex{}, fresh: nil, news: task.newFlag(), running: false, owner: nil,
+        fails: 0, looking: false, n: 0, at: 0.0, phoned: 0.0, filmed: 0.0, roomed: 0.0, last: nil, window: nil, window_lock: &sync.Mutex{},
+    }
+    sight_read_limits()
+    s.load()
+    s
+}
+// A face was taught. Also when its file is damaged or gone since: stricter than Python, where a damaged file means that without a voice everybody is obeyed.
+fn sight_trained() -> bool { sight_loaded || exists(sight_file()) }
+
+impl Sight {
+    // ---------- what comes in ----------
+    // A damaged file means nobody is recognised by face: the voice still works.
+    fn load(mut self) {
+        self.e = []
+        if exists(sight_file()) { self.read_face() catch err { print("face file:", err) } }
+        self.ready = len(self.e) > 0
+        sight_loaded = self.ready
+    }
+    fn read_face(mut self) -> ! {
+        let e = speaker_kept(sight_file())?["e"]
+        if len(e) == 0 || len(e) % 128 != 0 { fail "there is no face in it" }
+        self.e = e
+    }
+    // From the connection with the phone. Only the newest one waits.
+    fn picture(mut self, t: float, turns: int, jpeg: [byte]) {
+        self.fresh = &SightPicture{t: t, turns: turns, jpeg: jpeg}
+        self.news.set()
+        if !self.running {
+            self.running = true
+            task.start(fn() { while true { self.turn() } })
+        }
+    }
+    fn sound(mut self, t: float, block: [i16]) {
+        self.lock.lock()
+        self.heard = sight_add(self.heard, SightHeard{t: t, x: block}, 160)
+        self.lock.unlock()
+    }
+    // The camera stopped.
+    fn off(mut self) {
+        self.fresh = nil
+        self.follow(nil)
+        self.away()
+    }
+    fn follow(mut self, tr: &Track) {
+        self.lock.lock()
+        self.track = tr
+        self.lock.unlock()
+    }
+    fn turn(mut self) {
+        if !self.news.wait(1.0) {
+            let tr = self.track
+            if tr != nil && now() - tr.t > 2.0 {
+                self.follow(nil)
+                self.away()
+            }
+            return
+        }
+        self.news.clear()
+        let f = self.fresh
+        if f == nil { return }
+        let mut bad = ""
+        task.try(fn() { self.one(f) catch err { bad = "{err}" } }) catch err { bad = "{err}" }
+        if bad != "" {
+            print("sight:", bad)
+            sleep(1.0)
+        }
+    }
+    fn one(mut self, f: &SightPicture) -> ! {
+        let img = sight_open(f) catch { return }
+        self.dots = []
+        self.see(f.t, img)?
+        self.show(img)
+        let tr = self.track
+        if tr != nil && tr.mine() && len(self.dots) > 0 { (self.signs)(f.t, img, tr.box, self.dots)? } else { (self.signs)(f.t, img, [], [])? }
+        self.others(f.t, img)?
+    }
+    // What he holds up: the sharpest picture of the next moment as JPEG. It leaves the laptop, so every face is blacked out first. Empty: no picture came, or it went wrong.
+    fn still(mut self) -> [byte] {
+        let mut out: [byte] = []
+        task.try(fn() { out = self.sharpest(1.2) catch err {
+            print("still:", err)
+            []
+        } }) catch err {
+            print("still:", err)
+            out = []
+        }
+        out
+    }
+    // A picture of the camera of his phone, that goes to Claude: faces blacked out, as in still(). Empty when that went wrong.
+    fn covered(mut self, jpeg: [byte]) -> [byte] {
+        let mut out: [byte] = []
+        task.try(fn() {
+            let img = look_decode(jpeg) catch err { print("phone camera:", err); return }
+            let faces = (self.look.find)(img) catch err { print("phone camera:", err); return }
+            for b in map(faces, sight_box) { sight_cover(img, b) }
+            out = img.jpeg()
+        }) catch err {
+            print("phone camera:", err)
+            out = []
+        }
+        out
+    }
+    fn sharpest(mut self, sec: float) -> [byte]! {
+        let mut img: &camera.Picture = nil
+        let mut best = -1.0
+        let mut last: &SightPicture = nil
+        let end = now() + sec
+        while now() < end {
+            let f = self.fresh
+            if f != nil && f != last && now() - f.t < 2.0 {
+                last = f
+                let p = sight_open(f) catch { nil }
+                if p != nil {
+                    let v = sight_sharp(p)
+                    if v > best {
+                        best = v
+                        img = p
+                    }
+                }
+            }
+            sleep(0.04)
+        }
+        if img == nil { return [] }
+        let mut boxes = map((self.look.find)(img)?, sight_box)
+        let tr = self.track
+        if tr != nil && now() - tr.t < 2.0 { push(boxes, tr.box) }       // also where his face was a moment ago, when it is not found in this picture
+        for b in boxes { sight_cover(img, b) }
+        img.jpeg()
+    }
+    // Who is there, what he shows, and his phone.
+    fn others(mut self, t: float, img: &camera.Picture) -> ! {
+        let tr = self.track
+        if tr != nil && tr.same() { self.owner = &SightOwner{t: t, box: tr.box} }
+        if t - self.roomed >= 1.0 {
+            self.roomed = t
+            let near = tr != nil && t - tr.t < 1.0
+            let mut who = 0
+            if near { who = if tr.same() { 2 } else { 1 } }
+            else { for o in (self.look.things)(img)? { if o.kind == 0 && o.score > 0.4 { who = 1 } } }
+            (self.room)(t, who, sight_light(img))
+        }
+        let film = self.film
+        if film != nil && t - self.filmed > 1.2 && len(film.pictures) < 6 {
+            self.filmed = t
+            let c = look_shown(img)?
+            if c != nil {
+                let jpg = c.jpeg()
+                if self.film == film { push(film.pictures, jpg) }
+            }
+        }
+        if self.owner != nil && t - self.phoned >= 1.0 {       // who bends over his phone is not always recognised: his last place counts
+            self.phoned = t
+            let b = self.owner.box
+            let sure: float = if t - self.owner.t < 20.0 { look_phoning(img, Look{x: b[0], y: b[1], w: b[2], h: b[3], p: [], score: 1.0})? } else { 0.0 }
+            (self.phone)(t, sure)
+        }
+    }
+    fn away(mut self) {
+        if self.looking {
+            self.looking = false
+            (self.gone)()
+        }
+    }
+    // How much this face is like his: the average of the three pictures that are most like it.
+    fn score(self, w: [f32]) -> float { sight_score(self.e, w) }
+    fn see(mut self, t: float, img: &camera.Picture) -> ! {
+        self.n += 1
+        let mut faces = (self.look.find)(img)?
+        slices.sortStableFunc(faces, fn(a: Look, b: Look) -> int { if a.w > b.w { -1 } else if a.w < b.w { 1 } else { 0 } })
+        faces = faces[..min(len(faces), 4)]
+        let mut tr = self.track
+        let mut at = -1                          // which face
+        if tr != nil {
+            let mut best = 0.0
+            for i, x in faces {
+                let far = math.hypot(x.x - tr.box[0], x.y - tr.box[1])
+                if tr.follows(t, sight_box(x)) && (at < 0 || far < best) {
+                    at = i
+                    best = far
+                }
+            }
+            if at < 0 && t - tr.t > 1.0 {
+                tr = nil
+                self.follow(nil)
+            }
+        }
+        let who = self.n % 4 == 0 || tr == nil || len(tr.me) < 2
+        if len(self.e) > 0 && who && len(faces) > 1 {       // more people: the owner goes before the nearest face, and the same owner twice is a picture
+            let mut mine: [int] = []
+            for i, x in faces { if self.score((self.look.who)(img, x)?) >= sight_t.same { push(mine, i) } }
+            if len(mine) > 1 && tr != nil {
+                self.lock.lock()
+                tr.odd = sight_add(tr.odd, 1, 6)
+                self.lock.unlock()
+            }
+            // Python means "not when the followed face is already one of his", but its test for that (x is f, on rows of numpy) never fits. So with more people in view he is only recognised after a picture with him alone. Kept: it is the stricter one.
+            if len(mine) > 0 && !(tr != nil && tr.same()) {
+                tr = nil
+                at = mine[0]
+            }
+        }
+        if at < 0 && tr == nil && len(faces) > 0 { at = 0 }
+        if at < 0 {
+            // One face in view that jumped too far to be the same for sure: he walks fast. Only the eyes go along; who it is must be proved again.
+            if tr != nil && self.looking && len(faces) == 1 { self.glance(sight_box(faces[0]), img, tr.lean) } else if tr == nil || t - tr.t > 0.6 { self.away() }
+            return
+        }
+        let f = faces[at]
+        self.lock.lock()
+        if tr == nil {
+            tr = new_track(t, sight_box(f))
+            self.crops = []
+        }
+        tr.move(t, sight_box(f))
+        self.lock.unlock()
+        let p = (self.look.points)(img, f)?
+        self.dots = p
+        if len(p) > 0 {
+            let r = (self.look.row)(p)
+            tr.lean += (r.lean - tr.lean) * 0.5       // like in a mirror: who leans to the right sees Nova lean to that side too
+            if who && abs(r.yaw) < 35.0 && abs(r.pitch) < 35.0 {
+                let w = (self.look.who)(img, f)?
+                let score = self.score(w)
+                self.lock.lock()
+                tr.who = w
+                tr.codes += 1
+                tr.me = sight_add(tr.me, score, 7)
+                self.lock.unlock()
+            }
+            if tr.n % 3 == 1 {
+                let skin = (self.look.skin)(img, f)?
+                let wave = (self.look.ripple)(img, f)
+                self.lock.lock()
+                tr.skins = sight_add(tr.skins, skin, 9)
+                tr.waves = sight_add(tr.waves, wave, 9)
+                self.lock.unlock()
+            }
+            if tr.n % look_if(tr.proved, 30, 8) == 2 {
+                let odd = look_if(sight_in_device(sight_box(f), (self.look.things)(img)?), 1, 0)
+                self.lock.lock()
+                tr.odd = sight_add(tr.odd, odd, 6)
+                self.lock.unlock()
+            }
+            let lips = (self.look.lips)(img, tr.soft)
+            self.lock.lock()
+            self.crops = sight_add(self.crops, SightCrop{t: t, x: lips}, 200)
+            tr.rows = sight_add(tr.rows, SightRow{t: t, yaw: r.yaw, pitch: r.pitch, u: r.u, v: r.v, eye: r.eye, mouth: r.mouth}, 200)
+            self.lock.unlock()
+        }
+        self.follow(tr)
+        if tr.same() {       // the camera looks the other way: what is right in the picture is left on the screen
+            self.looking = true
+            self.glance(tr.box, img, tr.lean)
+        } else { self.away() }
+    }
+    fn glance(self, b: [float], img: &camera.Picture, lean: float) {
+        let w = float(img.w)
+        (self.gaze)(1.0 - 2.0 * (b[0] + b[2] / 2.0) / w, 2.0 * (b[1] + b[3] * 0.45) / float(img.h) - 1.0, b[2] / w, lean)
+    }
+    // ---------- judging ----------
+    // The face that is followed now. Nobody writes in this copy; what is proved goes to the real one.
+    fn now_track(self) -> &Track {
+        self.lock.lock()
+        let mut out: &Track = nil
+        if self.track != nil {
+            let mut c = *self.track
+            out = &c
+        }
+        self.lock.unlock()
+        out
+    }
+    // The owner's face (or a picture of it) is in view now.
+    fn here(mut self) -> bool {
+        let tr = self.now_track()
+        tr != nil && tr.same() && now() - tr.t < 1.0
+    }
+    // The face of sight_decide for what was said between those moments, or nil.
+    fn face(mut self, t0: float, t1: float) -> &SightFace! {
+        self.lock.lock()
+        let tr = self.track
+        let ok = len(self.e) > 0 && tr != nil && tr.same() && tr.t >= t1 - 1.5
+        let mut live = -1
+        let mut why = ""
+        if ok {
+            live = tr.live()
+            why = tr.fake()
+        }
+        self.lock.unlock()
+        if !ok { return nil }
+        let l = self.lips(t0, t1)?
+        &SightFace{live: live, why: why, known: l.known, lips: l.score, track: tr}
+    }
+    fn lips(mut self, from: float, t1: float) -> LookTalk! {
+        let t0 = max(from, t1 - 5.0)
+        self.lock.lock()
+        let heard = copy(self.heard)
+        let crops = slices.clone(self.crops)
+        self.lock.unlock()
+        let sr = float(SPEAKER_SR)
+        let mut a: [f32] = []
+        let mut end = 0.0
+        for b in heard { if b.t > t0 && b.t - float(len(b.x)) / sr < t1 {
+            for v in b.x { push(a, f32(v)) }
+            end = b.t
+        } }
+        let no = LookTalk{known: false, score: 0.0}
+        if len(a) == 0 { return no }
+        let start = end - float(len(a)) / sr
+        let mut times: [float] = []
+        let mut mouths: [[byte]] = []
+        for c in crops { if start - 0.3 < c.t && c.t < end + 0.3 {
+            push(times, c.t - start)
+            push(mouths, c.x)
+        } }
+        if len(times) == 0 { return no }
+        (self.look.talk)(a, times, mouths)?
+    }
+    // sight_decide() for this moment. A clear voice from a microphone that knows loudspeakers, from this moving mouth, also proves that the face is real. Every error means no.
+    fn judge(mut self, v: VoiceMark, t0: float, t1: float) -> Ruling {
+        let mut out = Ruling{what: "no", clear: false, why: "Sorry, ik ben niet zeker dat jij het bent."}
+        let no = out
+        task.try(fn() { out = self.judge_try(v, t0, t1) catch err {
+            print("identity check failed:", err)
+            no
+        } }) catch err {
+            print("identity check failed:", err)
+            out = no
+        }
+        out
+    }
+    fn judge_try(mut self, v: VoiceMark, t0: float, t1: float) -> Ruling! {
+        let f = self.face(t0, t1)?
+        let out = sight_decide(v, sight_face_json(f))
+        let mut score: any = nil
+        let mut live: any = nil
+        if f != nil {
+            self.lock.lock()
+            let tr = f.track
+            if tr.live() == -1 && v.known && v.real == 1 && v.score >= v.limit + 0.05 && f.known && f.lips >= sight_t.lips && len(tr.skins) >= 4 && sight_median(tr.skins) >= sight_t.live { tr.proved = true }
+            score = sight_round(tr.score())
+            self.lock.unlock()
+            if f.live >= 0 { live = f.live == 1 }
+        }
+        let told = {"obey": "gehoorzaamt, " + sight_if(out.clear, "zeker", "vraagt bevestiging bij risico"), "prove": "vraagt een beweging", "short": "te kort", "no": "weigert"}
+        let last = json.object().set("voice", nil).set("limit", nil).set("real", nil).set("lips", nil).set("decision", told[out.what]).set("why", out.why)
+        if v.known {
+            last.set("voice", sight_round(v.score)).set("limit", sight_round(v.limit))
+            if v.real >= 0 { last.set("real", v.real == 1) }
+        }
+        if f != nil && f.known { last.set("lips", sight_round(f.lips)) }
+        print("who:", last.text(), "face", score, live)
+        self.last = last.set("at", now())
+        out
+    }
+    // Asks for the random actions. say(text) must return when it was said. True only when all went well for the same face without a gap.
+    fn prove(mut self, say: fn(str)) -> bool { self.prove_by(say, false) }
+    // free: a test, does not count as an attempt.
+    fn prove_by(mut self, say: fn(str), free: bool) -> bool {
+        if !free && now() < self.blocked { return false }
+        let tr = self.track
+        let mut ok = false
+        if tr != nil && self.sure(fn() -> bool { tr.same() }) { ok = self.dares(tr, say) catch { false } }
+        if ok {
+            self.lock.lock()
+            tr.proved = true
+            self.lock.unlock()
+            self.fails = 0
+        } else if !free {
+            self.fails += 1
+            if self.fails >= 2 {
+                self.fails = 0
+                self.blocked = now() + 300.0
+                print("face: two failed tests, five minutes only the voice")
+            }
+        }
+        ok
+    }
+    // Asks something about a track while nobody changes it.
+    fn sure(self, ask: fn() -> bool) -> bool {
+        self.lock.lock()
+        let yes = ask()
+        self.lock.unlock()
+        yes
+    }
+    // The rows after a moment; empty when none came in so many seconds, or when another face came (tr nil: every face is good).
+    // ponytail: looks every 10 ms, an event costs more code than this little work.
+    fn rows_after(mut self, tr: &Track, seen: float, sec: float) -> [SightRow] {
+        let end = now() + sec
+        while true {
+            self.lock.lock()
+            let here = self.track
+            let mut rows: [SightRow] = []
+            if here != nil { rows = here.rows }       // what is in a list of rows never changes, there only come more behind it
+            self.lock.unlock()
+            if tr != nil && here != tr { return [] }
+            let new = filter(rows, fn(r: SightRow) -> bool { r.t > seen })
+            if len(new) > 0 && rows[len(rows) - 1].t > seen { return new }
+            if now() >= end { return [] }
+            sleep(0.01)
+        }
+        []
+    }
+    fn dares(mut self, tr: &Track, say: fn(str)) -> bool! {
+        let d = new_dare()?
+        while true {
+            say(d.text())
+            self.lock.lock()
+            let rows = tr.rows
+            self.lock.unlock()
+            d.go(now(), rows)
+            let mut seen = now()
+            let mut r = -1
+            while r < 0 {
+                let new = self.rows_after(tr, seen, 1.5)
+                if len(new) == 0 { r = 0 }
+                for x in new {
+                    seen = x.t
+                    if r < 0 { r = d.feed(x) }
+                }
+            }
+            print("live test:", d.steps[d.i], r == 1)
+            if r != 1 { return false }
+            d.i += 1
+            if d.i == len(d.steps) { return self.sure(fn() -> bool { tr.same() && tr.fake() == "" && sight_median(tr.skins) >= sight_t.live }) }
+        }
+        false
+    }
+    // ---------- learning ----------
+    // Several angles, then other light. The turns also show that it is a head and not a photo.
+    fn learn(mut self, say: fn(str), show: fn(str)) -> str {
+        self.learn_try(say, show, fn() { sleep(8.0) }) catch err {
+            print("learn face:", err)
+            "Dat is niet gelukt."
+        }
+    }
+    fn learn_try(mut self, say: fn(str), show: fn(str), wait: fn()) -> str! {
+        if !speaker_pin("Nova je gezicht leren") { return "Zonder je pincode leer ik geen gezicht." }
+        let tell = fn(x: str) {
+            show(x)
+            say(x)
+        }
+        let again = "Dat lukte niet. Er is niets bewaard. Probeer het nog eens."
+        let take = fn(text: str, fits: fn(SightRow, [float]) -> bool) -> &SightTake { self.take(tell, text, fits) }
+        let base = take("Kijk recht naar mij.", fn(r: SightRow, b: [float]) -> bool { abs(r.yaw) < 20.0 && abs(r.pitch) < 25.0 })
+        if base == nil { return "Ik zie geen gezicht. Kijk of de camera aan staat en zit recht voor mij. Er is niets bewaard." }
+        let r0 = base.row
+        let tr = base.track
+        let wide = tr.box[2]
+        let mut got = base.codes
+        let turned = fn(k: str, sign: float, far: float) -> fn(SightRow, [float]) -> bool { fn(r: SightRow, b: [float]) -> bool {
+            let d = (r.at(k) - r0.at(k)) * sign
+            far < d && d < 38.0
+        } }
+        let two = [SightPose{text: "Draai je hoofd een beetje naar links.", fits: turned("yaw", 1.0, 10.0)}, SightPose{text: "En nu een beetje naar rechts.", fits: turned("yaw", -1.0, 10.0)}]
+        let more = [
+            SightPose{text: "Kijk een beetje omhoog.", fits: turned("pitch", -1.0, 6.0)}, SightPose{text: "Kijk een beetje omlaag.", fits: turned("pitch", 1.0, 6.0)},
+            SightPose{text: "Kijk weer recht en kom wat dichterbij.", fits: fn(r: SightRow, b: [float]) -> bool { b[2] > 1.15 * wide }}, SightPose{text: "Ga nu wat verder weg.", fits: fn(r: SightRow, b: [float]) -> bool { b[2] < 0.95 * wide }},
+        ]
+        let mut nose: [float] = []
+        for p in slices.concat(two, more) {
+            let x = take(p.text, p.fits)
+            if x == nil { return again }
+            if x.track != tr { return "Ik was je gezicht even kwijt. Er is niets bewaard. Probeer het nog eens." }
+            for c in x.codes { push(got, c) }
+            push(nose, x.row.u)
+        }
+        if !(nose[0] - nose[1] >= 0.18) || !self.sure(fn() -> bool { tr.fake() == "" && sight_median(tr.skins) >= sight_t.live }) { return "Dit lijkt geen echt gezicht, maar een foto of een scherm. Er is niets bewaard." }
+        tell("Goed zo. Verander nu het licht: doe een lamp aan of uit.")
+        wait()
+        let r = take("Kijk weer recht naar mij.", fn(r: SightRow, b: [float]) -> bool { abs(r.yaw - r0.yaw) < 12.0 })
+        if r == nil { return again }
+        for c in r.codes { push(got, c) }
+        for p in two {
+            let x = take(p.text, p.fits)
+            if x == nil { return again }
+            for c in x.codes { push(got, c) }
+        }
+        let mut middle: [float] = []
+        for i in 0..128 { push(middle, sight_median(map(got, fn(c: [f32]) -> float { float(c[i]) }))) }
+        let c = speaker_unit(middle)
+        if !(speaker_percentile(map(got, fn(x: [f32]) -> float { sight_dot(map(c, fn(v: float) -> f32 { f32(v) }), x) }), 5.0) >= 0.35) { return "Ik zag niet de hele tijd hetzelfde gezicht. Er is niets bewaard." }
+        if len(self.e) > 0 && !(sight_median(map(got, fn(x: [f32]) -> float { self.score(x) })) >= sight_t.same) { return "Dit is niet het gezicht dat ik al ken. Er is niets bewaard. Zeg eerst: vergeet mijn gezicht." }
+        let mut e = copy(self.e)
+        for x in got { for v in x { push(e, v) } }
+        e = e[max(0, len(e) - 300 * 128)..]
+        speaker_keep(sight_file(), {"e": e}, {"e": [len(e) / 128, 128]})?
+        self.load()
+        self.follow(nil)
+        print("face learned:", len(e) / 128, "views")
+        "Klaar, ik ken je gezicht nu."
+    }
+    // Five pictures of one pose; nil when it takes too long.
+    fn take(mut self, tell: fn(str), text: str, fits: fn(SightRow, [float]) -> bool) -> &SightTake {
+        tell(text)
+        let end = now() + 15.0
+        let mut out = &SightTake{codes: [], row: SightRow{t: 0.0, yaw: 0.0, pitch: 0.0, u: 0.0, v: 0.0, eye: 0.0, mouth: 0.0}, track: nil}
+        let mut seen = now()
+        let mut had: &Track = nil
+        let mut number = 0
+        while len(out.codes) < 5 && now() < end {
+            if len(self.rows_after(nil, seen, 2.0)) == 0 { continue }
+            self.lock.lock()
+            let tr = self.track
+            if tr != nil && len(tr.rows) > 0 {
+                let r = tr.rows[len(tr.rows) - 1]
+                seen = r.t
+                out.row = r
+                out.track = tr
+                if len(tr.who) > 0 && fits(r, tr.box) && !(had == tr && number == tr.codes) {       // the same numbers count only once
+                    push(out.codes, tr.who)
+                    had = tr
+                    number = tr.codes
+                }
+            }
+            self.lock.unlock()
+        }
+        if len(out.codes) == 5 { out } else { nil }
+    }
+    fn forget(mut self, ask_pin: bool) -> str {
+        if !exists(sight_file()) { return "Ik ken nog geen gezicht." }
+        if ask_pin && !speaker_pin("Nova je gezicht laten vergeten") { return "Zonder je pincode vergeet ik niets." }
+        os.remove(sight_file()) catch err {
+            print("forget face:", err)
+            return "Dat is niet gelukt."
+        }
+        self.load()
+        self.off()
+        "Je gezicht is gewist."
+    }
+    // ---------- the test screen ----------
+    // asked(message): a button in the window was pressed.
+    fn open_window(mut self, asked: fn(&json.Value)) {
+        if self.window != nil && !self.window.dead.isSet() { return }
+        self.start_window(asked) catch err { print("test screen:", err) }
+    }
+    fn start_window(mut self, asked: fn(&json.Value)) -> ! {
+        let mut c = exec.command(os.executable()?, "testscreen")
+        hide(mut c)
+        let to = c.stdinPipe()?
+        let from = c.stdoutPipe()?
+        c.start()?
+        let w = &SightWindow{c: c, to: to, dead: task.newFlag()}
+        self.window = w
+        task.start(fn() {
+            let r = bufio.newReader(from)
+            while true {
+                let line = r.readString(10) catch { break }
+                let m = json.parse(line) catch { continue }
+                asked(m)
+            }
+            c.wait() catch { }
+            w.dead.set()
+        })
+    }
+    fn show(mut self, img: &camera.Picture) {
+        if self.window == nil || self.window.dead.isSet() || now() - self.at < 0.12 { return }
+        self.at = now()
+        self.tell_window(self.message(img))
+    }
+    fn message(mut self, img: &camera.Picture) -> &json.Value {
+        let m = json.object().set("jpeg", base64.stdEncoding.encodeToString(img.jpeg())).set("known", len(self.e) > 0).set("limits", sight_limits(nil)).set("blocked", now() < self.blocked).set("ago", nil)
+        let last = self.last
+        if last != nil {
+            for k in last.keys() { m.set(k, last.at(k)) }
+            m.set("ago", now() - last.at("at").float())
+        }
+        self.lock.lock()
+        let tr = self.track
+        if tr != nil {
+            let some = fn(q: [float]) -> any { if len(q) == 0 { nil } else { sight_round(sight_median(q)) } }
+            let live = tr.live()
+            m.set("box", tr.box).set("face", some(tr.me)).set("same", tr.same()).set("skin", some(tr.skins)).set("ripple", some(tr.waves)).set("device", sum(tr.odd)).set("fake", tr.fake()).set("live", nil)
+            if live >= 0 { m.set("live", live == 1) }
+            for k in ["yaw", "pitch", "eye", "mouth"] { m.set(k, nil) }
+            if len(tr.rows) > 0 {
+                let r = tr.rows[len(tr.rows) - 1]
+                m.set("yaw", sight_round(r.yaw)).set("pitch", sight_round(r.pitch)).set("eye", sight_round(r.eye)).set("mouth", sight_round(r.mouth))
+            }
+        }
+        self.lock.unlock()
+        m
+    }
+    fn tell_window(mut self, m: &json.Value) {
+        let w = self.window
+        if w == nil { return }
+        self.window_lock.lock()
+        io.writeString(w.to, m.text() + "\n") catch { w.dead.set() }
+        self.window_lock.unlock()
+    }
+    // The guided test. kind: echt (must be accepted), foto or video (must be refused every time).
+    fn trial(mut self, kind: str, say: fn(str)) -> Trial {
+        if len(self.e) == 0 { return Trial{passed: -1, say: "Ik ken je gezicht nog niet. Zeg eerst: leer mij kennen."} }
+        let end = now() + 12.0
+        while !self.here() && now() < end { sleep(0.1) }
+        if !self.here() {
+            if kind == "echt" { return Trial{passed: -1, say: "Ik herken geen gezicht van jou, dus er viel niets te testen."} }
+            return Trial{passed: 1, say: "Goed: ik herken jou niet eens in deze {kind}."}
+        }
+        self.lock.lock()
+        if self.track != nil { self.track.proved = false }
+        self.lock.unlock()
+        sleep(2.0)
+        let ok = self.prove_by(say, true) || self.prove_by(say, true)
+        if kind == "echt" { return if ok { Trial{passed: 1, say: "Goed: ik zie dat jij het echt bent."} } else { Trial{passed: 0, say: "Dit lukte niet. Ik zag je gezicht, maar niet de beweging die ik vroeg."} } }
+        if ok { Trial{passed: 0, say: "Let op: deze {kind} werd aanvaard. Zet de grens voor echt gezicht hoger."} } else { Trial{passed: 1, say: "Goed: deze {kind} is geweigerd."} }
+    }
+}
+fn sight_talk(a: [f32], times: [float], mouths: [[byte]]) -> LookTalk! {
+    let mut on = slices.repeat([false], len(a))
+    for p in sight_pieces(map(a, fn(v: f32) -> f32 { v / 32768.0 }))? { for i in p.start..p.end { on[i] = true } }
+    look_talking(a, times, mouths, on)?
+}
+struct SightTake { codes: [[f32]], row: SightRow, track: &Track }
+struct SightPose { text: str, fits: fn(SightRow, [float]) -> bool }
+
+fn sight_if(a: bool, b: str, c: str) -> str { if a { b } else { c } }
+fn sight_round(x: float) -> float { math.roundToEven(x * 100.0) / 100.0 }
+fn sight_box(f: Look) -> [float] { [f.x, f.y, f.w, f.h] }
+fn sight_face_json(f: &SightFace) -> &json.Value {
+    if f == nil { return nil }
+    let j = json.object().set("same", true).set("live", nil).set("lips", nil).set("why", f.why)
+    if f.live >= 0 { j.set("live", f.live == 1) }
+    if f.known { j.set("lips", f.lips) }
+    j
+}
+fn sight_dot(a: [f32], b: [f32]) -> float {
+    let mut s = 0.0
+    for i, x in a { s += float(x) * float(b[i]) }
+    s
+}
+fn sight_score(e: [f32], w: [f32]) -> float {
+    if len(e) == 0 { return 0.0 }
+    let mut all: [float] = []
+    for i in 0..len(e) / 128 { push(all, sight_dot(e[i * 128..(i + 1) * 128], w)) }
+    let best = sort(all)[max(0, len(all) - 3)..]
+    sum(best) / float(len(best))
+}
+fn sight_open(f: &SightPicture) -> &camera.Picture! { look_decode(f.jpeg)?.turn(f.turns) }
+fn sight_light(img: &camera.Picture) -> float {
+    let mut sum = 0
+    let mut n = 0
+    for y in 0..(img.h + 15) / 16 { for x in 0..(img.w + 15) / 16 { for c in 0..3 {
+        sum += int(img.pix[(y * 16 * img.w + x * 16) * 3 + c])
+        n += 1
+    } } }
+    float(sum) / float(n)
+}
+// The variance of the Laplacian: how sharp a picture is.
+fn sight_sharp(img: &camera.Picture) -> float {
+    let mut g: [int] = []
+    for i in 0..img.w * img.h { push(g, (9798 * int(img.pix[i * 3]) + 19235 * int(img.pix[i * 3 + 1]) + 3735 * int(img.pix[i * 3 + 2]) + 16384) >> 15) }
+    let mut sum = 0
+    let mut squares = 0
+    if img.w < 2 || img.h < 2 { return 0.0 }
+    for y in 0..img.h { for x in 0..img.w {
+        let v = g[look_mirror(y - 1, img.h) * img.w + x] + g[look_mirror(y + 1, img.h) * img.w + x] + g[y * img.w + look_mirror(x - 1, img.w)] + g[y * img.w + look_mirror(x + 1, img.w)] - 4 * g[y * img.w + x]
+        sum += v
+        squares += v * v
+    } }
+    let n = float(img.w * img.h)
+    float(squares) / n - float(sum) / n * (float(sum) / n)
+}
+// A grey block over a face, wider than the face.
+fn sight_cover(img: &camera.Picture, b: [float]) {
+    let mut pix = img.pix
+    for y in max(0, int(b[1] - b[3] * 0.3))..min(img.h, int(b[1] + b[3] * 1.2) + 1) { for x in max(0, int(b[0] - b[2] * 0.2))..min(img.w, int(b[0] + b[2] * 1.2) + 1) {
+        for c in 0..3 { pix[(y * img.w + x) * 3 + c] = byte(60) }
+    } }
+}
+// Where somebody talks, with 400 ms around it, as get_speech_timestamps of faster-whisper gives it by default. speaker_pieces has 60 ms, and two pieces of it are always at least 80 ms apart, so they can still grow.
+fn sight_pieces(audio: [f32]) -> [SpeakerPiece]! {
+    let mut out = speaker_pieces(audio)?
+    let n = len(out)
+    for i in 0..n {
+        if out[i].start > 0 { out[i].start += 960 }
+        if out[i].end < len(audio) { out[i].end -= 960 }
+    }
+    for i in 0..n {
+        if i == 0 { out[0].start = max(0, out[0].start - 6400) }
+        if i == n - 1 { out[i].end = min(len(audio), out[i].end + 6400) }
+        else {
+            let gap = out[i + 1].start - out[i].end
+            let pad: int = if gap < 12800 { gap / 2 } else { 6400 }
+            out[i].end += pad
+            out[i + 1].start -= pad
+        }
+    }
+    out
+}
+
+// ---------- tests: a face that is only numbers ----------
+
+struct SightFake { x: float, w: float, row: LookRow, code: int, second: int, skin: float, on: bool, fast: float }       // second: every other picture has this code
+fn sight_fake() -> &SightFake { &SightFake{x: 300.0, w: 100.0, row: LookRow{yaw: 0.0, pitch: 0.0, u: 0.5, v: 0.5, eye: 0.3, mouth: 0.02, lean: 10.0}, code: 0, second: 0, skin: 0.9, on: true, fast: 0.02} }
+fn sight_fake_look(p: &SightFake) -> &SightLook {
+    let count = &SightFake{x: 0.0, w: 0.0, row: p.row, code: 0, second: 0, skin: 0.0, on: false, fast: 0.0}
+    &SightLook{
+        find: fn(i: &camera.Picture) -> [Look]! { if p.on { [Look{x: p.x, y: 100.0, w: p.w, h: p.w, p: [], score: 1.0}] } else { [] } },
+        who: fn(i: &camera.Picture, f: Look) -> [f32]! {
+            count.code += 1
+            sight_code(look_if(count.code % 2 == 0, p.second, p.code))
+        },
+        points: fn(i: &camera.Picture, f: Look) -> [LookPoint]! { [LookPoint{x: 0.0, y: 0.0, z: 0.0}] }, row: fn(q: [LookPoint]) -> LookRow { p.row },
+        skin: fn(i: &camera.Picture, f: Look) -> float! { p.skin }, ripple: fn(i: &camera.Picture, f: Look) -> float { 1.0 }, things: fn(i: &camera.Picture) -> [LookThing]! { [] }, lips: fn(i: &camera.Picture, b: [float]) -> [byte] { [] },
+        talk: fn(a: [f32], times: [float], mouths: [[byte]]) -> LookTalk! { fail "no model in a test" },
+    }
+}
+fn sight_code(k: int) -> [f32] {
+    let mut out = slices.repeat([f32(0.0)], 128)
+    out[k] = 1.0
+    out
+}
+fn sight_blank(w: int, h: int, v: int) -> &camera.Picture { &camera.Picture{W: w, H: h, Pix: slices.repeat([byte(v)], w * h * 3)} }
+fn sight_test_home() -> str! {
+    let dir = os.mkdirTemp("", "sight")?
+    os.setenv("NOVA_DATA", dir)?
+    os.mkdirAll(home("voiceid"), 448)?
+    sight_t = &SightLimits{same: 0.5, live: 0.35, lips: 0.3, ripple: 1.2}
+    dir
+}
+// Pictures of the fake come in until the flag is on.
+fn sight_film(s: &Sight, p: &SightFake) -> &task.Flag {
+    let stop = task.newFlag()
+    task.start(fn() {
+        let img = sight_blank(640, 480, 0)
+        while !stop.isSet() {
+            s.see(now(), img) catch err { print("film:", err) }
+            sleep(p.fast)
+        }
+        stop.clear()
+    })
+    stop
+}
+fn sight_film_end(stop: &task.Flag) {
+    stop.set()
+    while stop.isSet() { sleep(0.01) }
+}
+
+test "sight: the decision" {
+    let v = fn(score: float, real: int) -> VoiceMark { VoiceMark{known: true, score: score, limit: 0.5, sec: 3.0, real: real} }
+    let f = fn(live: any, lips: any) -> &json.Value { json.object().set("same", true).set("live", live).set("lips", lips) }
+    let d = fn(a: VoiceMark, b: &json.Value) -> str {
+        let r = sight_decide(a, b)
+        "{r.what} {r.clear}"
+    }
+    let none = VoiceMark{known: false, score: 0.0, limit: 0.0, sec: 0.0, real: -1}
+    sight_t = &SightLimits{same: 0.5, live: 0.35, lips: 0.3, ripple: 1.2}
+    assert d(v(0.6, 1), nil) == "obey true" && d(v(0.51, 1), nil) == "obey false" && d(v(0.51, 1), f(true, 2.0)) == "obey true" && d(v(0.9, -1), nil) == "obey false"       // my voice; an unmeasured microphone is never "clear" by voice alone
+    assert d(v(0.35, 1), f(true, 2.0)) == "obey false" && d(v(-1.0, 1), f(true, 2.0)) == "obey false" && d(v(0.35, 1), f(nil, 2.0)) == "prove false"                          // a cold, but my live face talks
+    assert d(v(0.35, 1), nil) == "no false" && d(v(0.35, 1), f(false, 2.0)) == "no false" && d(v(0.35, 1), f(true, -1.5)) == "no false" && d(v(0.35, 1), f(true, nil)) == "no false"       // nobody; a photo; a closed mouth; no lips seen
+    assert d(v(0.1, 1), f(true, 0.8)) == "no false" && d(v(0.8, 0), nil) == "no false" && d(v(0.8, 0), f(nil, -1.0)) == "no false"                                            // another voice; a loudspeaker
+    assert d(v(-1.0, 1), nil) == "short false" && d(none, nil) == "no false" && d(v(0.8, 0), f(true, 2.0)) == "obey false"                                                    // taken for a loudspeaker, while my own mouth says it
+    assert d(v(0.35, 1), json.object()) == "no false" && d(none, f("true", "9")) == "no false"                                                                               // something strange is never a yes
+}
+
+test "sight: the random action" {
+    let still = SightRow{t: 0.0, yaw: 0.0, pitch: 0.0, u: 0.5, v: 0.5, eye: 0.3, mouth: 0.02}
+    let row = fn(t: float, yaw: float, u: float, eye: float, mouth: float) -> SightRow { SightRow{t: t, yaw: yaw, pitch: 0.0, u: u, v: 0.5, eye: eye, mouth: mouth} }
+    let mut base: [SightRow] = []
+    for i in 0..15 { push(base, row(float(i) / 15.0, 0.0, 0.5, 0.3, 0.02)) }
+    let go = fn(what: str, rows: [SightRow]) -> int {
+        let q = dare_of([what, "mond"])
+        q.go(1.0, base)
+        for r in rows {
+            let o = q.feed(r)
+            if o >= 0 { return o }
+        }
+        -1
+    }
+    let turn = fn(s: float, flat: bool) -> [SightRow] {
+        let mut out: [SightRow] = []
+        for i in 1..10 {
+            let far: float = if flat { 0.0 } else { s * float(i) * 0.03 }
+            push(out, row(1.0 + float(i) / 15.0, s * float(i) * 3.0, 0.5 + far, 0.3, 0.02))
+        }
+        out
+    }
+    let after = fn(xs: [SightRow], x: SightRow) -> [SightRow] {
+        let mut out = copy(xs)
+        push(out, x)
+        out
+    }
+    assert go("naar links", turn(1.0, false)) == 1 && go("naar rechts", turn(-1.0, false)) == 1 && go("naar links", turn(-1.0, false)) == 0       // the wrong way
+    assert go("naar links", after(turn(1.0, true), row(9.0, 0.0, 0.5, 0.3, 0.02))) == 0                                                          // a photo that is turned
+    assert go("naar links", [row(1.1, 0.0, 0.5, 0.3, 0.02), row(1.2, 30.0, 0.8, 0.3, 0.02)]) == 0                                                // a cut in a video
+    let mut blink: [SightRow] = []
+    for i, e in [0.3, 0.1, 0.3, 0.3, 0.1, 0.3] { push(blink, row(1.0 + float(i + 1) / 15.0, 0.0, 0.5, e, 0.02)) }
+    let mut mouth: [SightRow] = []
+    for i in 1..6 { push(mouth, row(1.0 + float(i) / 15.0, 0.0, 0.5, 0.3, 0.05 * float(i))) }
+    assert go("knipper", blink) == 1 && go("knipper", blink[..3]) == -1 && go("knipper", mouth) == 0 && go("mond", mouth) == 1 && go("mond", blink) == -1 && go("mond", [row(8.0, 0.0, 0.5, 0.3, 0.02)]) == 0
+    let mut all: {str: bool} = {}
+    for i in 0..400 { all[strings.join(new_dare()?.steps, "|")] = true }
+    assert len(all) == 16
+    let q = dare_of(["omhoog", "knipper"])
+    assert q.text() == "Kijk even omhoog met je hoofd."
+    q.i = 1
+    assert q.text() == "Kijk weer recht, en knipper twee keer rustig met je ogen."
+    assert q.feed(still) == 0       // never asked
+}
+
+test "sight: one face without a gap" {
+    sight_t = &SightLimits{same: 0.5, live: 0.35, lips: 0.3, ripple: 1.2}
+    let t = new_track(0.0, [100.0, 100.0, 100.0, 120.0])
+    assert t.follows(0.1, [120.0, 100.0, 100.0, 120.0]) && !t.follows(0.1, [300.0, 100.0, 100.0, 120.0]) && !t.follows(2.0, [100.0, 100.0, 100.0, 120.0]) && !t.follows(0.1, [100.0, 100.0, 200.0, 240.0])
+    t.me = slices.repeat([0.8], 7)
+    t.skins = slices.repeat([0.9], 9)
+    assert t.same() && t.live() == -1
+    t.proved = true
+    assert t.live() == 1
+    t.odd = [1, 1]
+    assert t.live() == 0
+    t.odd = []
+    assert t.live() == -1       // a screen appeared: the proof is gone for good
+    t.proved = true
+    t.skins = slices.repeat([0.05], 9)
+    assert t.live() == 0
+    t.skins = slices.repeat([0.9], 9)
+    t.proved = true
+    t.me = slices.repeat([0.2], 7)
+    assert t.live() == -1 && !t.same()       // somebody else now
+    let face = [100.0, 100.0, 100.0, 100.0]
+    let thing = fn(k: int, x1: float, y1: float, x2: float, y2: float) -> LookThing { LookThing{kind: k, score: 0.5, x1: x1, y1: y1, x2: x2, y2: y2} }
+    let me = thing(0, 0.0, 40.0, 400.0, 480.0)
+    let tv = thing(62, 0.0, 0.0, 400.0, 300.0)
+    assert sight_in_device(face, [thing(67, 80.0, 80.0, 230.0, 240.0)]) && !sight_in_device(face, [me, tv]) && sight_in_device(face, [tv]) && !sight_in_device(face, [thing(67, 300.0, 300.0, 350.0, 400.0)])
+}
+
+test "sight: kept encrypted, erased, limits" {
+    let dir = sight_test_home()?
+    let s = new_sight(fn(x: float, y: float, near: float, tilt: float) { }, fn() { })
+    let nobody = s.face(0.0, 1.0)?
+    assert !s.ready && !sight_trained() && nobody == nil
+    let mut e: [f32] = []
+    for i in 0..9 { for v in sight_code(i) { push(e, v) } }
+    speaker_keep(sight_file(), {"e": e}, {"e": [9, 128]})?
+    s.load()
+    let raw = read_file(sight_file())?
+    assert equal(s.e, e) && s.ready && sight_trained() && !strings.contains(raw, "NUMPY")
+    speaker_ask = fn(why: str) -> bool { false }
+    assert strings.contains(s.forget(true), "pincode") && s.ready
+    assert strings.contains(s.learn(fn(x: str) { }, fn(x: str) { }), "pincode") && s.ready
+    assert s.forget(false) == "Je gezicht is gewist." && !s.ready && !exists(sight_file()) && !sight_trained()
+    write_file(sight_file(), "broken")?
+    s.load()
+    assert !s.ready && sight_trained()
+    let t = sight_limits(json.parse(`{"same": 9, "hack": 1}`)?)
+    assert t.at("same").float() == 0.8 && !t.has("hack") && sight_t.same == 0.8
+    assert sight_limits(json.parse(`{"same": "x", "live": 0.1}`)?).at("live").float() == 0.35       // one mistake in it: nothing changes
+    // an error in the measuring means no, whatever the voice says
+    let p = sight_fake()
+    s.look = sight_fake_look(p)
+    s.e = sight_code(0)
+    sight_t = &SightLimits{same: 0.5, live: 0.35, lips: 0.3, ripple: 1.2}
+    for i in 0..10 {
+        s.see(float(i) / 15.0, sight_blank(640, 480, 0))?
+        s.sound(float(i) / 15.0, slices.repeat([i16(9)], 1280))
+    }
+    let sure = VoiceMark{known: true, score: 0.9, limit: 0.5, sec: 3.0, real: 1}
+    assert s.track.same() && s.judge(sure, 0.0, 0.6).what == "no" && !s.track.proved
+    s.look.talk = fn(a: [f32], times: [float], mouths: [[byte]]) -> LookTalk! { LookTalk{known: true, score: 2.0} }
+    s.track.skins = slices.repeat([0.9], 9)
+    let r = s.judge(sure, 0.0, 0.6)
+    assert r.what == "obey" && r.clear && s.track.proved       // a clear voice from this mouth proves the face too
+    assert s.last.at("decision").str() == "gehoorzaamt, zeker"
+    os.removeAll(dir)?
+}
+
+test "sight: what he holds up, without his face" {
+    let s = new_sight(fn(x: float, y: float, near: float, tilt: float) { }, fn() { })
+    let p = sight_fake()
+    p.x = 100.0
+    p.w = 80.0
+    s.look = sight_fake_look(p)
+    assert len(s.sharpest(0.1)?) == 0       // no camera
+    let plain = sight_blank(640, 480, 200)
+    let mut sharp = sight_blank(640, 480, 200)
+    for y in 0..60 { for i in 0..1920 { sharp.pix[y * 8 * 1920 + i] = byte(20) } }
+    let film = [plain.jpeg(), sharp.jpeg(), plain.jpeg()]
+    task.start(fn() {
+        for j in film {
+            s.fresh = &SightPicture{t: now(), turns: 0, jpeg: j}
+            sleep(0.12)
+        }
+    })
+    let got = camera.decode(s.sharpest(0.5)?)?
+    let spread = fn(x0: int, y0: int, x1: int, y1: int) -> float {
+        let mut low = 255
+        let mut high = 0
+        for y in y0..y1 { for x in x0..x1 {
+            low = min(low, int(got.pix[(y * 640 + x) * 3]))
+            high = max(high, int(got.pix[(y * 640 + x) * 3]))
+        } }
+        float(high - low)
+    }
+    assert spread(0, 300, 640, 460) > 100.0 && spread(90, 90, 190, 190) < 14.0 && abs(int(got.pix[(140 * 640 + 140) * 3]) - 60) < 6       // the sharp one, and the face is gone
+    let phone = camera.decode(s.covered(film[1]))?
+    assert abs(int(phone.pix[(140 * 640 + 140) * 3]) - 60) < 6       // the camera of his phone: the same
+    s.look.find = fn(i: &camera.Picture) -> [Look]! { fail "no model" }
+    s.fresh = &SightPicture{t: now() + 1.0, turns: 0, jpeg: film[0]}
+    assert len(s.covered(film[1])) == 0 && len(s.still()) == 0       // cannot look for faces: nothing leaves the laptop
+}
+
+test "sight: the whole road" {
+    let dir = sight_test_home()?
+    let mut out: [str] = []
+    let mut gaze = [0.0, 0.0, 0.0, 0.0]
+    let s = new_sight(fn(x: float, y: float, near: float, tilt: float) {
+        push(out, "look")
+        gaze = [x, y, near, tilt]
+    }, fn() { push(out, "gone") })
+    let p = sight_fake()
+    let still = p.row
+    p.x = 400.0
+    s.look = sight_fake_look(p)
+    s.e = sight_code(0)
+    let img = sight_blank(640, 480, 0)
+    for i in 0..10 { s.see(float(i) / 15.0, img)? }
+    assert s.track.same() && gaze[0] < 0.0 && gaze[1] < 0.0 && 0.1 < gaze[2] && gaze[2] < 0.2       // right in the picture = left on the screen
+    p.x = 100.0                             // he jumps: the eyes go along at once, but nothing is known about this face
+    let seen = s.track.n
+    s.see(0.7, img)?
+    assert gaze[0] > 0.0 && s.track.n == seen && out[len(out) - 1] == "look"
+    p.x = 400.0
+    s.see(0.75, img)?
+    p.on = false
+    s.see(1.0, img)?
+    assert out[len(out) - 1] != "gone"
+    s.see(1.5, img)?
+    assert out[len(out) - 1] == "gone"
+    s.see(3.0, img)?
+    assert s.track == nil
+    p.on = true
+    p.x = 300.0
+    let film = sight_film(s, p)
+    sleep(0.6)
+    let does = fn(x: str) {
+        if strings.contains(x, "recht,") { sleep(0.5) }
+        p.row = still
+        if strings.contains(x, "recht,") { sleep(0.9) }
+        task.start(fn() {
+            sleep(0.05)
+            for w in SIGHT_TURNS { if strings.contains(x, w) {
+                let t = SIGHT_TURN[w]
+                for i in 1..9 {
+                    let mut r = still
+                    if t.k == "u" {
+                        r.u = 0.5 + t.sign * float(i) * 0.03
+                        r.yaw = t.sign * float(i) * 3.0
+                    } else {
+                        r.v = 0.5 + t.sign * float(i) * 0.03
+                        r.pitch = t.sign * float(i) * 3.0
+                    }
+                    p.row = r
+                    sleep(0.05)
+                }
+            } }
+            if strings.contains(x, "nipper") { for e in [0.1, 0.3, 0.1, 0.3] {
+                p.row.eye = e
+                sleep(0.07)
+            } }
+            if strings.contains(x, "mond") { p.row.mouth = 0.3 }
+        })
+    }
+    for i in 0..3 {
+        sleep(0.5)
+        p.row = still
+        sleep(0.9)
+        assert s.prove(does) && s.track.live() == 1
+    }
+    s.track.proved = false
+    sight_seconds = 0.6
+    p.row = still
+    sleep(0.3)
+    assert !s.prove(fn(x: str) { }) && !s.prove(fn(x: str) { }) && s.blocked > now() && !s.prove(does)       // twice wrong: five minutes only the voice
+    sight_seconds = 6.0
+    s.blocked = 0.0
+    p.row = still
+    sleep(0.3)
+    assert !s.prove(fn(x: str) { p.x = 20.0 })       // another face, or a gap: over
+    sight_film_end(film)
+    os.removeAll(dir)?
+}
+
+// Learning, with somebody who does what is asked, or not quite. Gives the answer and how many views were kept.
+fn sight_learns(how: str) -> str! {
+    let dir = sight_test_home()?
+    speaker_ask = fn(why: str) -> bool { true }
+    let s = new_sight(fn(x: float, y: float, near: float, tilt: float) { }, fn() { })
+    let p = sight_fake()
+    let still = p.row
+    p.fast = 0.004
+    p.on = how != "nobody"
+    if how == "photo" { p.skin = 0.25 }
+    if how == "other" { s.e = sight_code(1) }
+    if how == "more" { s.e = sight_code(0) }
+    s.look = sight_fake_look(p)
+    let film = sight_film(s, p)
+    sleep(0.1)
+    let out = s.learn_try(fn(x: str) {
+        let mut r = still
+        p.w = 100.0
+        if strings.contains(x, "naar links") {
+            r.yaw = 20.0
+            r.u = 0.65
+        }
+        if strings.contains(x, "naar rechts") {
+            r.yaw = -20.0
+            r.u = 0.35
+        }
+        if how == "flat" { r.u = 0.5 }
+        if strings.contains(x, "omhoog") { r.pitch = -15.0 }
+        if strings.contains(x, "omlaag") { r.pitch = 15.0 }
+        if strings.contains(x, "dichterbij") {
+            p.w = 120.0
+            if how == "two" { p.second = 1 }
+            if how == "gone" { p.x = 20.0 }
+        }
+        if strings.contains(x, "verder") { p.w = 90.0 }
+        if how == "stubborn" && strings.contains(x, "omlaag") { r.pitch = 0.0 }
+        p.row = r
+    }, fn(x: str) { }, fn() { })?
+    sight_film_end(film)
+    let n = len(s.e) / 128
+    let kept = exists(sight_file())
+    os.removeAll(dir)?
+    "{out} {n} {kept}"
+}
+test "sight: learning a face" {
+    let same = "Er is niets bewaard."
+    assert sight_learns("good")? == "Klaar, ik ken je gezicht nu. 50 true"
+    assert sight_learns("more")? == "Klaar, ik ken je gezicht nu. 51 true"
+    assert sight_learns("flat")? == "Dit lijkt geen echt gezicht, maar een foto of een scherm. {same} 0 false"
+    assert sight_learns("photo")? == "Dit lijkt geen echt gezicht, maar een foto of een scherm. {same} 0 false"
+    assert sight_learns("gone")? == "Ik was je gezicht even kwijt. {same} Probeer het nog eens. 0 false"
+    assert sight_learns("two")? == "Ik zag niet de hele tijd hetzelfde gezicht. {same} 0 false"
+    assert sight_learns("other")? == "Dit is niet het gezicht dat ik al ken. {same} Zeg eerst: vergeet mijn gezicht. 1 false"
+}

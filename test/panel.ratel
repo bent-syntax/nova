@@ -1,0 +1,14 @@
+use "./look.ratel"
+use "json"
+use "camera"
+// STUB of the panel, the hand signs and the memes.
+struct Panel { free: fn() -> bool, gaming: fn() -> bool, act: fn(str) }
+fn new_panel() -> &Panel { &Panel{free: fn() -> bool { true }, gaming: fn() -> bool { false }, act: fn(x: str) { }} }
+fn memes_on() -> bool { false }
+impl Panel {
+    fn see(mut self, t: float, img: &camera.Picture, face: [float], dots: [LookPoint]) -> ! { }
+    fn state(self) { }
+    fn show_panel(mut self) { }
+    fn tapped(mut self, m: &json.Value) { }
+    fn start(mut self) { }
+}

@@ -1,0 +1,5 @@
+use "./pc.ratel"
+// STUB. Group "talk" replaces this. "\0" as answer: it was not about the plate, ask the agent
+fn orca_run(text: str) -> str { "" }
+fn orca_names(dir: str) -> [str] { [] }
+fn orca_find(dir: str, end: str, deep: bool) -> [str] { [] }

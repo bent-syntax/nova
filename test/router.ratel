@@ -1,0 +1,576 @@
+use "./log.ratel"
+// Commands that need no language model: lights, gaming mode, good night, and simple window, file and media commands. Instant and free.
+// router_route() answers only when it is sure; everything else (Unknown) goes to the agent, which understands free wording.
+use "./base.ratel"
+use "./pc.ratel"
+use "./session.ratel"
+use "./orca.ratel"
+use "bytes"
+use "dll"
+use "io"
+use "json"
+use "net/http"
+use "path/filepath"
+use "regex"
+use "strings"
+use "sync"
+use "task"
+use "time"
+
+let ROUTER_HA = "http://homeassistant.local:8123"
+let ROUTER_CEILING = "light.ceiling"
+let ROUTER_DESK = "light.desk"
+let ROUTER_GOVEE = "light.strip"
+
+struct App { name: str, target: str }
+
+let mut router_goodnight = fn(lights: bool) -> str { "" }   // set by nova.ratel
+let mut router_call = fn(text: str) -> str { "" }           // set by nova.ratel: rings the phone app
+let mut router_gaming = router_gaming_mode                  // set by nova.ratel to something around router_gaming_mode
+
+// What the router does outside itself. A test puts fakes here: it must not touch the real lights and windows.
+let mut router_post = router_ha_real
+let mut router_open = router_start_file
+let mut router_match = pc_match
+let mut router_close = pc_close
+let mut router_move = pc_move
+let mut router_nav = pc_nav
+
+fn real_router_ha(service: str, data: str) -> ! { router_post(service, data)? }     // data: JSON
+
+fn router_token() -> str! {
+    let words = strings.split(strings.trimSpace(read_file(home(".env"))?), "=")     // bare token or KEY=token
+    strings.trim(strings.trimSpace(words[len(words) - 1]), "\"")
+}
+// "on", "off" or "unavailable".
+let mut router_state = fn(lamp: str) -> str! { router_ask(lamp)?.at("state").str() }
+fn router_ask(lamp: str) -> &json.Value! {
+    let q = http.newRequest("GET", "{ROUTER_HA}/api/states/{lamp}", nil)?
+    q.header.set("Authorization", "Bearer " + router_token()?)
+    let client = &http.Client{Timeout: time.Duration(2000000000)}
+    let r = client.do(q)?
+    let b, err = io.readAll(r.body)
+    r.body.close() catch { }
+    if err != nil { fail "{err}" }
+    json.parse(str(b))?
+}
+struct Lamp { name: str, on: bool, bright: int }
+// How the lamps are now; one that does not answer is left out.
+let mut router_lamps = fn(names: [str]) -> [Lamp] {
+    let q = task.newQueue(ROUTER_NO_LAMPS)
+    for n in names { task.start(fn() { q.put(router_lamp(n) catch { Lamp{name: "", on: false, bright: 0} }) }) }
+    let mut out: [Lamp] = []
+    for n in names { push(out, q.wait(2.5) catch { Lamp{name: "", on: false, bright: 0} }) }
+    filter(out, fn(l: Lamp) -> bool { l.name != "" })
+}
+let ROUTER_NO_LAMPS: [Lamp] = []
+fn router_lamp(name: str) -> Lamp! {
+    let v = router_ask(name)?
+    let s = v.at("state").str()
+    if s != "on" && s != "off" { fail "{name} is {s}" }
+    Lamp{name: name, on: s == "on", bright: v.at("attributes").at("brightness").int()}
+}
+fn router_lamps_back(was: [Lamp]) -> ! {
+    for l in was {
+        let d = json.object().set("entity_id", l.name)
+        if l.on && l.bright > 0 { d.set("brightness", l.bright) }
+        router_ha(if_empty(if_on(l.on), "light.turn_off"), d.text())?
+    }
+}
+fn if_on(on: bool) -> str { if on { "light.turn_on" } else { "" } }
+let mut router_glow = 1.0           // seconds that the lamp and the camera need before the picture is good
+// The desk light on, while Nova looks at something that he holds. The answer puts it back. A light that was on stays as it is.
+fn router_desk_on() -> fn() {
+    let desk = json.object().set("entity_id", ROUTER_DESK).text()
+    let was = router_state(ROUTER_DESK) catch e {
+        print("desk light:", e)
+        ""
+    }
+    if was != "off" { return fn() { } }
+    router_ha("light.turn_on", desk) catch e { print("desk light:", e) }      // also then off again: it may be on after all
+    sleep(router_glow)
+    fn() { router_ha("light.turn_off", desk) catch e { print("desk light:", e) } }
+}
+
+fn router_ha_real(service: str, data: str) -> ! {
+    let token = router_token()?
+    let client = &http.Client{Timeout: time.Duration(5000000000)}
+    let mut code = 0
+    for attempt in 0..3 {                                   // the Tuya cloud sporadically rejects the first command (error 2001); a retry works
+        let q = http.newRequest("POST", "{ROUTER_HA}/api/services/" + strings.replace(service, ".", "/", 1), bytes.newReader(bytes(data)))?
+        q.header.set("Authorization", "Bearer " + token)
+        q.header.set("Content-Type", "application/json")
+        let r = client.do(q)?
+        io.copy(io.discard, r.body) catch { }
+        r.body.close() catch { }
+        code = r.statusCode
+        if code != 500 { break }
+        sleep(0.7)
+    }
+    if code >= 400 { fail "Home Assistant: {code}" }
+}
+
+// Python's os.startfile: a file, a folder, an address or an app.
+fn router_start_file(target: str) -> ! {
+    let r = dll.of("shell32.dll").call("ShellExecuteW", 0, 0, target, 0, 0, 1)
+    if r <= 32 { fail "it does not open ({r})" }
+}
+
+// "\0": it went wrong, the agent may still manage.
+fn real_router_gaming_mode(game: str) -> str {
+    router_ha("light.turn_on", json.object().set("entity_id", ROUTER_DESK).set("brightness_pct", 50).set("color_temp_kelvin", 2700).text()) catch e { print("desk light failed:", e) }     // warm, not too bright
+    if game == "" { return "Gaming mode aan." }
+    let hit = router_find_game(game, false)
+    if hit == nil { return "Ik vond {game} niet." }
+    router_open(hit.target) catch e {
+        print("error:", e)
+        return "\0"
+    }
+    "{hit.name} wordt gestart."
+}
+
+// ---------- game finder: Steam library + Start Menu shortcuts ----------
+// order: as they were found. With two names of the same length the first one wins, as in Python.
+struct RouterApps { at: float, all: {str: App}, order: [str] }
+let mut router_apps = &RouterApps{at: 0.0, all: {}, order: []}
+let mut router_apps_lock = sync.Mutex{}
+let ROUTER_UNINSTALL = regex.new("(?i)uninstall|deinstall|verwijder")      // "open go" must not find "Uninstall Go"
+
+impl RouterApps {
+    fn put(mut self, name: str, target: str, over: bool) {
+        let k = strings.toLower(name)
+        if !has(self.all, k) { push(self.order, k) } else if !over { return }
+        self.all[k] = App{name: name, target: target}
+    }
+}
+
+fn router_index() -> &RouterApps {
+    router_apps_lock.lock()
+    if now() - router_apps.at > 600.0 {
+        let a = router_build_index()
+        router_apps = a
+    }
+    let a = router_apps
+    router_apps_lock.unlock()
+    a
+}
+fn real_router_game_index() -> {str: App} { router_index().all }
+
+let ROUTER_VDF = regex.new(`"path"\s+"([^"]+)"`)
+let ROUTER_ACF_NAME = regex.new(`"name"\s+"([^"]+)"`)
+let ROUTER_ACF_ID = regex.new(`"appid"\s+"(\d+)"`)
+let ROUTER_BOM: [byte] = [239, 187, 191]
+
+fn router_build_index() -> &RouterApps {
+    let idx = &RouterApps{at: now(), all: {}, order: []}
+    let steam = `C:\Program Files (x86)\Steam`
+    let mut libs = [steam]
+    let vdf = read_file(steam + `\steamapps\libraryfolders.vdf`) catch { "" }
+    for m in ROUTER_VDF.all(strings.replaceAll(vdf, `\\`, `\`)) { if !contains(libs, m.group(1)) { push(libs, m.group(1)) } }
+    for lib in libs {
+        let dir = filepath.join(lib, "steamapps")
+        for f in orca_names(dir) {
+            let low = strings.toLower(f)
+            if !strings.hasPrefix(low, "appmanifest_") || !strings.hasSuffix(low, ".acf") { continue }
+            let t = read_file(filepath.join(dir, f)) catch { "" }
+            let n = ROUTER_ACF_NAME.first(t)
+            let i = ROUTER_ACF_ID.first(t)
+            if n != nil && i != nil { idx.put(n.group(1), "steam://rungameid/" + i.group(1), true) }
+        }
+    }
+    router_links(idx, filepath.join(env("APPDATA"), `Microsoft\Windows\Start Menu\Programs`))
+    router_links(idx, `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`)
+    // packaged apps have no .lnk: Calculator, Spotify (Store), Notepad ...
+    let out = run_hidden(20.0, "powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ForEach-Object \{ $_.Name + '|' + $_.AppID \}"]) catch e {
+        print("startapps failed:", e)
+        ""
+    }
+    for line in strings.split(strings.trimPrefix(out, str(ROUTER_BOM)), "\n") {
+        let at = strings.index(line, "|")
+        if at < 1 { continue }
+        let n = line[..at]
+        let a = strings.trimRight(line[at + 1..], "\r")
+        if a != "" && !strings.hasPrefix(a, "http") && !ROUTER_UNINSTALL.has(n) { idx.put(n, if_empty(router_there(a), `shell:AppsFolder\` + a), false) }
+    }
+    idx
+}
+
+fn router_there(path: str) -> str { if exists(path) { path } else { "" } }
+
+// Every shortcut in a folder and below it.
+fn router_links(idx: &RouterApps, dir: str) {
+    for f in orca_find(dir, ".lnk", true) {
+        let n = filepath.base(f)[..len(filepath.base(f)) - 4]
+        if !ROUTER_UNINSTALL.has(n) { idx.put(n, f, false) }
+    }
+}
+
+// An installed app or game, or nil. exact: only when the spoken name is the whole name.
+fn real_router_find_game(name: str, exact: bool) -> &App {
+    let mut q = strings.trimSpace(strings.toLower(name))
+    q = get(PC_ALIAS, q, q)
+    let idx = router_index()
+    if contains(PC_PRONOUNS, q) { return nil }                             // "open it" must not start Git
+    let mut hit = ""
+    if has(idx.all, q) { hit = q } else if exact { return nil }
+    if hit == "" { for k in idx.order { if strings.contains(k, q) && (hit == "" || len(chars(k)) < len(chars(hit))) { hit = k } } }
+    if hit == "" { for k in idx.order { if len(chars(k)) > len(chars(hit)) && router_whole(k, q) { hit = k } } }        // whole words: an app called "R" is not inside "rocket"
+    if hit == "" { hit = closest(q, idx.order, 0.65) }
+    if hit == "" { return nil }
+    let mut a = idx.all[hit]
+    &a
+}
+
+// The answer of "find" for the agent: ["name", "target"] as JSON, or "" when there is no such app.
+fn router_find_text(name: str) -> str {
+    let a = router_find_game(name, false)
+    if a == nil { "" } else { json.list().add(a.name).add(a.target).text() }
+}
+
+fn router_whole(word: str, text: str) -> bool { strings.contains(text, word) && regex.new(`(?<!\w)` + regex.quote(word) + `(?!\w)`).has(text) }
+
+// ---------- router ----------
+let ROUTER_JUNK = regex.new(`[^\p{L}\p{N}_\s%.']|\.(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])\.`)
+fn router_norm(t: str) -> str { strings.join(strings.fields(ROUTER_JUNK.sub(strings.toLower(t), " ")), " ") }   // keeps youtube.com and foto's
+
+let ROUTER_NUM = {"een": 1, "one": 1, "twee": 2, "two": 2, "drie": 3, "three": 3}
+let ROUTER_NR = regex.new(`\b(?:display|scherm|monitor|beeldscherm)\s*(\d|een|one|twee|two|drie|three)\b`)
+let ROUTER_OTHER = regex.new(`\b(?:ander[e]?|other) (?:beeld)?(?:scherm|screen|monitor|display)`)
+// From the main screen to the side one, and from there or the laptop to the main one.
+let mut router_other = fn(h: int) -> int {
+    let mons = pc_monitors()
+    let a = pc_where(h).area
+    let x = (a.left + a.right) / 2
+    let y = (a.top + a.bottom) / 2
+    let mut at = 3
+    for k in keys(mons) { if mons[k].left <= x && x < mons[k].right && mons[k].top <= y && y < mons[k].bottom { at = k } }
+    if at != 3 { 3 } else if has(mons, 2) { 2 } else { 1 }
+}
+let ROUTER_NR1 = regex.new(`\blaptop`)
+let ROUTER_NR2 = regex.new(`\b(zij(?!n\b)|side|site|tweede|second)`)
+let ROUTER_NR3 = regex.new(`\b(main|hoofd|primair|primary|derde|third)`)
+// "display 2", "scherm twee", "laptop", "side monitor", "main": the number of the screen, 0 is none.
+// 9 is the other one: where the window is not (router_other).
+fn router_monitor(t: str) -> int {
+    if ROUTER_OTHER.has(t) { return 9 }
+    let m = ROUTER_NR.first(t)
+    if m != nil { return parse_int(m.group(1)) catch { ROUTER_NUM[m.group(1)] } }
+    if ROUTER_NR1.has(t) { return 1 }
+    if ROUTER_NR2.has(t) { return 2 }
+    if ROUTER_NR3.has(t) { return 3 }
+    0
+}
+
+let ROUTER_YES = regex.new(`(?i)\W*(?:ja|yes|jawel|doe (?:het )?maar|oké|okay|ok|bevestig|confirm|go ahead|do it)(?:\W+(?:hoor|graag|doe (?:het )?maar|voer (?:het |maar )?uit|do it|please))*\W*`)
+let ROUTER_NO = regex.new(`(?i)\W*(?:nee|no|niet doen|annuleer|cancel|don't)\b.*`)
+let ROUTER_NIGHT = regex.new(`(?:(?:en |and |ik ga slapen )?(?:goeie|goede|goed|good|goe)\s*(?:nacht|night)|welterusten)(?: nova| allemaal| everyone)?`)
+let ROUTER_PC = `(?:(?:the|my|de|mijn|het) )?(?:pc|computer|laptop)`
+let ROUTER_SCR = `(?:(?:the|my|all|all the|de|mijn|alle|het) )?(?:(?:screen|monitor|display)(?:[' ]?s)?|(?:beeld)?scherm(?:en)?)`     // "screen's off" is how speech recognition often writes "screens off"
+// as good night, but the lights stay as they are
+let ROUTER_SLEEP = regex.new(`(?:go (?:in)?to |start |ga (?:in|naar) (?:de )?)?(?:(?:fake|nep) ?)?(?:sleep(?: mode)?|slaap ?(?:stand|modus)|slaap)|ga slapen|put ` + ROUTER_PC + ` (?:to|in) (?:fake )?sleep(?: mode)?|zet ` + ROUTER_PC + ` in (?:de )?(?:nep ?)?slaap ?(?:stand|modus)?` +
+    `|` + ROUTER_SCR + ` (?:off|uit|af|dark|donker|(?:uit|af)(?:zetten|doen|schakelen))|(?:turn|switch) off ` + ROUTER_SCR + `|(?:turn|switch|zet|doe|maak|schakel) ` + ROUTER_SCR + ` (?:off|uit|af|dark|donker)`)
+let ROUTER_WAKE_UP = regex.new(`(?:please )?(?:wake up|wakeup|wakker worden|word (?:eens )?wakker|wordt wakker|good morning|goeie ?morgen|goede ?morgen)(?: please| nova| alsjeblieft)?`)
+let ROUTER_POLITE = regex.new(`^(?:(?:hey|please|can you|could you|will you|would you|i want you to|kan je|kun je|kan jij|wil je|zou je|ik wil dat je|even|eens)\s+)+|(?:\s+(?:please|alsjeblieft|alstublieft|graag|for me|voor mij|even|nu|now))+$`)
+let ROUTER_MORE = regex.new(`\b(?:en|and|dan|then|daarna|maar|but|als|if|zodat|with|met|waar|where|which|die)\b`)      // more than one simple action
+let ROUTER_MEDIA = regex.new(`(?:zet |turn |maak )?(?:het |the )?(?:volume|geluid|muziek|music|harder|zachter|louder|quieter|mute|demp|dempen|pauzeer|pause|speel|play|hervat|resume|volgende|next)\b`)
+let ROUTER_LIGHT = regex.new(`(?:doe |zet |maak |turn |switch )?(?:de |het |mijn |the |my |alle |all )?(?:(aan|uit|on|off) )?(?:de |het |mijn |the |my |alle |all )?` +
+    `(licht(?:en)?|lamp(?:en)?|lights?|govee|leds?|ledstrip|plafond(?:lamp|licht)?|bureau(?:lamp|licht)?|desk(?: ?light)?|ceiling(?: ?light)?)` +
+    `(?: (?:op|naar|to|at))?(?: (aan|uit|on|off|(?:(\d{1,3}) ?(?:%|procent|percent)?)))?`)
+
+fn router_starts(s: str, a: str, b: str) -> bool { strings.hasPrefix(s, a) || strings.hasPrefix(s, b) }
+
+// Does a light command. false when t is something else.
+fn real_router_lights(t: str) -> bool! {
+    let m = ROUTER_LIGHT.full(t)
+    if m == nil || m.group(1) == "" && m.group(3) == "" { return false }
+    let w = m.group(2)
+    let mut lamps = [ROUTER_CEILING, ROUTER_DESK, ROUTER_GOVEE]
+    if router_starts(w, "plafond", "ceiling") { lamps = [ROUTER_CEILING] }
+    else if router_starts(w, "bureau", "desk") { lamps = [ROUTER_DESK] }
+    else if router_starts(w, "govee", "led") { lamps = [ROUTER_GOVEE] }
+    let data = json.object().set("entity_id", lamps)
+    let was = router_lamps(lamps)
+    if len(was) > 0 { back_fix = fn() -> ! { router_lamps_back(was)? } }
+    if m.group(4) != "" { router_ha("light.turn_on", data.set("brightness_pct", min(100, parse_int(m.group(4))?)).text())? }
+    else {
+        let what = if_empty(m.group(3), m.group(1))
+        let service: str = if what == "uit" || what == "off" { "light.turn_off" } else { "light.turn_on" }
+        router_ha(service, data.text())?
+    }
+    true
+}
+
+let ROUTER_VERBS = strings.fields("close open start launch move put sluit verplaats zet minimize maximize minimaliseer maximaliseer toon show")
+let ROUTER_KNOWN = strings.fields("close open start launch move put sluit verplaats zet minimize maximize minimaliseer maximaliseer toon show " +
+    "sluiten afsluiten opent openen starten verschuif breng stuur zoek search speel play pauzeer pause wat waar welke wie hoe is what where which how why typ type lees read schrijf write maak make import importeer export exporteer verwijder delete installeer install prompt orca update download ga go")
+
+let ROUTER_PLAIN = regex.new("[^a-z0-9]")
+let ROUTER_TWICE = regex.new(`(.)\1`)
+// Roughly how it sounds: "kloos" and "close" become the same.
+fn router_sound(word: str) -> str {
+    let mut s = ROUTER_PLAIN.sub(strings.toLower(word), "")
+    for p in [["ph", "f"], ["ck", "k"], ["c", "k"], ["q", "k"], ["x", "ks"], ["z", "s"], ["oo", "o"], ["ee", "i"], ["ea", "i"], ["ou", "o"], ["y", "i"]] { s = strings.replaceAll(s, p[0], p[1]) }
+    ROUTER_TWICE.sub(strings.trimSuffix(s, "e"), "$1")
+}
+
+// The option that sounds like word. "" when nothing does, or when two are just as likely ("slaat": sluit or start?): do not guess.
+fn router_best(word: str, options: [str], least: float) -> str {
+    let s = router_sound(word)
+    let mut one = ""
+    let mut two = ""
+    let mut r1 = -1.0
+    let mut r2 = -1.0
+    for o in options {
+        if o == "" { continue }
+        let r = alike(s, router_sound(o))
+        if r > r1 || r == r1 && o > one {
+            two = one
+            r2 = r1
+            one = o
+            r1 = r
+        } else if r > r2 || r == r2 && o > two {
+            two = o
+            r2 = r
+        }
+    }
+    if r1 < least { return "" }
+    if r2 < 0.0 || r1 - r2 > 0.03 || router_sound(one) == router_sound(two) { one } else { "" }
+}
+
+let ROUTER_PARTS = regex.new(`(\S+) ((?:de|het|een|mijn|the|my|a) )?(.+?)( (?:to|naar|op|onto|in|on) .+)?$`)
+// Fixes a misheard command word or program name: "Kloos Balatru" = "close Balatro". Only when a program that exists is named, otherwise the text stays as heard. names: [] looks them up.
+fn real_router_repair(text: str, names: [str]) -> str {
+    let t = ROUTER_POLITE.sub(router_norm(text), "")
+    let n = len(strings.fields(t))
+    if n < 2 || n > 9 { return text }
+    let m = ROUTER_PARTS.start(t)
+    if m == nil { return text }
+    let mut verb = m.group(1)
+    let name = m.group(3)
+    if contains(ROUTER_KNOWN, verb) && !contains(ROUTER_VERBS, verb) { return text }
+    let mut all = names
+    if len(all) == 0 {
+        all = copy(router_index().order)
+        let mut exes: {str: bool} = {}
+        for w in pc_windows() { exes[w.exe] = true }
+        for k in keys(exes) { push(all, k) }
+        for k in keys(PC_ALIAS) { push(all, k) }
+    }
+    let mut hit = ""
+    if contains(all, name) { hit = name } else if len(router_sound(name)) >= 4 { hit = router_best(name, all, 0.8) }
+    if hit == "" { return text }
+    if !contains(ROUTER_KNOWN, verb) {
+        verb = router_best(verb, ROUTER_VERBS, 0.65)
+        if verb == "" { return text }
+    }
+    let fixed = "{verb} {m.group(2)}{hit}{m.group(4)}"
+    if fixed == t { text } else { fixed }
+}
+
+let ROUTER_CALL = regex.new(`(?i)(?s)\W*(?:bel|call|ring) (?:mij|me)\b(?: (?:eens|even|op|nu|now|please))*\s*(?:(?::|,? ?en zeg(?: dat)?\b|,? ?and (?:say|tell me)(?: that)?\b)\s*(.+?))?\W*`)
+let ROUTER_GAMING = regex.new(`(?:start |zet |turn on )?(?:gaming|game|gamen|gamer)\s*(?:mode|modus)\b\s*(?:aan|on)?\s*(.*)`)
+let ROUTER_ORCA = regex.new(`orca\b`)
+let ROUTER_MOVE = regex.new(`(?:verplaats|verschuif|move|zet|breng|stuur)\s+(?:de |het |een |mijn |the |my )?(.+?)\s+(?:naar|to|op|onto)\s+(?:de |het |mijn |the |my )?(.+)$`)
+let ROUTER_CLOSE = regex.new(`(?:sluit|sluiten|afsluiten|close)\s+(?:de |het |een |mijn |the |my |a )?(.+)$`)
+let ROUTER_NAV = regex.new(`(?:vergrendel|lock|scroll|toon|laat|show|zoek op (?:youtube|google)|youtube|google|minimize|full ?screen|\S+ full ?screen|maak .* full ?screen|(?:open|ga naar|go to) \S+\.\w{2,3}$|minimali[sz]e|maximali[sz]e|verlaat|exit)`)
+let ROUTER_OPEN = regex.new(`(?:open|opent|openen|start|starten|launch)\s+(?:de |het |een |mijn |the |my |a )?(.+)$`)
+
+// The reply for a simple command, slower work, or Unknown: ask the agent.
+fn real_router_route(text: str) -> Reply! {
+    if SESSION_TRIGGER.start(text) != nil { return Later(fn() -> str { session_send(text) }) }     // first: the prompt itself may contain any other command word
+    let t = ROUTER_POLITE.sub(router_norm(text), "")
+    let game = ROUTER_GAMING.start(t)
+    if game != nil {
+        let said = router_gaming(strings.trimSpace(game.group(1)))
+        if said == "\0" { return Unknown }
+        return Say(said)
+    }
+    let call = ROUTER_CALL.full(text)
+    if call != nil {
+        let what = call.group(1)
+        return Later(fn() -> str { router_call(what) })
+    }
+    if ROUTER_NIGHT.is(t) { return Say(router_goodnight(true)) }
+    if ROUTER_SLEEP.is(t) { return Say(router_goodnight(false)) }
+    if ROUTER_WAKE_UP.is(t) { return Say("Ik ben wakker.") }                // the wake word itself already woke the PC
+    let words = len(strings.fields(t))
+    if ROUTER_ORCA.start(t) != nil && words > 1 { return Later(fn() -> str { orca_run(text) }) }
+    if ROUTER_MORE.has(t) || words > 9 { return Unknown }
+    if router_lights(t)? { return Say("Oké.") }
+    let move = ROUTER_MOVE.start(t)
+    if move != nil {
+        let mut to = router_monitor(move.group(2))
+        if to == 9 {
+            let ws = router_match(move.group(1))
+            to = if len(ws) > 0 { router_other(ws[0].h) } else { 0 }
+        }
+        if to > 0 && router_move(move.group(1), to) { return Say("Oké.") }
+    }
+    let shut = ROUTER_CLOSE.start(t)
+    if shut != nil {
+        let what = shut.group(1)
+        if router_close(what) {
+            let still = len(router_match(what)) > 0
+            return if still { Say("{what} vraagt of je wil opslaan.") } else { Say("{what} gesloten.") }
+        }
+    }
+    if ROUTER_MEDIA.start(t) != nil || ROUTER_NAV.start(t) != nil {
+        match router_nav(t) {
+            Say(said) => { if !strings.contains(said, "niet") { return Say(said) } },
+            Later(work) => { return Later(work) },
+            Unknown => { },
+        }
+    }
+    let open = ROUTER_OPEN.start(t)
+    if open == nil { return Unknown }
+    if has(PC_FOLDERS, open.group(1)) { return router_nav(t) }
+    if router_monitor(t) == 0 {
+        let hit = router_find_game(open.group(1), true)
+        if hit != nil {
+            router_open(hit.target)?
+            return Say("{hit.name} wordt geopend.")
+        }
+    }
+    Unknown
+}
+
+// ---------- a click or a key that he names literally ----------
+let ROUTER_KEYS = router_key_table([
+    ["ctrl+t", "nieuw tabblad", "nieuwe tab", "new tab", "open een nieuw tabblad", "open a new tab"],
+    ["ctrl+w", "sluit tabblad", "sluit dit tabblad", "sluit het tabblad", "sluit de tab", "close tab", "close this tab", "close the tab"],
+    ["ctrl+shift+t", "heropen tabblad", "open het laatste tabblad opnieuw", "reopen tab", "reopen the last tab"],
+    ["ctrl+tab", "volgend tabblad", "volgende tab", "next tab"],
+    ["ctrl+shift+tab", "vorig tabblad", "vorige tab", "previous tab"],
+    ["alt+left", "ga terug", "terug", "go back", "back"],
+    ["alt+right", "ga vooruit", "vooruit", "go forward"],
+    ["f5", "vernieuw", "vernieuw de pagina", "ververs", "refresh", "refresh the page", "reload"],
+    ["ctrl+s", "opslaan", "sla op", "sla het op", "save"],
+    ["ctrl+c", "kopieer", "kopieer dit", "kopieer dat", "copy", "copy this", "copy that"],
+    ["ctrl+v", "plak", "plakken", "plak het", "paste", "paste it"],
+    ["ctrl+z", "ongedaan maken", "undo"],
+    ["ctrl+a", "selecteer alles", "select all"],
+    ["ctrl+plus", "zoom in", "inzoomen"],
+    ["ctrl+minus", "zoom uit", "uitzoomen", "zoom out"],
+])
+let ROUTER_PRESS = router_key_table([
+    ["enter", "enter"], ["esc", "escape", "esc"], ["tab", "tab"], ["space", "spatie", "spatiebalk", "space", "space bar"], ["backspace", "backspace"], ["delete", "delete"], ["home", "home"], ["end", "end"], ["insert", "insert"],
+    ["pagedown", "page down"], ["pageup", "page up"], ["f1", "f1"], ["f2", "f2"], ["f3", "f3"], ["f4", "f4"], ["f5", "f5"], ["f6", "f6"], ["f7", "f7"], ["f8", "f8"], ["f9", "f9"], ["f10", "f10"], ["f11", "f11"], ["f12", "f12"],
+])
+// Every row: the key, and then the words for it.
+fn router_key_table(rows: [[str]]) -> {str: str} {
+    let mut out: {str: str} = {}
+    for r in rows { for w in r[1..] { out[w] = r[0] } }
+    out
+}
+
+let ROUTER_CLICK = regex.new(`(?:(dubbel ?klik|double ?click)|(rechter ?klik|rechts ?klik|rechtermuisklik|right ?click)|klik|click|druk|press|tik|tap)\s+(?:op |on )?(?:de |het |the )?(?:(?:knop|button|link|tabblad|tab)\s+(?:met |with )?)?(.+?)(?:[ -]?(?:knop|button)|[ -](?:klop|club))?$`)       // "knop" is often heard as "klop" or "club"
+let ROUTER_BUTTON = regex.new(`\b(?:knop|button|link|tabblad|tab)\b`)
+let ROUTER_BUTTON2 = regex.new(`\b(?:knop|button|link|tabblad|tab)\b|^(?:klik|click)`)       // "klik op home" is the button, "druk op home" the key
+let ROUTER_EYES = regex.new(`(?:dit|dat|deze|die|this|that|it|hier|here|eerste|tweede|derde|vierde|laatste|volgende|vorige|bovenste|onderste|first|second|third|last|next|top|bottom)\b`)
+let ROUTER_DIGITS = regex.new(`\d+`)
+
+// The steps for a click or a key that he names literally, or []. No model in between: done as soon as it is understood. When it fails, the model still gets the request.
+// The window that he looks at, without a name. "tapje" is how "tabje" is often heard, and "site monitor" is the "zijmonitor".
+let ROUTER_HERE = regex.new(`(?:verplaats|verschuif|move|zet|breng|stuur)\s+(?:dit|deze|dat|die|het|this|that|the|it)(?:\s+(?:venster|raam|window|pagina|page|(ta[bp](?:je|blad|blaadje)?)))?\s+(?:naar|to|op|onto)\s+(?:de |het |mijn |the |my )?(.*(?:scherm|monitor|display|screen|laptop).*)`)
+let ROUTER_CLICK_LAST = regex.new(`(?:op |on )(.+) (klik|druk|tik)(?:ken)?`)
+let ROUTER_CLICK_IN = regex.new(`((?:dubbel ?|rechter ?|rechts ?|double |right )?(?:klik|click|druk|press|tik|tap)\b.+?) (?:in|van|of) (?:de |het |the |dit |deze |this |mijn |my )?(.{3,30})`)
+let ROUTER_GAME = regex.new(`game|spel|spelletje|scherm|screen|venster|window`)
+let mut router_front = fn() -> str {
+    let h = pc_act("GetForegroundWindow", [])
+    for w in pc_windows() { if w.h == h { return strings.toLower(w.exe + " " + w.title) } }
+    ""
+}
+fn router_ui(text: str) -> [Step] {
+    let none: [Step] = []
+    let mut t = ROUTER_POLITE.sub(router_norm(text), "")
+    if has(ROUTER_KEYS, t) { return [router_key(ROUTER_KEYS[t])] }
+    let here = ROUTER_HERE.full(t)
+    if here != nil && !ROUTER_MORE.has(t) {
+        let mut to = router_monitor(here.group(2))
+        if to == 9 { to = router_other(pc_act("GetForegroundWindow", [])) }
+        if to > 0 { return [Step{what: "move", on: "", text: "", wait: 0.0, exact: false, double: false, right: false, screen: to, tab: here.group(1) != ""}] }
+    }
+    let order = ROUTER_CLICK_LAST.full(t)                                   // "op de rewards knop klikken"
+    if order != nil { t = order.group(2) + " op " + order.group(1) }
+    let place = ROUTER_CLICK_IN.full(t)                                     // "in roblox", "in het spel": only when that is in front
+    if place != nil && (ROUTER_GAME.is(place.group(2)) || strings.contains(router_front(), place.group(2))) { t = place.group(1) }
+    let m = ROUTER_CLICK.start(t)
+    if m == nil || ROUTER_MORE.has(t) || len(strings.fields(t)) > 7 { return none }
+    let what = m.group(3)
+    let twice = m.group(1) != ""
+    let right = m.group(2) != ""
+    if has(ROUTER_PRESS, what) && !twice && !right {
+        let mut tail = ""                                                   // what is left without the name itself
+        for s in [" knop", "-knop", " button", "-button"] { if strings.hasSuffix(t, what + s) { tail = s } }
+        let rest = t[..len(t) - len(what) - len(tail)] + tail
+        let button: bool = if contains(["delete", "insert", "home", "end"], what) { ROUTER_BUTTON2.has(rest) } else { ROUTER_BUTTON.has(rest) }
+        if !button { return [router_key(ROUTER_PRESS[what])] }
+    }
+    if len(chars(what)) < 2 || ROUTER_DIGITS.is(what) || ROUTER_EYES.start(what) != nil { return none }     // needs eyes
+    [Step{what: "click", on: what, text: "", wait: 0.3, exact: true, double: twice, right: right, screen: 0, tab: false}]
+}
+
+fn router_key(keys: str) -> Step { Step{what: "keys", on: "", text: keys, wait: 0.0, exact: false, double: false, right: false, screen: 0, tab: false} }
+
+// ---------- tests ----------
+let mut router_did: [str] = []
+
+// Fakes for everything outside: the tests touch no light, window or program.
+fn router_fake() {
+    router_apps = &RouterApps{at: 9000000000000.0, all: {}, order: []}
+    router_apps.put("Calculator", "calc", false)
+    router_apps.put("Notepad", "np", false)
+    router_apps.put("Roblox Player", "rbx", false)
+    router_post = fn(service: str, data: str) -> ! {
+        let d = json.parse(data)?
+        push(router_did, "{service} {d.at("entity_id").text()} {d.at("brightness_pct").int()}")
+    }
+    router_open = fn(target: str) -> ! { push(router_did, target) }
+    router_match = fn(q: str) -> [Win] { [] }
+    router_close = fn(q: str) -> bool { q == "spotify" }
+    router_move = fn(q: str, d: int) -> bool {
+        if q == "spotify" { push(router_did, "move {d}") }
+        q == "spotify"
+    }
+    router_nav = fn(t: str) -> Reply { Say("nav") }
+    router_lamps = fn(names: [str]) -> [Lamp] { [] }
+    router_other = fn(h: int) -> int { 2 }
+    router_goodnight = fn(lights: bool) -> str { if lights { "NIGHT" } else { "DARK" } }
+    router_call = fn(text: str) -> str { "CALL " + text }
+}
+
+// What route decides: the answer, "slow" or "agent"; router_did is what it did.
+fn router_try(text: str) -> str {
+    router_did = []
+    let r = router_route(text) catch e { return "error {e}" }
+    match r {
+        Say(said) => said,
+        Later(_) => "slow",
+        Unknown => "agent",
+    }
+}
+
+
+
+
+
+
+
+
+
+fn router_ha(service: str, data: str) -> ! { note("ha " + service) }
+fn router_gaming_mode(game: str) -> str { "" }
+fn router_game_index() -> {str: App} { {} }
+fn router_find_game(q: str, exact: bool) -> &App { nil }
+fn router_repair(text: str, names: [str]) -> str { text }
+fn router_lights(t: str) -> bool! { t == "licht aan" }
+let mut fake_dark = false
+fn router_route(text: str) -> Reply! {
+    if fake_dark { return Say(router_goodnight(false)) }
+    match strings.toLower(text) {
+        "licht aan" => Say("Oké."),
+        "orca x" => Later(fn() -> str { sleep(0.3); "Orca klaar." }),
+        "orca y" => Later(fn() -> str { "\0" }),
+        _ => Unknown,
+    }
+}

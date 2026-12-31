@@ -1,0 +1,3 @@
+// Nothing of the icon in the checks of the main loop.
+let TRAY_READY = "NovaReadyTest"
+fn tray_main() -> ! { }

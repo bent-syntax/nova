@@ -1,0 +1,482 @@
+// The microphone and the loudspeaker of this PC (winmm of Windows), and the wake word.
+// Windows sets a mark on a buffer when it is done with it. One task waits for that; Windows never calls into this program.
+use "./base.ratel"
+use "./speaker.ratel"
+use "dll"
+use "encoding/binary"
+use "math"
+use "model"
+use "os"
+use "regex"
+use "slices"
+use "strings"
+use "sync"
+use "task"
+
+let SOUND_NONE: [[i16]] = []
+let SOUND_BLOCK = 1280       // numbers in one block: 80 ms
+let SOUND_ROOM = 16          // blocks that Windows can fill while this program is busy: 1.3 s
+let SOUND_KEEP = 125         // blocks that wait for whoever takes them: 10 s
+let SOUND_AHEAD = 0.25       // seconds of sound that wait in Windows: less can give a hiccup, more makes her stop later. Raise it when her voice stutters
+
+// All of winmm goes through here, so that a test can put a made-up sound card in its place. Only numbers: memory goes as its address.
+let mut sound_card = fn(what: str, n: [int]) -> int {
+    let w = dll.of("winmm.dll")
+    match len(n) {
+        0 => w.call(what),
+        1 => w.call(what, n[0]),
+        3 => w.call(what, n[0], n[1], n[2]),
+        _ => w.call(what, n[0], n[1], n[2], n[3], n[4], n[5]),
+    }
+}
+fn sound_ok(what: str, code: int) -> ! {
+    if dll.i32(code) != 0 { fail "{what}: error {dll.i32(code)}" }     // 2: unknown device, 4: in use, 6: gone, 32: this kind of sound is not possible
+}
+
+struct SoundDevice { id: int, name: str }       // id -1: what Windows uses
+
+// The names that Windows cuts off at 31 characters. The first one is Windows' own choice, so that NOVA_MIC=<number> means the same as in the Python version.
+fn sound_mics() -> [SoundDevice] {
+    let mut out = [SoundDevice{id: -1, name: "Microsoft Sound Mapper - Input"}]
+    for i in 0..sound_mic_count() {
+        let b = dll.bytes(80)                   // WAVEINCAPSW: name at 8 (32 letters), channels at 76
+        if dll.i32(sound_card("waveInGetDevCapsW", [i, dll.address(b), 80])) == 0 { push(out, SoundDevice{id: i, name: dll.text(b[8..72])}) }
+    }
+    out
+}
+fn sound_mic_count() -> int { dll.i32(sound_card("waveInGetNumDevs", [])) }     // the list of now, also when a microphone came later
+
+struct SoundPick { id: int, name: str, gain: float }
+
+// want wins (a number or part of a name); else an external mic; else the laptop's built-in array (less gain: it is not quiet).
+fn sound_pick_mic(all: [SoundDevice], want: str) -> SoundPick {
+    for i, d in all { if want != "" && (want == str(i) || strings.contains(strings.toLower(d.name), strings.toLower(want))) { return SoundPick{id: d.id, name: d.name, gain: 25.0} } }
+    for d in all { if !regex.new(`(?i)array|steam|mapper|stereo mix|mix`).has(d.name) { return SoundPick{id: d.id, name: d.name, gain: 25.0} } }     // the external mic is very quiet (speech ~30 of 32768)
+    for d in all { if regex.new(`(?i)array`).has(d.name) { return SoundPick{id: d.id, name: d.name, gain: 1.0} } }
+    SoundPick{id: -1, name: "default input", gain: 1.0}
+}
+
+// The laptop's own speakers, also when Windows sends its sound to a headset or a screen. -1 = what Windows uses.
+fn sound_pick_speaker() -> int {
+    for i in 0..dll.i32(sound_card("waveOutGetNumDevs", [])) {
+        let b = dll.bytes(84)                   // WAVEOUTCAPSW: name at 8 (32 letters)
+        if dll.i32(sound_card("waveOutGetDevCapsW", [i, dll.address(b), 84])) == 0 && strings.hasPrefix(dll.text(b[8..72]), "Speakers (Realtek") { return i }
+    }
+    -1
+}
+
+// WAVEFORMATEX: whole numbers of 16 bits, one channel. Kind 0, channels 2, rate 4, bytes a second 8, bytes together 12, bits 14, extra 16.
+fn sound_format(rate: int) -> [byte] {
+    let b = dll.bytes(18)
+    dll.put16(b, 0, 1)
+    dll.put16(b, 2, 1)
+    dll.put32(b, 4, rate)
+    dll.put32(b, 8, 2 * rate)
+    dll.put16(b, 12, 2)
+    dll.put16(b, 14, 16)
+    b
+}
+
+// One buffer for Windows. head is WAVEHDR: address 0, size 8, filled 12, marks 24 (1: done); 48 bytes.
+struct SoundBuffer { head: [byte], data: [byte] }
+fn sound_buffer(size: int) -> &SoundBuffer {
+    let b = &SoundBuffer{head: dll.bytes(48), data: dll.bytes(size)}
+    dll.put64(b.head, 0, dll.address(b.data))
+    dll.put32(b.head, 8, size)
+    dll.address(b.head)
+    b
+}
+impl SoundBuffer { fn done(self) -> bool { dll.get32(self.head, 24) & 1 != 0 } }
+let mut sound_stuck: [&SoundBuffer] = []        // Windows did not let go of these, so their memory must stay
+
+struct Mic {
+    blocks: &task.Queue<[i16]>,                 // blocks of 1280 numbers, 80 ms, with the gain already in it; the last SOUND_KEEP when nobody takes them
+    name: str,
+    gain: float,
+    handle: int,
+    event: int,
+    ring: [&SoundBuffer],
+    stop: &task.Flag,
+    ended: &task.Flag,
+}
+
+// want: a number or part of a name; "" chooses (NOVA_MIC, then an external one, then the laptop's own). heard gets every block too, in the task of the microphone: it must be quick.
+fn sound_open_mic(want: str, heard: fn([i16])) -> &Mic! {
+    let mut p = sound_pick_mic(sound_mics(), if_empty(want, env("NOVA_MIC")))
+    if env("NOVA_GAIN") != "" { p.gain = parse_float(strings.trimSpace(env("NOVA_GAIN")))? }
+    print("mic:", p.name)
+    speaker_mic = p.name
+    let handle = dll.bytes(8)
+    let event = dll.of("kernel32.dll").try("CreateEventW", nil, 0, 0, nil)?
+    let m = &Mic{blocks: task.newQueue(SOUND_NONE), name: p.name, gain: p.gain, handle: 0, event: event, ring: [], stop: task.newFlag(), ended: task.newFlag()}
+    let format = sound_format(16000)
+    let code = sound_card("waveInOpen", [dll.address(handle), dll.u32(p.id), dll.address(format), event, 0, 0x50000])     // 0x50000: tell it with an event
+    dll.keep(handle, format)
+    sound_ok("waveInOpen", code) catch err {
+        dll.of("kernel32.dll").call("CloseHandle", event)
+        fail "{err}"
+    }
+    m.handle = dll.get64(handle, 0)
+    m.begin() catch err {
+        m.letgo()
+        fail "{err}"
+    }
+    task.start(fn() {
+        task.try(fn() { m.listen(heard) catch err { print("mic error:", err) } }) catch err { print("mic error:", err) }
+        m.letgo()
+        m.ended.set()
+    })
+    m
+}
+
+impl Mic {
+    fn begin(mut self) -> ! {
+        for _ in 0..SOUND_ROOM {
+            let b = sound_buffer(2 * SOUND_BLOCK)
+            push(self.ring, b)
+            sound_ok("waveInPrepareHeader", sound_card("waveInPrepareHeader", [self.handle, dll.address(b.head), 48]))?
+            sound_ok("waveInAddBuffer", sound_card("waveInAddBuffer", [self.handle, dll.address(b.head), 48]))?
+        }
+        sound_ok("waveInStart", sound_card("waveInStart", [self.handle]))?
+    }
+
+    // Until close, or until the microphone is gone: then no more blocks come, which the main loop notices.
+    fn listen(mut self, heard: fn([i16])) -> ! {
+        let mut at = 0
+        while !self.stop.isSet() {
+            dll.of("kernel32.dll").call("WaitForSingleObject", self.event, 200)
+            while self.ring[at].done() && !self.stop.isSet() {          // Windows fills them in order
+                let b = self.ring[at]
+                let mut x: [i16] = []
+                for i in 0..dll.get32(b.head, 12) / 2 { push(x, sound_louder(dll.get16(b.data, 2 * i), self.gain)) }
+                dll.put32(b.head, 24, dll.get32(b.head, 24) & -2)
+                sound_ok("waveInAddBuffer", sound_card("waveInAddBuffer", [self.handle, dll.address(b.head), 48]))?
+                at = (at + 1) % len(self.ring)
+                if len(x) != SOUND_BLOCK { continue }
+                self.blocks.put(x)
+                while self.blocks.size() > SOUND_KEEP { self.blocks.take() catch { break } }      // Nova only uses heard: 2.7 GB a day otherwise
+                heard(x)
+            }
+        }
+    }
+
+    fn letgo(mut self) {
+        sound_card("waveInReset", [self.handle])
+        for b in self.ring { if dll.i32(sound_card("waveInUnprepareHeader", [self.handle, dll.address(b.head), 48])) != 0 { push(sound_stuck, b) } }
+        self.ring = []
+        sound_card("waveInClose", [self.handle])
+        dll.of("kernel32.dll").call("CloseHandle", self.event)
+    }
+
+    fn close(mut self) {
+        self.stop.set()
+        if !self.ended.wait(3.0) { print("mic error: Windows does not let go of", self.name) }
+    }
+}
+
+// As numpy does it: 32 bits, cut off, and to a whole number towards 0.
+fn sound_louder(x: int, gain: float) -> i16 { i16(min(f32(32767.0), max(f32(-32768.0), f32(x) * f32(gain)))) }
+
+// One task uses a Speaker. write gives an error when the loudspeaker is gone.
+struct Speaker { rate: int, handle: int, out: [&SoundBuffer] }
+
+fn sound_open_speaker(rate: int) -> &Speaker! { sound_open_on(sound_pick_speaker(), rate)? }        // the laptop's own speakers first
+fn sound_open_on(id: int, rate: int) -> &Speaker! {
+    let handle = dll.bytes(8)
+    let format = sound_format(rate)
+    let code = sound_card("waveOutOpen", [dll.address(handle), dll.u32(id), dll.address(format), 0, 0, 0])
+    dll.keep(handle, format)
+    sound_ok("waveOutOpen", code)?
+    &Speaker{rate: rate, handle: dll.get64(handle, 0), out: []}
+}
+
+impl Speaker {
+    fn write(mut self, pcm: [i16]) -> ! {                               // takes about as long as the sound. After an error it is closed
+        self.play(pcm) catch err {
+            self.abort()
+            fail "{err}"
+        }
+    }
+    fn play(mut self, pcm: [i16]) -> ! {
+        if self.handle == 0 { fail "this loudspeaker is closed" }
+        if len(pcm) == 0 { return }
+        let b = sound_buffer(2 * len(pcm))
+        for i, x in pcm { dll.put16(b.data, 2 * i, int(x)) }
+        sound_ok("waveOutPrepareHeader", sound_card("waveOutPrepareHeader", [self.handle, dll.address(b.head), 48]))?
+        push(self.out, b)
+        sound_ok("waveOutWrite", sound_card("waveOutWrite", [self.handle, dll.address(b.head), 48]))?
+        self.wait(SOUND_AHEAD)?
+    }
+
+    // Until not more than so many seconds are still to be played.
+    fn wait(mut self, left: float) -> ! {
+        let end = now() + self.left() + 2.0
+        while self.left() > left {
+            if now() > end { fail "the loudspeaker stands still" }
+            sleep(0.01)
+        }
+    }
+    fn left(mut self) -> float {
+        while len(self.out) > 0 && self.out[0].done() {
+            self.drop(self.out[0])
+            self.out = self.out[1..]
+        }
+        let mut n = 0
+        for b in self.out { n += len(b.data) / 2 }
+        float(n) / float(self.rate)
+    }
+    fn drop(self, b: &SoundBuffer) { if dll.i32(sound_card("waveOutUnprepareHeader", [self.handle, dll.address(b.head), 48])) != 0 { push(sound_stuck, b) } }
+
+    fn close(mut self) {                                                // after the last sound is out
+        if self.handle == 0 { return }
+        self.wait(0.0) catch err { print("voice:", err) }
+        self.abort()
+    }
+    fn abort(mut self) {                                                // silent at once
+        if self.handle == 0 { return }
+        sound_card("waveOutReset", [self.handle])
+        for b in self.out { self.drop(b) }
+        self.out = []
+        sound_card("waveOutClose", [self.handle])
+        self.handle = 0
+    }
+}
+
+// ---------- the wake word ----------
+
+// The same as Live of phone\train\wake.py and as the phone app: two models of openWakeWord make 96 numbers of every 80 ms, and a small network (wake.bin) looks at the last 16 times 96.
+// predict gives how sure it is, 0 to 1. After reset 0 until the old sound is out of the window.
+struct Wake { wait: int, mel: &model.Model, emb: &model.Model, sound: [f32], rows: [f32], last: [f32], mean: [f32], scale: [f32], w1: [f32], b1: [f32], w2: [f32], b2: f32 }
+
+fn new_wake() -> &Wake! {
+    let raw = os.readFile(home(`phone\assets\wake.bin`))?
+    if len(raw) < 8 || len(raw) % 4 != 0 || dll.get32(raw, 0) != 1536 { fail "wake.bin is damaged" }
+    let n = 1536
+    let h = dll.get32(raw, 4)
+    if h < 1 || h > 100000 || len(raw) != 4 * (2 + 2 * n + n * h + 2 * h + 2) { fail "wake.bin is damaged" }     // the last number is the threshold of the phone app
+    let mut f: [f32] = []
+    for i in 2..len(raw) / 4 { push(f, f32(dll.getF32(raw, 4 * i))) }
+    let mut rows: [f32] = []
+    for _ in 0..76 * 32 { push(rows, 1.0) }
+    let mut sound: [f32] = []
+    for _ in 0..480 + SOUND_BLOCK { push(sound, 0.0) }
+    &Wake{wait: 25, mel: model.open(home(`phone\assets\melspectrogram.onnx`), 1)?, emb: model.open(home(`phone\assets\embedding_model.onnx`), 1)?,
+        sound: sound, rows: rows, last: [], mean: f[..n], scale: f[n..2 * n], w1: f[2 * n..2 * n + n * h], b1: f[2 * n + n * h..2 * n + n * h + h], w2: f[2 * n + n * h + h..2 * n + n * h + 2 * h], b2: f[2 * n + n * h + 2 * h]}
+}
+
+impl Wake {
+    fn reset(mut self) { self.wait = max(self.wait, 16) }
+
+    fn predict(mut self, block: [i16]) -> float {
+        self.step(block) catch err {
+            print("wake word:", err)
+            0.0
+        }
+    }
+
+    fn step(mut self, block: [i16]) -> float! {
+        if len(block) != SOUND_BLOCK { fail "a block of {len(block)} instead of 1280" }
+        let mut sound = copy(self.sound[SOUND_BLOCK..])                  // the last 480, which the first model needs too
+        for x in block { push(sound, f32(x)) }
+        self.sound = sound
+        let new = self.mel.run(model.floats(sound, 1, len(sound)))?[0].f
+        if len(new) != 8 * 32 { fail "melspectrogram.onnx is another version" }
+        let mut rows = copy(self.rows[8 * 32..])
+        for x in new { push(rows, x / 10.0 + 2.0) }
+        self.rows = rows
+        let e = self.emb.run(model.floats(rows, 1, 76, 32, 1))?[0].f
+        if len(e) != 96 { fail "embedding_model.onnx is another version" }
+        let mut last: [f32] = if len(self.last) == 1536 { copy(self.last[96..]) } else { copy(self.last) }
+        for x in e { push(last, x) }
+        self.last = last
+        self.wait -= 1
+        if self.wait > 0 { return 0.0 }
+        let mut sums = copy(self.b1)
+        let h = len(sums)
+        for i, x in last {
+            let v = (x - self.mean[i]) / self.scale[i]
+            for k, w in self.w1[i * h..(i + 1) * h] { sums[k] += v * w }
+        }
+        let mut z = float(self.b2)
+        for k, s in sums { if s > 0.0 { z += float(s) * float(self.w2[k]) } }
+        1.0 / (1.0 + math.exp(-z))
+    }
+}
+
+// ---------- tests ----------
+
+// A sound card that is made up. The microphone fills a block each time that somebody looks for one; the loudspeaker is done with a piece when "real" time has passed.
+struct SoundFake { mics: [str], speakers: [str], calls: [str], heads: [int], given: int, most: int, opened: int, rate: int, played: [int], until: [float], broken: str, lock: &sync.Mutex }
+fn new_sound_fake(mics: [str], speakers: [str]) -> &SoundFake {
+    let f = &SoundFake{mics: mics, speakers: speakers, calls: [], heads: [], given: 0, most: 40, opened: -9, rate: 0, played: [], until: [], broken: "", lock: &sync.Mutex{}}
+    sound_card = fn(what: str, n: [int]) -> int {
+        f.lock.lock()
+        let r = f.answer(what, n)
+        f.lock.unlock()
+        r
+    }
+    f
+}
+impl SoundFake {
+    fn answer(mut self, what: str, n: [int]) -> int {
+        if what == self.broken { return 6 }
+        if len(self.calls) == 0 || self.calls[len(self.calls) - 1] != what { push(self.calls, what) }
+        match what {
+            "waveInGetNumDevs" => { return len(self.mics) },
+            "waveOutGetNumDevs" => { return len(self.speakers) },
+            "waveInGetDevCapsW" => { dll.poke(n[1] + 8, dll.wide(self.mics[n[0]])) },
+            "waveOutGetDevCapsW" => { dll.poke(n[1] + 8, dll.wide(self.speakers[n[0]])) },
+            "waveInOpen" | "waveOutOpen" => {
+                self.opened = dll.i32(n[1])
+                self.rate = dll.get32(dll.peek(n[2], 18), 4)
+                dll.poke(n[0], [byte(7)])
+                if what == "waveInOpen" { task.start(fn() { self.record(n[3]) }) }
+            },
+            "waveInAddBuffer" => { push(self.heads, n[1]) },
+            "waveOutWrite" => {
+                let h = dll.peek(n[1], 48)
+                let size = dll.get32(h, 8)
+                push(self.played, dll.get16(dll.peek(dll.get64(h, 0), 2), 0))
+                let mut from = now()
+                if len(self.until) > 0 { from = max(from, self.until[len(self.until) - 1]) }
+                push(self.until, from + float(size / 2) / float(self.rate))
+                let end = self.until[len(self.until) - 1]
+                task.start(fn() {
+                    sleep(end - now())
+                    dll.poke(n[1] + 24, [byte(1)])
+                })
+            },
+            _ => {},
+        }
+        0
+    }
+    // Block k holds k, k + 1, ... ; block 5 is one that was cut off.
+    fn record(mut self, event: int) {
+        while self.given < self.most {
+            self.lock.lock()
+            if len(self.heads) > 0 {
+                let h = self.heads[0]
+                self.heads = self.heads[1..]
+                let mut b: [byte] = []
+                for i in 0..SOUND_BLOCK { b = binary.littleEndian.appendUint16(b, u16(self.given + i)) }
+                dll.poke(dll.get64(dll.peek(h, 8), 0), b)
+                let size = dll.bytes(4)
+                dll.put32(size, 0, sound_cut(self.given == 5))
+                dll.poke(h + 12, size)
+                dll.poke(h + 24, [byte(3)])
+                self.given += 1
+                dll.of("kernel32.dll").call("SetEvent", event)
+            }
+            self.lock.unlock()
+            sleep(0.001)
+        }
+    }
+}
+fn sound_cut(yes: bool) -> int { if yes { 100 } else { 2 * SOUND_BLOCK } }
+
+test "sound: which microphone and loudspeaker" {
+    let nortec = "Microphone (Nor-Tec streaming m"
+    let array = "Microphone Array (Realtek(R) Au"
+    let mapper = "Microsoft Sound Mapper - Input"
+    let pick = fn(names: [str], want: str) -> str {
+        let mut all: [SoundDevice] = []
+        for i, n in names { push(all, SoundDevice{id: i - 1, name: n}) }
+        let p = sound_pick_mic(all, want)
+        "{p.id} {p.name} {p.gain}"
+    }
+    assert pick([mapper, array, nortec], "") == "1 " + nortec + " 25"
+    assert pick([mapper, nortec, array], "") == "0 " + nortec + " 25"
+    assert pick([mapper, array], "") == "0 " + array + " 1"
+    assert pick([mapper, "Steam Streaming Microphone", "Stereo Mix (Realtek)", array], "") == "2 " + array + " 1"
+    assert pick([mapper, array, nortec], "ARRAY") == "0 " + array + " 25"      // as in Python: what was asked for gets the gain of an external one
+    assert pick([mapper, array, nortec], "1") == "0 " + array + " 25"
+    assert pick([mapper, array, nortec], "headset") == "1 " + nortec + " 25"   // not there: choose
+    assert pick([mapper], "") == "-1 default input 1" && pick([], "") == "-1 default input 1"
+    let real = sound_card
+    let f = new_sound_fake([], ["Headphones (WH-XB910N)", "Speakers (Realtek(R) Audio)"])
+    assert sound_pick_speaker() == 1
+    f.speakers = ["Headphones (WH-XB910N)", "My Speakers (Realtek)"]
+    assert sound_pick_speaker() == -1
+    sound_card = real
+    assert equal([sound_louder(100, 25.0), sound_louder(-2000, 25.0), sound_louder(2000, 25.0), sound_louder(-3, 1.5)], [i16(2500), i16(-32768), i16(32767), i16(-4)])
+}
+
+test "sound: a microphone" {
+    let real = sound_card
+    let was = speaker_mic
+    let f = new_sound_fake(["Microphone Array (Realtek(R) Au", "Microphone (Nor-Tec streaming m"], [])
+    let mut heard = 0
+    let mut m = sound_open_mic("", fn(x: [i16]) { heard += 1 })?
+    assert f.opened == 1 && f.rate == 16000 && m.gain == 25.0 && m.handle == 7 && speaker_mic == "Microphone (Nor-Tec streaming m" && sound_mic_count() == 2
+    for k in 0..40 {                                                    // more blocks than buffers: they go round, in order
+        if k == 5 { continue }
+        let x = m.blocks.wait(3.0)?
+        assert len(x) == 1280 && int(x[0]) == 25 * k && int(x[1000]) == min(32767, 25 * (k + 1000))
+    }
+    m.close()
+    assert heard == 39 && m.blocks.size() == 0 && len(m.ring) == 0 && len(sound_stuck) == 0
+    assert equal(f.calls[len(f.calls) - 3..], ["waveInReset", "waveInUnprepareHeader", "waveInClose"])
+    for what in ["waveInOpen", "waveInStart", "waveInAddBuffer"] {
+        f.broken = what
+        let _, err = sound_open_mic("", fn(x: [i16]) { })
+        assert err != nil
+    }
+    f.broken = ""
+    f.given = 0
+    f.most = 300
+    m = sound_open_mic("", fn(x: [i16]) { })?
+    while f.given < 300 { sleep(0.01) }
+    sleep(0.1)
+    m.close()
+    assert m.blocks.size() == SOUND_KEEP                                // nobody takes them when only heard is used: they may not pile up
+    f.given = 0
+    f.most = 40
+    m = sound_open_mic("array", fn(x: [i16]) { })?
+    m.blocks.wait(3.0)?
+    f.lock.lock()
+    f.broken = "waveInAddBuffer"                                        // pulled out: it ends by itself, and closing does not hang
+    f.lock.unlock()
+    assert m.ended.wait(3.0)
+    m.close()
+    sound_card = real
+    speaker_mic = was
+}
+
+test "sound: a loudspeaker" {
+    let real = sound_card
+    let f = new_sound_fake([], ["Speakers (Realtek(R) Audio)"])
+    let mut s = sound_open_speaker(22050)?
+    assert f.opened == 0 && f.rate == 22050
+    let t = now()
+    for k in 0..6 { s.write(slices.repeat([i16(k + 1)], 2205))? }       // .6 s of sound: about .35 s, the rest waits in Windows
+    let took = now() - t
+    assert took > 0.25 && took < 0.6
+    s.close()
+    assert now() - t > 0.59 && equal(f.played, [1, 2, 3, 4, 5, 6]) && f.calls[len(f.calls) - 1] == "waveOutClose"
+    let mut late = false
+    s.write([i16(1)]) catch { late = true }
+    assert late
+    s = sound_open_speaker(22050)?
+    s.write(slices.repeat([i16(9)], 4410))?
+    let from = now()
+    s.abort()
+    s.abort()
+    assert now() - from < 0.1 && s.handle == 0
+    s = sound_open_speaker(22050)?
+    s.write(slices.repeat([i16(9)], 100))?
+    f.broken = "waveOutWrite"                                           // the loudspeaker is gone: let go of it, or Windows writes in memory that is no longer ours
+    late = false
+    s.write([i16(1)]) catch { late = true }
+    assert late && s.handle == 0 && len(s.out) == 0 && f.calls[len(f.calls) - 1] == "waveOutClose"
+    sound_card = real
+}
+
+test "sound: the wake word stays silent" {
+    let mut w = new_wake()?
+    for k in 0..40 {
+        if k == 30 { w.reset() }
+        let p = w.predict(slices.repeat([i16(0)], SOUND_BLOCK))
+        assert p >= 0.0 && p < 0.3 && (p == 0.0) == (k < 24 || k >= 30)
+    }
+    assert w.predict([]) == 0.0
+}

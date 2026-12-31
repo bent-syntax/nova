@@ -1,0 +1,457 @@
+// The test screen of Nova's recognition: what the camera sees, the scores, and the final decision. Its own process: nova.exe testscreen.
+// Shows only what sight.ratel sends (JSON lines on stdin), keeps nothing. Buttons and sliders go back as JSON lines on stdout; new limits count only after the PIN.
+use "./base.ratel"
+use "./overlay.ratel"
+use "bufio"
+use "camera"
+use "dll"
+use "encoding/base64"
+use "json"
+use "math"
+use "os"
+use "runtime"
+use "slices"
+use "strings"
+use "task"
+
+// Colours as Windows wants them: blue, green, red.
+let TESTSCREEN_BACK = 0x0e0d0b
+let TESTSCREEN_CARD = 0x1b1916
+let TESTSCREEN_TEXT = 0xfbf8ee
+let TESTSCREEN_SOFT = 0x93908d
+let TESTSCREEN_GOOD = 0x80de4a
+let TESTSCREEN_BAD = 0x8571fb
+let TESTSCREEN_WAIT = 0x24bffb
+let TESTSCREEN_KNOB = 0x36322c
+
+struct TestSlider { key: str, text: str, low: float, high: float }
+let TESTSCREEN_SLIDERS = [
+    TestSlider{key: "same", text: "Gezicht: minstens", low: 0.35, high: 0.8}, TestSlider{key: "live", text: "Echt gezicht: minstens", low: 0.1, high: 0.9},
+    TestSlider{key: "lips", text: "Mond bij stem: minstens", low: -0.5, high: 2.0}, TestSlider{key: "ripple", text: "Strepen van een scherm: hoogstens", low: 1.0, high: 1.6},
+]
+struct TestButton { kind: str, text: str }
+let TESTSCREEN_BUTTONS = [TestButton{kind: "echt", text: "Test mijn echte gezicht"}, TestButton{kind: "foto", text: "Test een foto"}, TestButton{kind: "video", text: "Test een video"}]
+
+struct TestLine { name: str, value: str, color: int }
+struct TestLines { rows: [TestLine], end: str, color: int, why: str }
+
+fn testscreen_ok(b: bool) -> int { if b { TESTSCREEN_GOOD } else { TESTSCREEN_BAD } }
+fn testscreen_num(x: &json.Value) -> str { if x.kind() != "number" { "–" } else { strings.replaceAll("{x.float():.2}", ".", ",") } }
+// What one message says.
+fn testscreen_lines(m: &json.Value) -> TestLines {
+    let t = m.at("limits")
+    let none = fn(k: str) -> bool { m.at(k).kind() == "null" }
+    let line = fn(name: str, value: str, soft: bool, color: int) -> TestLine { TestLine{name: name, value: value, color: testscreen_if(soft, TESTSCREEN_SOFT, color)} }
+    let box = m.has("box")
+    let known = m.at("known").bool()
+    let fresh = !none("ago") && m.at("ago").float() < 30.0
+    let live = m.at("live")
+    let device = m.at("device").int() >= 2
+    let most: float = if t.has("ripple") { t.at("ripple").float() } else { 9.0 }
+    let limit: float = if m.at("limit").float() == 0.0 { 9.0 } else { m.at("limit").float() }
+    let face: str = if !known { "nog niet geleerd" } else if !box { "niemand in beeld" } else { testscreen_num(m.at("face")) }
+    let turned: str = if none("yaw") { "–" } else { "{m.at("yaw").float():.0}° / {m.at("pitch").float():.0}°" }
+    let proof: str = if !box { "–" } else if live.kind() == "null" { "nog te bewijzen met een beweging" } else if live.bool() { "bewezen" } else { "nee: " + m.at("fake").str() }
+    let proof_color: int = if !box { TESTSCREEN_SOFT } else if live.kind() == "null" { TESTSCREEN_WAIT } else { testscreen_ok(live.bool()) }
+    let no_voice = !fresh || none("voice")
+    let voice: str = if no_voice { "nog niets gezegd" } else if m.at("voice").float() == -1.0 { "te kort" } else { "{testscreen_num(m.at("voice"))} (grens {testscreen_num(m.at("limit"))})" }
+    let from: str = if !fresh { "–" } else if none("real") { "niet gemeten op deze microfoon" } else if m.at("real").bool() { "een mens" } else { "een luidspreker" }
+    let lips: str = if fresh { testscreen_num(m.at("lips")) } else { "–" }
+    let device_text: str = if !box { "–" } else if device { "ja" } else { "nee" }
+    let rows = [
+        line("Gezicht van jou", face, none("face") || !known, testscreen_ok(m.at("same").bool())),
+        line("Lijkt op echte huid", testscreen_num(m.at("skin")), none("skin"), testscreen_ok(m.at("skin").float() >= t.at("live").float())),
+        line("Strepen van een scherm", testscreen_num(m.at("ripple")), none("ripple"), testscreen_ok(m.at("ripple").float() <= most)),
+        line("Scherm of toestel rond het gezicht", device_text, !box, testscreen_ok(!device)),
+        line("Hoofd draait / knikt", turned, false, TESTSCREEN_TEXT),
+        line("Ogen / mond open", "{testscreen_num(m.at("eye"))} / {testscreen_num(m.at("mouth"))}", false, TESTSCREEN_TEXT),
+        line("Echt, levend gezicht", proof, false, proof_color),
+        line("Stem van jou", voice, no_voice, testscreen_ok(m.at("voice").float() >= limit)),
+        line("Geluid komt van", from, !fresh || none("real"), testscreen_ok(m.at("real").bool())),
+        line("Mond beweegt mee met de stem", lips, !fresh || none("lips"), testscreen_ok(m.at("lips").float() >= t.at("lips").float())),
+    ]
+    let d: str = if fresh { m.at("decision").str() } else { "" }
+    let color: int = if d == "" { TESTSCREEN_SOFT } else if strings.hasPrefix(d, "gehoorzaamt") { TESTSCREEN_GOOD } else if strings.hasPrefix(d, "vraagt") || strings.hasPrefix(d, "te kort") { TESTSCREEN_WAIT } else { TESTSCREEN_BAD }
+    let why: str = if fresh { m.at("why").str() } else { "" }
+    TestLines{rows: rows, end: if_empty(d, "zeg iets tegen Nova"), color: color, why: why}
+}
+fn testscreen_if(a: bool, b: int, c: int) -> int { if a { b } else { c } }
+
+// Where everything is. The window has one size.
+let TESTSCREEN_W = 1166
+let TESTSCREEN_H = 676
+let TESTSCREEN_RIGHT = 680       // the left side of the right half; it is 466 wide
+
+struct TestText { text: str, color: int }
+struct TestScreen {
+    send: fn(&json.Value), dc: int, bmp: int, bits: int, fonts: {int: int},
+    pic: &camera.Picture, box: Area, box_color: int,      // the picture as it is shown, already like a mirror
+    lines: TestLines, result: TestText, busy: float,      // the buttons do nothing until then
+    values: {str: float}, set: bool,
+    at: int, drag: int, down: int,                        // which thing has the keys (0 to 2 the buttons, 3 to 6 the sliders, 7 saving; -1 nothing), which slider moves, which button is pressed
+}
+
+fn new_testscreen(send: fn(&json.Value)) -> &TestScreen! {
+    let g = dll.of("gdi32.dll")
+    let dc = g.call("CreateCompatibleDC", nil)
+    let bits = dll.bytes(8)
+    let bmp = g.call("CreateDIBSection", nil, overlay_head(TESTSCREEN_W, TESTSCREEN_H), 0, bits, nil, 0)
+    if dc == 0 || bmp == 0 { fail "no bitmap" }
+    g.call("SelectObject", dc, bmp)
+    g.call("SetBkMode", dc, 1)
+    let mut fonts: {int: int} = {}
+    for size in [9, 10, 11, 17] { fonts[size] = g.call("CreateFontW", -int(math.round(float(size) * 96.0 / 72.0)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI") }
+    let mut values: {str: float} = {}
+    for s in TESTSCREEN_SLIDERS { values[s.key] = s.low }
+    let first = TestText{text: "Kies een test. Bij foto en video hou je de telefoon of het blad voor de camera, en ga je zelf uit beeld.", color: TESTSCREEN_SOFT}
+    &TestScreen{send: send, dc: dc, bmp: bmp, bits: dll.get64(bits, 0), fonts: fonts, pic: nil, box: Area{left: 0, top: 0, right: 0, bottom: 0}, box_color: 0, lines: testscreen_lines(json.object()), result: first, busy: 0.0, values: values, set: false, at: -1, drag: -1, down: -1}
+}
+
+fn testscreen_rect(a: Area) -> [byte] {
+    let r = dll.bytes(16)
+    dll.put32(r, 0, a.left)
+    dll.put32(r, 4, a.top)
+    dll.put32(r, 8, a.right)
+    dll.put32(r, 12, a.bottom)
+    r
+}
+fn testscreen_area(x: int, y: int, w: int, h: int) -> Area { Area{left: x, top: y, right: x + w, bottom: y + h} }
+// Where thing number i is.
+fn testscreen_place(i: int) -> Area {
+    match i {
+        0 => testscreen_area(20, 535, 190, 38),
+        1 => testscreen_area(218, 535, 122, 38),
+        2 => testscreen_area(348, 535, 130, 38),
+        7 => testscreen_area(TESTSCREEN_RIGHT, 618, 290, 38),
+        _ => testscreen_area(TESTSCREEN_W - 190, 466 + (i - 3) * 36 + 16, 170, 16),
+    }
+}
+fn testscreen_hit(x: int, y: int) -> int {
+    for i in 0..8 {
+        let a = testscreen_place(i)
+        if x >= a.left && x < a.right && y >= a.top && y < a.bottom { return i }
+    }
+    -1
+}
+
+impl TestScreen {
+    fn fill(self, a: Area, color: int) {
+        let g = dll.of("gdi32.dll")
+        let brush = g.call("CreateSolidBrush", color)
+        dll.of("user32.dll").call("FillRect", self.dc, testscreen_rect(a), brush)
+        g.call("DeleteObject", brush)
+    }
+    // how: 0x10 more lines, 0x25 in the middle of one line
+    fn write(self, text: str, size: int, color: int, a: Area, how: int) {
+        if text == "" { return }
+        let g = dll.of("gdi32.dll")
+        g.call("SelectObject", self.dc, self.fonts[size])
+        g.call("SetTextColor", self.dc, color)
+        dll.of("user32.dll").call("DrawTextW", self.dc, text, -1, testscreen_rect(a), how | 0x800)       // & is only a letter
+    }
+    fn outline(self, a: Area, color: int, wide: int, round: int) {
+        let g = dll.of("gdi32.dll")
+        let pen = g.call("CreatePen", 6, wide, color)       // PS_INSIDEFRAME
+        let old = g.call("SelectObject", self.dc, pen)
+        let brush = g.call("SelectObject", self.dc, g.call("GetStockObject", 5))
+        g.call("RoundRect", self.dc, a.left, a.top, a.right, a.bottom, round, round)
+        g.call("SelectObject", self.dc, brush)
+        g.call("SelectObject", self.dc, old)
+        g.call("DeleteObject", pen)
+    }
+    fn button(self, i: int, text: str, back: int, color: int) {
+        let a = testscreen_place(i)
+        self.fill(a, back)
+        self.write(text, 11, color, a, 0x25)
+        if self.at == i { self.outline(a, TESTSCREEN_SOFT, 1, 0) }
+    }
+    // The whole window, in memory.
+    fn draw(self) {
+        self.fill(testscreen_area(0, 0, TESTSCREEN_W, TESTSCREEN_H), TESTSCREEN_BACK)
+        self.fill(testscreen_area(20, 20, 640, 480), TESTSCREEN_CARD)
+        if self.pic != nil {
+            let p = self.pic
+            let x = 20 + (640 - p.w) / 2
+            let y = 20 + (480 - p.h) / 2
+            let mut px = slices.repeat([byte(0)], p.w * p.h * 4)
+            for i in 0..p.w * p.h {
+                px[i * 4] = p.pix[i * 3 + 2]
+                px[i * 4 + 1] = p.pix[i * 3 + 1]
+                px[i * 4 + 2] = p.pix[i * 3]
+            }
+            dll.of("gdi32.dll").call("SetDIBitsToDevice", self.dc, x, y, p.w, p.h, 0, 0, 0, p.h, px, overlay_head(p.w, p.h), 0)
+            if self.box.right > self.box.left {
+                let g = dll.of("gdi32.dll")
+                let b = self.box
+                let kept = g.call("SaveDC", self.dc)
+                g.call("IntersectClipRect", self.dc, x, y, x + p.w, y + p.h)
+                self.outline(Area{left: x + b.left, top: y + b.top, right: x + b.right, bottom: y + b.bottom}, self.box_color, 3, 24)
+                g.call("RestoreDC", self.dc, kept)
+            }
+        }
+        self.write("De beelden blijven op deze pc en worden niet bewaard.", 9, TESTSCREEN_SOFT, testscreen_area(20, 508, 640, 20), 0)
+        for i, b in TESTSCREEN_BUTTONS { self.button(i, b.text, TESTSCREEN_CARD, testscreen_if(now() < self.busy, TESTSCREEN_SOFT, testscreen_if(self.down == i, TESTSCREEN_WAIT, TESTSCREEN_TEXT))) }
+        self.write(self.result.text, 11, self.result.color, testscreen_area(20, 584, 640, 82), 0x10)
+        let x = TESTSCREEN_RIGHT
+        self.write("Beslissing", 10, TESTSCREEN_SOFT, testscreen_area(x, 20, 466, 20), 0)
+        self.write(testscreen_first(self.lines.end), 17, self.lines.color, testscreen_area(x, 38, 400, 62), 0x10)
+        self.write(self.lines.why, 10, TESTSCREEN_SOFT, testscreen_area(x, 101, 400, 36), 0x10)
+        self.fill(testscreen_area(x, 142, 466, 288), TESTSCREEN_CARD)
+        for i, l in self.lines.rows {
+            self.write(l.name, 10, TESTSCREEN_SOFT, testscreen_area(x + 14, 154 + i * 27, 220, 20), 0)
+            self.write(l.value, 10, l.color, testscreen_area(x + 244, 154 + i * 27, 216, 20), 0)
+        }
+        self.write("Grenzen", 10, TESTSCREEN_SOFT, testscreen_area(x, 440, 466, 20), 0)
+        for i, s in TESTSCREEN_SLIDERS {
+            let a = testscreen_place(3 + i)
+            self.write(s.text, 10, TESTSCREEN_TEXT, testscreen_area(x, a.top - 2, 270, 20), 0)
+            self.fill(a, TESTSCREEN_CARD)
+            let v = self.values[s.key]
+            let knob = testscreen_area(a.left + int(math.round((v - s.low) / (s.high - s.low) * 140.0)), a.top, 30, 16)
+            self.fill(knob, TESTSCREEN_KNOB)
+            self.write("{v:.2}", 10, TESTSCREEN_TEXT, testscreen_area(knob.left - 10, a.top - 18, 50, 18), 0x25)
+            if self.at == 3 + i { self.outline(a, TESTSCREEN_SOFT, 1, 0) }
+        }
+        self.button(7, "Bewaar grenzen (vraagt je pincode)", TESTSCREEN_TEXT, 0)
+        dll.of("gdi32.dll").call("GdiFlush")
+    }
+    fn press(mut self, i: int) {
+        if i == 7 {
+            let v = json.object()
+            for s in TESTSCREEN_SLIDERS { v.set(s.key, self.values[s.key]) }
+            (self.send)(json.object().set("set", v))
+        } else if i >= 0 && i < 3 && now() >= self.busy {
+            let kind = TESTSCREEN_BUTTONS[i].kind
+            let text: str = if kind == "echt" { "Volg wat Nova vraagt." } else { "Hou nu de {kind} voor de camera." }
+            self.result = TestText{text: text, color: TESTSCREEN_WAIT}
+            self.busy = now() + 60.0
+            (self.send)(json.object().set("try", kind))
+        }
+    }
+    fn slide(mut self, i: int, v: float) {
+        let s = TESTSCREEN_SLIDERS[i]
+        self.values[s.key] = min(max(math.round(v * 100.0) / 100.0, s.low), s.high)
+    }
+    fn slide_to(mut self, i: int, x: int) {
+        let s = TESTSCREEN_SLIDERS[i]
+        self.slide(i, s.low + float(x - testscreen_place(3 + i).left - 15) / 140.0 * (s.high - s.low))
+    }
+    // Tab goes on, the space bar presses, the arrows move a slider.
+    fn key(mut self, k: int, back: bool) {
+        if k == 9 { self.at = if back { (max(self.at, 0) + 7) % 8 } else { (self.at + 1) % 8 } }
+        else if k == 32 { self.press(self.at) }
+        else if self.at >= 3 && self.at < 7 && k >= 37 && k <= 40 {
+            let step: float = if k == 37 || k == 38 { -0.01 } else { 0.01 }
+            self.slide(self.at - 3, self.values[TESTSCREEN_SLIDERS[self.at - 3].key] + step)
+        }
+    }
+    fn update(mut self, m: &json.Value) {
+        if m.has("result") {
+            let passed = m.at("passed")
+            if passed.kind() != "bool" { self.result = TestText{text: m.at("result").str(), color: TESTSCREEN_SOFT} }
+            else if passed.bool() { self.result = TestText{text: "Geslaagd. " + m.at("result").str(), color: TESTSCREEN_GOOD} }
+            else { self.result = TestText{text: "Mislukt. " + m.at("result").str(), color: TESTSCREEN_BAD} }
+            self.busy = 0.0
+            return
+        }
+        if m.has("saved") {
+            let ok = m.at("saved").bool()
+            let text: str = if ok { "De grenzen zijn bewaard." } else { "Niet bewaard." }
+            self.result = TestText{text: text, color: testscreen_ok(ok)}
+            self.set = false
+        }
+        if !self.set && len(m.at("limits").keys()) > 0 {
+            self.set = true
+            for i, s in TESTSCREEN_SLIDERS { if m.at("limits").has(s.key) { self.slide(i, m.at("limits").at(s.key).float()) } }
+        }
+        if !m.has("jpeg") { return }
+        self.lines = testscreen_lines(m)
+        let raw = base64.stdEncoding.decodeString(m.at("jpeg").str()) catch { return }
+        let mut p = camera.decode(raw) catch { return }
+        let wide = p.w
+        let k = min(min(640.0 / float(p.w), 480.0 / float(p.h)), 1.0)
+        if k < 1.0 { p = p.size(int(math.round(float(p.w) * k)), int(math.round(float(p.h) * k))) }
+        self.pic = p.mirror()
+        self.box = Area{left: 0, top: 0, right: 0, bottom: 0}
+        if m.has("box") {
+            let b = map(m.at("box").items(), fn(x: &json.Value) -> float { x.float() })
+            if len(b) != 4 { return }
+            self.box = Area{left: int((float(wide) - b[0] - b[2]) * k), top: int(b[1] * k), right: int((float(wide) - b[0]) * k) + 1, bottom: int((b[1] + b[3]) * k) + 1}
+            let live = m.at("live")
+            self.box_color = if m.at("same").bool() && live.bool() { TESTSCREEN_GOOD } else if live.kind() == "bool" && !live.bool() { TESTSCREEN_BAD } else { TESTSCREEN_WAIT }
+        }
+    }
+}
+fn testscreen_first(t: str) -> str { strings.toUpper(t[..1]) + t[1..] }
+
+// What came in on stdin: only the newest picture counts. False when Nova stopped.
+fn testscreen_tick(s: &TestScreen, q: &task.Queue<str>) -> bool {
+    let mut last: &json.Value = nil
+    while q.size() > 0 {
+        let line = q.take() catch { break }
+        if line == "" { return false }
+        let m = json.parse(line) catch { continue }
+        if m.has("jpeg") { last = m } else { s.update(m) }
+    }
+    if last != nil { s.update(last) }
+    true
+}
+
+let mut testscreen_show = 5       // a test makes it 0: hidden
+fn testscreen_main() -> ! {
+    runtime.lockOSThread()       // a window belongs to one thread
+    let none: [str] = []
+    let q = task.newQueue(none)
+    task.start(fn() {
+        let r = bufio.newReader(os.stdin)
+        while true {
+            let line = r.readString(10) catch { break }
+            q.put(line)
+        }
+        q.put("")
+    })
+    let s = new_testscreen(fn(m: &json.Value) { print(m.text()) })?
+    let u = dll.of("user32.dll")
+    let mut drawn = 0.0
+    let paint = fn(h: int) {
+        s.draw()
+        u.call("InvalidateRect", h, nil, false)
+    }
+    let near = fn(l: int, a: int) -> int { (l >> a & 0xFFFF ^ 0x8000) - 0x8000 }       // 16 bits, also below 0
+    let handle = dll.callback(4, fn(p: [int]) -> int {
+        let h = p[0]
+        match p[1] {
+            0x0F => {                                    // WM_PAINT
+                let ps = dll.bytes(72)
+                let dc = u.call("BeginPaint", h, ps)
+                dll.of("gdi32.dll").call("BitBlt", dc, 0, 0, TESTSCREEN_W, TESTSCREEN_H, s.dc, 0, 0, 0xCC0020)
+                u.call("EndPaint", h, ps)
+                return 0
+            },
+            0x14 => { return 1 },                        // WM_ERASEBKGND: everything is painted anyway
+            0x113 => {                                   // WM_TIMER
+                let fresh = q.size() > 0
+                if !testscreen_tick(s, q) { u.call("DestroyWindow", h) }
+                else if fresh || now() - drawn > 0.5 {
+                    drawn = now()
+                    paint(h)
+                }
+                return 0
+            },
+            0x201 => {                                   // the left button goes down
+                let i = testscreen_hit(near(p[3], 0), near(p[3], 16))
+                s.at = i
+                u.call("SetCapture", h)
+                if i >= 3 && i < 7 {
+                    s.drag = i - 3
+                    s.slide_to(s.drag, near(p[3], 0))
+                } else { s.down = i }
+                paint(h)
+                return 0
+            },
+            0x200 => {                                   // the mouse moves
+                if s.drag >= 0 {
+                    s.slide_to(s.drag, near(p[3], 0))
+                    paint(h)
+                }
+                return 0
+            },
+            0x202 => {                                   // and up again: a button counts when the mouse is still on it
+                u.call("ReleaseCapture")
+                let i = s.down
+                s.down = -1
+                s.drag = -1
+                if i >= 0 && testscreen_hit(near(p[3], 0), near(p[3], 16)) == i { s.press(i) }
+                paint(h)
+                return 0
+            },
+            0x100 => {                                   // WM_KEYDOWN
+                s.key(p[2], u.call("GetKeyState", 0x10) & 0x8000 != 0)
+                paint(h)
+                return 0
+            },
+            0x02 => {                                    // WM_DESTROY
+                u.call("PostQuitMessage", 0)
+                return 0
+            },
+            _ => { return u.call("DefWindowProcW", h, p[1], p[2], p[3]) },
+        }
+    })
+    // WNDCLASSW: style 0, handler 8, extra 16 and 20, instance 24, icon 32, cursor 40, brush 48, menu 56, name 64
+    let name = dll.wide("NovaTestScreen")
+    let c = dll.bytes(72)
+    dll.put64(c, 8, handle)
+    dll.put64(c, 24, dll.of("kernel32.dll").call("GetModuleHandleW", nil))
+    dll.put64(c, 40, u.call("LoadCursorW", nil, 32512))
+    dll.put64(c, 64, dll.address(name))
+    u.try("RegisterClassW", c)?
+    dll.keep(name)
+    let style = 0xCA0000                                 // caption, menu and minimize; one size
+    let r = testscreen_rect(testscreen_area(0, 0, TESTSCREEN_W, TESTSCREEN_H))
+    u.call("AdjustWindowRectEx", r, style, false, 0)
+    s.draw()
+    let h = u.try("CreateWindowExW", 0, "NovaTestScreen", "Nova: herkenning testen", style, 0x80000000, 0x80000000, dll.get32(r, 8) - dll.get32(r, 0), dll.get32(r, 12) - dll.get32(r, 4), nil, nil, nil, nil)?
+    u.call("ShowWindow", h, testscreen_show)
+    u.call("ShowWindow", h, testscreen_show)                           // Windows does something else with the first one when who started this asked for a hidden window
+    u.call("SetTimer", h, 1, 40, nil)
+    let msg = dll.bytes(48)
+    while dll.i32(u.call("GetMessageW", msg, nil, 0, 0)) > 0 {
+        u.call("TranslateMessage", msg)
+        u.call("DispatchMessageW", msg)
+    }
+}
+
+// ---------- tests: only in memory, no window ----------
+
+fn testscreen_example() -> &json.Value! { json.parse(`{"known": true, "limits": {"same": 0.5, "live": 0.35, "lips": 0.3, "ripple": 1.2}, "box": [1, 1, 9, 9], "face": 0.7, "same": true, "skin": 0.1, "ripple": 1.05, "device": 2, "live": false, "fake": "scherm", "yaw": 1, "pitch": 2, "eye": 0.3, "mouth": 0.02}`)? }
+
+test "testscreen: the lines" {
+    let m = testscreen_example()?
+    let a = testscreen_lines(m)
+    assert a.rows[0].color == TESTSCREEN_GOOD && a.rows[1].color == TESTSCREEN_BAD && a.rows[3].value == "ja" && a.rows[6].value == "nee: scherm" && a.end == "zeg iets tegen Nova"
+    assert a.rows[0].value == "0,70" && a.rows[4].value == "1° / 2°" && a.rows[5].value == "0,30 / 0,02"
+    m.set("live", true).set("voice", 0.3).set("limit", 0.5).set("real", true).set("lips", 1.2).set("decision", "gehoorzaamt, vraagt bevestiging bij risico").set("why", "").set("ago", 1)
+    let b = testscreen_lines(m)
+    assert b.rows[7].color == TESTSCREEN_BAD && b.rows[9].color == TESTSCREEN_GOOD && b.color == TESTSCREEN_GOOD && b.rows[7].value == "0,30 (grens 0,50)"
+    assert len(testscreen_lines(json.object()).rows) == len(b.rows)
+}
+
+test "testscreen: buttons, sliders and the drawing" {
+    let mut sent: [str] = []
+    let s = new_testscreen(fn(m: &json.Value) { push(sent, m.text()) })?
+    let grey = &camera.Picture{W: 640, H: 480, Pix: slices.repeat([byte(68)], 640 * 480 * 3)}
+    let m = testscreen_example()?
+    s.update(m.set("box", [100, 100, 90, 90]).set("jpeg", base64.stdEncoding.encodeToString(grey.jpeg())))
+    let hit = testscreen_place(1)
+    s.press(testscreen_hit(hit.left + 5, hit.top + 5))
+    s.press(0)       // busy: nothing
+    assert len(sent) == 1 && sent[0] == `{"try":"foto"}` && s.result.text == "Hou nu de foto voor de camera."
+    s.update(json.object().set("result", "x").set("passed", true))
+    assert s.result.text == "Geslaagd. x" && s.busy == 0.0
+    s.key(9, false)
+    s.press(7)
+    assert sent[1] == `{"set":{"lips":0.3,"live":0.35,"ripple":1.2,"same":0.5}}`
+    s.at = 3
+    s.key(39, false)
+    s.slide_to(1, 5000)
+    s.slide_to(2, -5000)
+    assert s.values["same"] == 0.51 && s.values["live"] == 0.9 && s.values["lips"] == -0.5
+    s.draw()
+    let at = fn(x: int, y: int) -> int { dll.get32(dll.peek(s.bits + (y * TESTSCREEN_W + x) * 4, 4), 0) & 0xFFFFFF }
+    assert at(5, 5) == 0x0b0d0e && abs((at(300, 300) & 255) - 68) <= 2       // the back, the picture
+    let left = 20 + 640 - 100 - 90                                           // like a mirror
+    assert at(left + 1, 20 + 145) == 0xfb7185 && at(left + 45, 20 + 101) == 0xfb7185 && at(20 + 101, 20 + 145) != 0xfb7185
+    let place = testscreen_place(7)
+    assert at(place.left + 3, place.top + 3) == 0xeef8fb
+}
+
+test "testscreen: what comes in" {
+    let s = new_testscreen(fn(m: &json.Value) { })?
+    let none: [str] = []
+    let q = task.newQueue(none)
+    q.put("nonsense\n")
+    q.put(`{"saved": true, "limits": {"same": 0.6}}` + "\n")
+    assert testscreen_tick(s, q) && s.result.text == "De grenzen zijn bewaard." && s.values["same"] == 0.6
+    q.put("")
+    assert !testscreen_tick(s, q)
+}

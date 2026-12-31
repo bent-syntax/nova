@@ -1,0 +1,158 @@
+// The microphone loop itself, with a pretend microphone, ears, voice check and phone. From loop() in test_voice_gate.py.
+use "./gate.ratel"
+
+struct Play {
+    texts: [str],           // what the large model writes, one for each time it is asked
+    who: [Ruling],          // whose voice, one for each check
+    plan: [int],            // the microphone; then silence
+    asked: bool,            // Nova just asked something
+    talking: bool,          // and still reads it aloud
+    heard: str,             // what the small model hears
+    tap: str,               // yes or no on the phone, after 30 blocks
+    tap_id: str,
+    question: bool,
+    music: bool,
+    same: bool,             // the large model writes the same again while somebody still talks
+}
+fn new_play(texts: [str], who: [Ruling]) -> Play {
+    let mut plan: [int] = times(30, 0)
+    for i in 0..6 { plan = slices.concat(plan, times(12, 1), times(48, 0)) }
+    Play{texts: texts, who: who, plan: plan, asked: true, talking: true, heard: "", tap: "", tap_id: "5", question: true, music: false, same: false}
+}
+
+struct Result { yes: [bool], log: [str] }
+
+fn play(p: Play, seconds: float) -> Result {
+    let d = fresh_desk()
+    player.echo = []           // what the case before this one learned
+    player.ratio = []
+    let none: [&json.Value] = []
+    eyes = new_sight(face_look, face_look_away)
+    eyes.ready = true
+    speaker_me = &Voice{strict: 0.5}
+    speaker_broken = false
+    fake_texts = copy(p.texts)
+    fake_who = copy(p.who)
+    fake_heard = p.heard
+    fake_same = p.same
+    fake_music = if_int(p.music, 1, 0)
+    fake_wake = 0.0
+    noise = 5.0
+    gain = 1.0
+    last_audio = now() + 1000.0
+    let nova = &Nova{desk: d, stt: &Ears{beam: 5, known: fn(x: str) -> bool { false }}, wake: &Wake{wait: 0}, tv: new_reel(fn(x: str) { }, fn() -> bool { false }, fn() -> bool { true }), ear: Ear{mic: &Mic{blocks: mic_blocks, name: "m", gain: 1.0}, phone: false, count: 1},
+        asks: task.newQueue(none), tap: nil, asking: nil, ring: [], n: 0, onset: -1, calm: 9, last_check: 0.0, checked: now(), roomed: now() + 1000.0, told: 0.0}
+    let job = new_job("buy", nil)
+    if p.asked {
+        job.question = p.question
+        d.job = job
+        d.asked = true
+        d.last = "Mag ik dit?"
+        d.qid = &Why{text: "5"}
+    }
+    fake_talk = if_int(p.talking, 2205 * 3000, 0)
+    if p.talking { player.say("mag ik dit uitvoeren: winget install spacedesk? volgens mij is dat om: het pakket installeren", false) }
+    while p.talking && len(player.out) == 0 { sleep(0.01) }        // her voice is really there
+    let stop = feed(p.plan)
+    fake_talk = if_int(p.talking, 2205 * 3000, 0)
+    if p.tap != "" {
+        task.start(fn() {
+            sleep(0.15)
+            if p.tap_id == d.qid.text {
+                nova.tap = &Why{text: pick(p.tap == "yes", "ja", "nee")}
+                let e = nova.asking
+                if e != nil { e.why = &Why{text: "tap"} }
+            }
+        })
+    }
+    let end = now() + seconds
+    while now() < end && job.answers.size() == 0 && len(said("ask ")) == 0 { nova.step() catch e { print("step:", e) } }
+    fake_talk = 0
+    player.stop()
+    stop.set()
+    let mut yes: [bool] = []
+    while job.answers.size() > 0 { push(yes, job.answers.get()) }
+    Result{yes: yes, log: filter(seen(), fn(x: str) -> bool { strings.hasPrefix(x, "ask ") || strings.hasPrefix(x, "show listen|") || strings.hasPrefix(x, "show error|") })}
+}
+fn all_of(n: int, r: Ruling) -> [Ruling] { slices.repeat([r], n) }
+fn ja(n: int) -> [str] { slices.repeat(["Ja, doe maar."], n) }
+
+test "loop: an answer to a question" {
+    let a = play(new_play(["pakket installeren. Ja, doe maar."], [fake_yes()]), 20.0)
+    assert equal(a.yes, [true])                                                         // interrupted and approved at once
+    let mut p = new_play(ja(1), [fake_yes()])
+    p.talking = false
+    assert equal(play(p, 20.0).yes, [true])                                             // after the question
+    let b = play(new_play(ja(2), [fake_speaker(), fake_yes()]), 20.0)
+    assert equal(b.yes, [true]) && contains(b.log, "show error|Dat klinkt als een luidspreker")      // refused once: just say it again
+    let c = play(new_play(["wat een weer", "Ja, doe maar."], [fake_yes(), fake_yes()]), 20.0)
+    assert equal(c.yes, [true])                                                         // other talk in between
+    let d = play(new_play(["Nee."], [fake_no()]), 20.0)
+    assert equal(d.yes, [false])                                                        // anybody may say no
+}
+
+test "loop: no yes from somebody else" {
+    let a = play(new_play(ja(9), all_of(9, fake_speaker())), 6.0)
+    let refused = filter(a.log, fn(x: str) -> bool { strings.hasPrefix(x, "show error|") })
+    assert len(a.yes) == 0 && len(refused) == 3                                         // a phone gets three tries, no yes
+    let b = play(new_play(ja(9), all_of(9, fake_no())), 6.0)
+    assert len(b.yes) == 0
+    let c = play(new_play(slices.repeat(["Hey Nova, schermen uit."], 9), all_of(9, fake_no())), 6.0)
+    assert len(c.yes) == 0 && len(filter(c.log, fn(x: str) -> bool { strings.hasPrefix(x, "ask ") })) == 0
+    let d = play(new_play(["Hey Nova, schermen uit."], [fake_yes()]), 20.0)
+    assert equal(d.yes, [false]) && contains(d.log, "ask schermen uit.") || contains(d.log, "ask schermen uit.")      // something else instead of an answer
+}
+
+test "loop: the buttons on the phone" {
+    for yes in [true, false] {
+        for talking in [true, false] {
+            let mut p = new_play([], [])
+            p.plan = times(600, 0)
+            p.tap = pick(yes, "yes", "no")
+            p.talking = talking
+            assert equal(play(p, 10.0).yes, [yes])
+        }
+    }
+    let mut old = new_play([], [])
+    old.plan = times(600, 0)
+    old.tap = "yes"
+    old.tap_id = "4"
+    assert len(play(old, 2.0).yes) == 0                                                 // the button of an older question
+    old.tap_id = "5"
+    old.question = false
+    assert len(play(old, 2.0).yes) == 0                                                 // nothing is open any more
+}
+
+fn called_softly(texts: [str], who: [Ruling], loud: int) -> Play {
+    let mut p = new_play(texts, who)
+    p.asked = false
+    p.talking = false
+    p.heard = "nova"
+    p.plan = slices.concat(times(20, 0), times(loud, 1))
+    p
+}
+
+test "loop: nova without hey" {
+    let sung = called_softly(slices.repeat(["Charles was singing in the rain all night long"], 40), all_of(40, fake_yes()), 300)
+    assert len(play(sung, 5.0).log) == 0                                                // singing: no box, no command
+    fake_score = 0.8
+    let mut good = called_softly(slices.repeat(["Nova, open Spotify."], 9), all_of(9, fake_yes()), 40)
+    let g = play(good, 20.0)
+    assert equal(g.log, ["show listen|Ik luister…", "ask open Spotify."])
+    fake_score = 0.2
+    let mut long = called_softly(slices.repeat(["Nova, en dan nog iets en dan nog iets"], 60), all_of(60, fake_yes()), 500)
+    let l = play(long, 8.0)
+    fake_score = 0.8
+    assert len(l.log) >= 2 && l.log[0] == "show listen|Ik luister…" && l.log[1] == "show error|Ik herken je stem niet"      // somebody else: refused while still talking
+}
+
+test "loop: music in the voice" {
+    let mut p = called_softly(slices.repeat(["Nova, open Spotify."], 60), slices.concat([fake_no()], all_of(30, fake_yes())), 40)
+    p.music = true
+    p.plan = slices.concat(p.plan, times(90, 0), times(40, 1), times(90, 0), times(40, 1))
+    let a = play(p, 20.0)
+    assert equal(a.log, ["show listen|Ik luister…", "show listen|Zeg het nog eens…", "ask open Spotify."])      // once more in silence, without a new "hey nova"
+    p.who = all_of(60, fake_no())
+    let b = play(p, 6.0)
+    assert contains(b.log, "show listen|Zeg het nog eens…") && !contains(b.log, "ask open Spotify.") && contains(b.log, "show error|Sorry, ik ben niet zeker dat jij het bent.")      // still not him is still no
+}

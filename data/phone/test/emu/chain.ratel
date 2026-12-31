@@ -1,0 +1,41 @@
+// The whole chain without a voice: a request, the real Claude, the hands, and the app on the emulator through pc.py. Needs a new nova.exe: ratel run chain.ratel <nova.exe> <request> [picture]
+use "../../../../agent.ratel"
+use "../../../../base.ratel"
+use "json"
+use "os"
+use "time"
+let here = os.getenv("EMU_DIR")
+fn main() {
+agent_phone = fn(act: &json.Value) -> &json.Value {
+    print("steps:", act.at("steps").text())
+    os.remove(here + "/did.json") catch { }
+    write_file(here + "/act.tmp", act.text()) catch { }
+    os.rename(here + "/act.tmp", here + "/act.json") catch { }
+    for i in 0..200 {
+        sleep(0.2)
+        let t = read_file(here + "/did.json") catch { continue }
+        if t != "" {
+            sleep(0.1)
+            let m = json.parse(read_file(here + "/did.json") catch { "" }) catch { continue }
+            print("phone:", m.at("error").text(), m.at("ask").text())
+            return m
+        }
+    }
+    json.object().set("error", "the phone did not answer")
+}
+let a = new_agent(fn(state: str, text: str, aura: bool, on: int) { }, fn(x: str) -> str { "" }, fn(x: str) -> str { "" }, agent_command(os.args[1]))
+sleep(3.0)
+let src = new_msg(os.args[2])
+src.phone = true
+if len(os.args) > 3 { src.jpeg = os.readFile(os.args[3]) catch { [] } }
+let t0 = now()
+let j = a.ask(os.args[2], src)
+while !j.done.isSet() && now() - t0 < 80.0 {
+    let e = a.events.take() catch { sleep(0.1); continue }
+    print(e.kind + ":", e.text)
+    if e.kind == "ask" { j.reply(false) }
+}
+print("answer:", j.text, "| {now() - t0:.1} s")
+a.stop()
+if a.p != nil { agent_kill(a.p) }
+}

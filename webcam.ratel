@@ -1,0 +1,667 @@
+// The face phone as webcam of this PC. Every app sees it as "OBS Virtual Camera" (OBS must be installed). Its own process, from login on: nova.exe webcam
+// OBS closed: this program fills that camera itself. OBS open: the camera is for OBS and its button "Start Virtual Camera", and OBS gets the film from the page http://127.0.0.1:8791
+// (a Browser source of 1440 x 1080), so that size, mirror and overlays are done there. The phone films only while somebody looks, and its camera icon is red then.
+// Nova does not need to run for it, and keeps her own eyes meanwhile. The film is decoded by the program ffmpeg.
+use "./base.ratel"
+use "./call.ratel"
+use "./face.ratel"
+use "bufio"
+use "crypto/sha1"
+use "dll"
+use "encoding/base64"
+use "encoding/binary"
+use "io"
+use "log"
+use "net"
+use "net/http"
+use "os"
+use "os/exec"
+use "path/filepath"
+use "strings"
+use "sync"
+use "task"
+use "time"
+
+let WEBCAM_W = 1920         // what OBS's camera offers when there is no picture yet, so an app never has to switch
+let WEBCAM_H = 1080
+let WEBCAM_FPS = 30
+let WEBCAM_SIZE = WEBCAM_W * WEBCAM_H * 3 / 2       // NV12: the brightness, then the two colours in turn at half the size
+let WEBCAM_PORT = 8791
+let mut webcam_name = "OBSVirtualCamVideo"          // the shared memory that OBS's camera reads; a test has its own
+let mut webcam_stop = fn() -> bool { false }
+
+fn webcam_say(what: str) { print(time.now().format("15:04:05"), what) }
+
+// OBS is open.
+let mut webcam_obs = webcam_obs_real
+fn webcam_obs_real() -> bool {
+    let k = dll.of("kernel32.dll")
+    let h = k.call("OpenMutexW", 0x100000, false, "OBSStudioCore")
+    if h != 0 { k.call("CloseHandle", h) }
+    h != 0
+}
+
+// ---------- the film ----------
+
+// One who looks. Every item: 4 bytes how long, 1 byte quarter turns and 4 for a key picture, then H.264. What does not fit is dropped until the next key picture.
+struct WebcamTap { queue: &task.Queue<[byte]>, behind: bool }
+fn new_webcam_tap() -> &WebcamTap {
+    let none: [[byte]] = []
+    &WebcamTap{queue: task.newQueue(none), behind: true}
+}
+impl WebcamTap {
+    fn take(mut self, turns: int, data: [byte]) {
+        let key = webcam_key(data)
+        if self.behind && !key { return }
+        self.behind = self.queue.size() >= 40
+        if self.behind { return }
+        let mut x = dll.bytes(5 + len(data))
+        binary.bigEndian.putUint32(x, u32(len(data)))
+        x[4] = byte(turns | face_bit(key) << 2)
+        for i in 0..len(data) { x[5 + i] = data[i] }
+        self.queue.put(x)
+    }
+}
+
+// Starts with what a decoder needs first (a sequence parameter set).
+fn webcam_key(data: [byte]) -> bool {
+    for i in 0..min(64, len(data)) - 3 {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 && (data[i + 3] == 0x67 || data[i + 3] == 0x47 || data[i + 3] == 0x27) { return true }
+    }
+    false
+}
+
+// The film of the phone, for everyone who looks: it films from the first to the last of them.
+struct WebcamFilm { lock: &sync.Mutex, who: [&WebcamTap], link: &FaceLink, runs: bool }
+let WEBCAM_NOBODY: [&WebcamTap] = []
+let webcam_film = &WebcamFilm{lock: &sync.Mutex{}, who: WEBCAM_NOBODY, link: nil, runs: false}
+impl WebcamFilm {
+    fn join(mut self, t: &WebcamTap) {
+        self.lock.lock()
+        let mut all = copy(self.who)
+        push(all, t)
+        self.who = all
+        let first = !self.runs
+        self.runs = true
+        self.lock.unlock()
+        if first { task.start(fn() { self.run() }) }
+    }
+    fn leave(mut self, t: &WebcamTap) {
+        self.lock.lock()
+        self.who = filter(self.who, fn(x: &WebcamTap) -> bool { x != t })
+        let last = len(self.who) == 0
+        let link = self.link
+        self.lock.unlock()
+        if last && link != nil { link.close() }
+    }
+    fn all(mut self) -> [&WebcamTap] {
+        self.lock.lock()
+        let who = self.who
+        self.lock.unlock()
+        who
+    }
+    fn run(mut self) {
+        face_film = fn(turns: int, data: [byte]) { for t in self.all() { t.take(turns, data) } }
+        while true {
+            self.watch() catch e { if len(self.all()) > 0 { print("webcam: no phone:", e) } }
+            for i in 0..20 {
+                self.lock.lock()
+                let done = len(self.who) == 0
+                if done { self.runs = false }
+                self.lock.unlock()
+                if done { return }
+                sleep(0.1)
+            }
+        }
+    }
+    fn watch(mut self) -> ! {
+        let p = face_paired()
+        if p == nil { fail "not paired" }
+        let c = face_reach(p, false, true)?
+        self.lock.lock()
+        self.link = c
+        self.lock.unlock()
+        let mut why = ""
+        self.read(c) catch e { why = "{e}" }
+        c.close()
+        self.lock.lock()
+        self.link = nil
+        self.lock.unlock()
+        if why != "" { fail why }
+    }
+    fn read(mut self, c: &FaceLink) -> ! { while len(self.all()) > 0 { c.read()? } }
+}
+
+// ---------- the page for OBS ----------
+
+let WEBCAM_PAGE = `<!doctype html><meta charset=utf-8><title>Nova's camera</title><style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}canvas{display:block;width:100%;height:100%;object-fit:contain}
+#m{position:fixed;inset:3%;width:94%;height:94%;object-fit:contain;filter:drop-shadow(0 8px 30px #000a);transition:transform .18s cubic-bezier(.2,1.6,.5,1),opacity .15s}#m.no{opacity:0;transform:scale(.3)}</style><canvas id=c width=1440 height=1080></canvas><img id=m class=no alt=""><script>
+const c = document.getElementById("c"), g = c.getContext("2d"); let turns = 0, seen = 0
+function show(f) {
+  const w = f.displayWidth, h = f.displayHeight, side = turns % 2; seen = Date.now()
+  if (c.width != (side ? h : w) || c.height != (side ? w : h)) { c.width = side ? h : w; c.height = side ? w : h }
+  g.setTransform(1, 0, 0, 1, c.width / 2, c.height / 2); g.rotate(turns * Math.PI / 2); g.drawImage(f, -w / 2, -h / 2); f.close()
+}
+function tell(s) { g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = "#181818"; g.fillRect(0, 0, c.width, c.height); g.fillStyle = "#e6e6e6"; g.font = "48px sans-serif"; g.fillText(s, 80, 500) }
+async function run() {
+  const r = (await fetch("film")).body.getReader(); let have = new Uint8Array(0), d = null
+  try {
+    for (;;) {
+      const x = await r.read(); if (x.done) return
+      const b = new Uint8Array(have.length + x.value.length); b.set(have); b.set(x.value, have.length); have = b
+      while (have.length >= 5) {   // 4 bytes: how long; 1 byte: quarter turns, and 4 for a key picture; then H.264
+        const n = new DataView(have.buffer, have.byteOffset).getUint32(0), how = have[4]; if (have.length < 5 + n) break
+        const p = have.slice(5, 5 + n), key = how & 4; have = have.subarray(5 + n); if (!n) continue
+        turns = how & 3
+        if (key && (!d || d.state == "closed")) {
+          let i = 0; while (i < p.length - 4 && !(p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1 && (p[i + 3] & 31) == 7)) i++
+          d = new VideoDecoder({output: show, error: e => console.log(e)})
+          d.configure({codec: "avc1." + [1, 2, 3].map(k => p[i + 3 + k].toString(16).padStart(2, "0")).join(""), optimizeForLatency: true})
+        }
+        if (d && d.state == "configured") d.decode(new EncodedVideoChunk({type: key ? "key" : "delta", timestamp: performance.now() * 1000, data: p}))
+      }
+    }
+  } finally { r.cancel().catch(() => {}); if (d && d.state != "closed") d.close() }
+}
+setInterval(() => { if (Date.now() - seen > 5000) tell(window.VideoDecoder ? "Geen beeld van de telefoon." : "Deze versie van OBS kan de film niet tonen.") }, 1000);
+// the meme over most of the camera: the answer comes as soon as it is another one
+(async () => { let was = ""; const m = document.getElementById("m"); for (;;) { try {
+  const r = await fetch("meme?was=" + encodeURIComponent(was)); if (!r.ok) throw r.status; const x = await r.text(); if (x == was) continue; was = x
+  if (x) { m.src = "picture?name=" + encodeURIComponent(x); await m.decode().catch(() => {}); m.className = "" } else m.className = "no"
+} catch (e) { m.className = "no"; was = ""; await new Promise(r => setTimeout(r, 1000)) } } })();
+(async () => { for (;;) { try { await run() } catch (e) { console.log(e) } await new Promise(r => setTimeout(r, 1000)) } })()
+</script>`
+
+// Only this PC can reach it, and a website in a browser gets nothing: the film is for the page itself.
+fn webcam_page(w: http.ResponseWriter, r: &http.Request, port: int) {
+    if r.method != "GET" { http.error(w, "", 501); return }
+    let sites = r.header.values("Sec-Fetch-Site")
+    let site: str = if len(sites) == 0 { "none" } else { sites[0] }
+    let ours = r.host == "127.0.0.1:{port}"
+    // a website may not open it either, nor fetch it ahead (a browser says "none" then): the phone would film
+    if ours && r.requestURI == "/" && (site == "none" || site == "same-origin") && strings.join(r.header.values("Sec-Purpose"), "") == "" {
+        webcam_head(w, "text/html; charset=utf-8")
+        w.write(bytes(WEBCAM_PAGE)) catch { }
+    } else if ours && r.requestURI == "/film" && site == "same-origin" {
+        webcam_head(w, "application/octet-stream")
+        let t = new_webcam_tap()
+        webcam_film.join(t)
+        webcam_say("page: on")
+        task.try(fn() { webcam_pass(w, t) catch { } }) catch e { print("page:", e) }
+        webcam_film.leave(t)
+        webcam_say("page: off")
+    } else if ours && site == "same-origin" && r.URL.path == "/meme" {
+        let name = call_show.next(r.URL.query().get("was"), 10.0)
+        webcam_head(w, "text/plain; charset=utf-8")
+        w.write(bytes(name)) catch { }
+    } else if ours && site == "same-origin" && r.URL.path == "/picture" {
+        let b = call_picture(r.URL.query().get("name")) catch { http.error(w, "not found", 404); return }
+        webcam_head(w, http.detectContentType(b))
+        w.write(b) catch { }
+    } else { http.error(w, "not found", 404) }
+}
+fn webcam_head(w: http.ResponseWriter, kind: str) {
+    w.header().set("Content-Type", kind)
+    w.header().set("Cache-Control", "no-store")
+    w.header().set("Content-Security-Policy", "frame-ancestors 'none'")
+    w.writeHeader(200)
+}
+fn webcam_pass(w: http.ResponseWriter, t: &WebcamTap) -> ! {
+    let c = http.newResponseController(w)
+    while true {
+        let x = t.queue.wait(1.0) catch { dll.bytes(5) }        // nothing new; also finds out that nobody looks any more
+        c.setWriteDeadline(time.now().add(face_seconds(10.0)))?
+        w.write(x)?
+        c.flush()?
+    }
+}
+
+struct WebcamPages { port: int, http: &http.Server }
+fn webcam_pages(port: int) -> &WebcamPages! {
+    let l = net.listen("tcp", "127.0.0.1:{port}")?
+    let at = l.addr().string()
+    let here = parse_int(at[strings.lastIndex(at, ":") + 1..])?
+    let s = &http.Server{ReadHeaderTimeout: face_seconds(20.0), IdleTimeout: face_seconds(20.0), MaxHeaderBytes: 65536, ErrorLog: log.new(io.discard, "", 0),
+        Handler: http.HandlerFunc(fn(w: http.ResponseWriter, r: &http.Request) { webcam_page(w, r, here) })}
+    task.start(fn() { s.serve(l) catch { } })
+    &WebcamPages{port: here, http: s}
+}
+
+// ---------- the camera of OBS ----------
+
+// The shared memory of OBS (shared-memory-queue.c): numbers of 4 bytes: 0 pictures begun, 4 pictures done, 8 state (1 starting, 2 ready, 3 stopping), 12 16 20 where the three pictures are, 24 kind, 28 width, 32 height;
+// 40: 8 bytes, time per picture in 100 ns. 80 bytes, and each picture starts at a multiple of 32: 8 bytes time in ns, 24 empty, then NV12.
+let WEBCAM_EACH = WEBCAM_SIZE + 32
+struct WebcamOut { handle: int, at: int, n: int }
+
+fn webcam_open() -> &WebcamOut! {
+    let k = dll.of("kernel32.dll")
+    let key = dll.bytes(8)
+    if dll.of("advapi32.dll").call("RegOpenKeyExW", -2147483648, `CLSID\{A3FCE0F5-3493-419F-958A-ABA1250EC20B}`, 0, 0x20019, key) != 0 { fail "OBS is not installed" }
+    dll.of("advapi32.dll").call("RegCloseKey", dll.get64(key, 0))
+    let other = k.call("OpenFileMappingW", 4, false, webcam_name)
+    if other != 0 {                                     // another program has it, such as OBS with its own button
+        k.call("CloseHandle", other)
+        fail "the camera is in use"
+    }
+    let h = k.call("CreateFileMappingW", -1, nil, 4, 0, 96 + 3 * WEBCAM_EACH, webcam_name)
+    if h == 0 { fail "no shared memory" }
+    let at = k.call("MapViewOfFile", h, 0xF001F, 0, 0, 0)
+    if at == 0 {
+        k.call("CloseHandle", h)
+        fail "no shared memory"
+    }
+    let b = dll.bytes(80)
+    dll.put32(b, 8, 1)
+    for i in 0..3 { dll.put32(b, 12 + 4 * i, 96 + i * WEBCAM_EACH) }
+    dll.put32(b, 28, WEBCAM_W)
+    dll.put32(b, 32, WEBCAM_H)
+    dll.put64(b, 40, 10000000 / WEBCAM_FPS)
+    dll.poke(at, b)
+    &WebcamOut{handle: h, at: at, n: 0}
+}
+
+fn webcam_ns() -> int {
+    let k = dll.of("kernel32.dll")
+    let b = dll.bytes(16)
+    k.call("QueryPerformanceCounter", b)
+    let t = dll.get64(b, 0)
+    k.call("QueryPerformanceFrequency", b)
+    int(float(t) * 1000000000.0 / float(dll.get64(b, 0)))
+}
+
+impl WebcamOut {
+    fn put(self, where_: int, x: int) {
+        let b = dll.bytes(4)
+        dll.put32(b, 0, x)
+        dll.poke(self.at + where_, b)
+    }
+    fn send(mut self, picture: [byte])
+        requires { len(picture) == WEBCAM_SIZE }
+    {
+        self.n += 1
+        self.put(0, self.n)
+        let to = self.at + 96 + self.n % 3 * WEBCAM_EACH
+        let t = dll.bytes(8)
+        dll.put64(t, 0, webcam_ns())
+        dll.poke(to, t)
+        dll.poke(to + 32, picture)
+        self.put(4, self.n)
+        self.put(8, 2)
+    }
+    // An app has the camera open. Windows counts who has the shared picture open: this program does once.
+    fn used(self) -> bool {
+        let b = dll.bytes(56)
+        dll.of("ntdll.dll").call("NtQueryObject", self.handle, 0, b, 56, nil) == 0 && dll.get32(b, 8) > 1
+    }
+    fn close(self) {
+        self.put(8, 3)
+        dll.of("kernel32.dll").call("UnmapViewOfFile", self.at)
+        dll.of("kernel32.dll").call("CloseHandle", self.handle)
+    }
+}
+
+// ---------- the pictures ----------
+
+fn webcam_dark() -> [byte] {
+    let mut b = dll.bytes(WEBCAM_SIZE)
+    for i in 0..len(b) { b[i] = 128 }
+    for i in 0..WEBCAM_W * WEBCAM_H { b[i] = 24 }
+    b
+}
+
+// Dark, with a text that says why. Made once.
+let mut webcam_told: [byte] = []
+fn webcam_nothing() -> [byte] {
+    if len(webcam_told) > 0 { return webcam_told }
+    let line = fn(text: str, y: int) -> str { `drawtext=fontfile='C\:/Windows/Fonts/arial.ttf':fontcolor=0xFAFAFA:fontsize=54:x=120:y=` + "{y}:text='{text}'" }
+    let how = "color=black:s={WEBCAM_W}x{WEBCAM_H},format=yuv420p,lutyuv=y=24:u=128:v=128," + line("Geen beeld van de telefoon.", 460) + "," + line("Is de app van Nova open, en staat haar camera aan?", 550)
+    let text = face_run(10.0, "ffmpeg", ["-nostdin", "-loglevel", "quiet", "-f", "lavfi", "-i", how, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1"]) catch { "" }
+    webcam_told = if len(text) == WEBCAM_SIZE { bytes(text) } else { webcam_dark() }
+    webcam_told
+}
+
+// The whole picture of the phone (4:3) in the wide one, with a dark blur of itself on both sides. over: it is upside down.
+fn webcam_filter(over: bool) -> str {
+    let flip: str = if over { "hflip,vflip," } else { "" }
+    let size = "scale={WEBCAM_W}:{WEBCAM_H}"
+    flip + "split[a][b];[b]scale=16:9:flags=area:out_range=tv,format=yuv444p,lutyuv=y=val/2+8:u=val/2+64:v=val/2+64,{size}:flags=bilinear,format=yuv420p[c];" +
+        "[a]{size}:force_original_aspect_ratio=decrease:flags=bilinear:out_range=tv[d];[c][d]overlay=(W-w)/2:(H-h)/2:format=yuv420,format=nv12"
+}
+
+// Windows ends what is in this job when its last handle goes, so also when this program crashes or is killed.
+let webcam_job = webcam_new_job()
+fn webcam_new_job() -> int {
+    let k = dll.of("kernel32.dll")
+    let h = k.call("CreateJobObjectW", nil, nil)
+    let b = dll.bytes(144)                              // JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    dll.put32(b, 16, 0x2000)                            // LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    k.call("SetInformationJobObject", h, 9, b, 144)
+    h
+}
+
+fn webcam_tie(pid: int) {
+    let k = dll.of("kernel32.dll")
+    let h = k.call("OpenProcess", 0x101, false, pid)    // PROCESS_SET_QUOTA | PROCESS_TERMINATE
+    if h != 0 {
+        k.call("AssignProcessToJobObject", webcam_job, h)
+        k.call("CloseHandle", h)
+    }
+}
+
+// "Nova Camera", for apps that do not know OBS's camera, such as the one of WhatsApp: camera\novacam.exe gives them the same picture. Only after camera\install.ps1.
+fn webcam_windows() -> ! {
+    let exe = filepath.join(filepath.dir(os.executable()?), "camera", "novacam.exe")
+    while exists(exe) {
+        let mut c = exec.command(exe)
+        hide(mut c)
+        c.stdout = os.stdout
+        c.stderr = os.stderr
+        c.start()?
+        webcam_tie(c.process.pid)
+        c.wait() catch { }
+        sleep(60.0)
+    }
+}
+
+// ffmpeg: H.264 in, pictures for the camera out. Measured: 13 ms for a picture, the first one after 0.3 s.
+struct WebcamDecoder { c: &exec.Cmd, put: io.WriteCloser, over: bool, gone: &task.Flag }
+let WEBCAM_END: [byte] = [0, 0, 0, 1, 9, 240]           // "a new picture begins": otherwise ffmpeg only knows that at the next picture
+
+fn webcam_decoder(over: bool, s: &WebcamShow) -> &WebcamDecoder! {
+    let mut c = exec.command("ffmpeg", "-hide_banner", "-nostats", "-loglevel", "fatal", "-flags", "low_delay", "-threads", "1", "-probesize", "32", "-analyzeduration", "0", "-f", "h264", "-i", "pipe:0",
+        "-filter_complex_threads", "1", "-filter_complex", webcam_filter(over), "-fps_mode", "passthrough", "-f", "rawvideo", "-threads", "1", "pipe:1")
+    hide(mut c)
+    c.stderr = os.stderr
+    let put = c.stdinPipe()?
+    let out = c.stdoutPipe()?
+    c.start()?
+    webcam_tie(c.process.pid)
+    let d = &WebcamDecoder{c: c, put: put, over: over, gone: task.newFlag()}
+    task.start(fn() {
+        s.fill(out) catch { }
+        d.gone.set()
+    })
+    d
+}
+impl WebcamDecoder {
+    fn feed(self, h264: [byte]) -> ! {
+        if self.gone.isSet() { fail "ffmpeg stopped" }
+        self.put.write(h264)?
+        self.put.write(WEBCAM_END)?
+    }
+    fn close(self) {
+        self.c.process.kill() catch { }
+        self.gone.wait(5.0)
+        self.c.wait() catch { }
+    }
+}
+
+// From the first to the last app that looks. ready: at most two pictures; spare: their memory, used again.
+struct WebcamShow { tap: &WebcamTap, ready: &task.Queue<[byte]>, spare: &task.Queue<[byte]>, done: &task.Flag }
+impl WebcamShow {
+    fn fill(self, out: io.ReadCloser) -> ! {
+        while true {
+            let b = self.spare.take() catch { dll.bytes(WEBCAM_SIZE) }
+            io.readFull(out, b)?
+            if self.ready.size() < 2 { self.ready.put(b) } else { self.spare.put(b) }
+        }
+    }
+}
+
+fn webcam_decode(s: &WebcamShow) {
+    let mut d: &WebcamDecoder = nil
+    while !s.done.isSet() {
+        let x = s.tap.queue.wait(0.2) catch { continue }
+        let over = x[4] & 3 == 2
+        if x[4] & 4 != 0 && (d == nil || d.over != over) {      // the phone was turned: from the next key picture on
+            if d != nil { d.close() }
+            d = webcam_decoder(over, s) catch e {
+                print("webcam: ffmpeg:", e)
+                nil
+            }
+        }
+        if d == nil { continue }                                // good again at the next key picture
+        d.feed(x[5..]) catch e {
+            print("webcam:", e)
+            d.close()
+            d = nil
+        }
+    }
+    if d != nil { d.close() }
+}
+
+fn webcam_serve(cam: &WebcamOut, dark: [byte]) {
+    let none: [[byte]] = []
+    let s = &WebcamShow{tap: new_webcam_tap(), ready: task.newQueue(none), spare: task.newQueue(none), done: task.newFlag()}
+    webcam_say("webcam: on")
+    webcam_film.join(s.tap)
+    task.start(fn() { webcam_decode(s) })
+    let mut n = 0
+    task.try(fn() {
+        let mut a = dark
+        let mut own = false                             // a comes from ffmpeg
+        let mut seen = now()
+        let mut last = now()
+        while now() - seen < 3.0 && !webcam_obs() && !webcam_stop() {
+            if cam.used() { seen = now() }
+            let x, empty = s.ready.wait(0.2)
+            if empty == nil || now() - last > 4.0 {
+                if own { s.spare.put(a) }
+                own = empty == nil
+                if own {
+                    a = x
+                    last = now()
+                    n += 1
+                } else { a = webcam_nothing() }
+            }
+            cam.send(a)                                 // also the same one again: after ten times without news OBS's camera lets go
+        }
+    }) catch e { print("webcam:", e) }
+    webcam_film.leave(s.tap)
+    s.done.set()
+    webcam_say("webcam: off, {n} pictures")
+}
+
+fn webcam_run() {
+    let dark = webcam_dark()
+    while !webcam_stop() {
+        if webcam_obs() { sleep(2.0); continue }
+        let cam = webcam_open() catch { sleep(2.0); continue }
+        task.try(fn() {
+            cam.send(dark)                              // before the first picture OBS's camera has no picture size to offer, and apps refuse it
+            while !webcam_obs() && !webcam_stop() {     // do not close it while an app looks (after sleep, serve ends too): that app keeps the old one, and then no new one can be made
+                if cam.used() {
+                    webcam_serve(cam, dark)
+                    cam.send(dark)                      // dark again for the next app
+                }
+                sleep(0.3)
+            }
+        }) catch e {
+            print("webcam:", e)
+            sleep(2.0)
+        }
+        cam.close()
+    }
+}
+
+fn webcam_main() -> ! {
+    let k = dll.of("kernel32.dll")
+    if k.call("OpenMutexW", 0x100000, false, "NovaWebcam") != 0 { return }      // it runs already, this one or the Python version
+    k.call("CreateMutexW", nil, false, "NovaWebcam")
+    let f = os.create(home("webcam.log"))?
+    os.stdout = f
+    os.stderr = f
+    webcam_pages(WEBCAM_PORT)?
+    call_serve() catch e { print("call:", e) }
+    task.start(fn() { webcam_windows() catch e { print("nova camera:", e) } })
+    webcam_run()
+}
+
+// ---------- tests ----------
+
+// A phone that films upside down: top left bright, the rest dark and red.
+struct WebcamPhone { port: int, asked: int, on: int, parts: [[byte]], broken: bool, server: net.Listener }
+
+fn webcam_fake_phone() -> &WebcamPhone! {
+    let how = "color=black:s=960x720:r=30,format=yuv420p,geq=lum='if(lt(X,480)*lt(Y,360),220,60)':cb=128:cr=200"
+    let film = face_run(30.0, "ffmpeg", ["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", how, "-frames:v", "30", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "30", "-x264-params", "aud=1", "-f", "h264", "pipe:1"])?
+    let mark = str(WEBCAM_END[..5])
+    let mut parts: [[byte]] = []
+    for x in strings.split(film, mark) {
+        if x == "" { continue }
+        let b = bytes(x[1..])                           // without the rest of the mark
+        push(parts, b)
+    }
+    let l = net.listen("tcp", "127.0.0.1:0")?
+    let at = l.addr().string()
+    let p = &WebcamPhone{port: parse_int(at[strings.lastIndex(at, ":") + 1..])?, asked: 0, on: 0, parts: parts, broken: false, server: l}
+    task.start(fn() {
+        while true {
+            let c = l.accept() catch { return }
+            task.start(fn() {
+                p.film(c) catch { }
+                c.close() catch { }
+            })
+        }
+    })
+    p
+}
+impl WebcamPhone {
+    fn film(mut self, c: net.Conn) -> ! {
+        let r = bufio.newReader(c)
+        let mut key = ""
+        let mut film = false
+        while true {
+            let x = strings.trimSpace(r.readString(10)?)
+            if x == "" { break }
+            if strings.hasPrefix(x, "Sec-WebSocket-Key: ") { key = x[19..] }
+            if x == "X-Film: 1" { film = true }
+        }
+        if self.broken || !film { return }
+        self.asked += 1
+        let sum = sha1.sum(bytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+        c.write(bytes("HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {base64.stdEncoding.encodeToString(sum[..])}\r\n\r\n"))?
+        self.on += 1
+        self.play(c) catch { }
+        self.on -= 1
+    }
+    fn play(self, c: net.Conn) -> ! {
+        let mut i = 0
+        while !self.broken {
+            let part = self.parts[i % len(self.parts)]
+            let n = len(part) + 10
+            let mut head = dll.bytes(20)
+            head[0] = 0x82
+            head[1] = 127
+            binary.bigEndian.putUint64(head[2..10], u64(n))
+            head[10] = 3
+            binary.bigEndian.putUint64(head[11..19], u64(int(now() * 1000.0)))
+            head[19] = 2
+            c.write(head)?
+            c.write(part)?
+            i += 1
+            sleep(0.033)
+        }
+    }
+}
+
+fn webcam_try(port: int, path: str, name: str, value: str) -> &http.Response! {
+    let mut q = http.newRequest("GET", "http://127.0.0.1:{port}{path}", nil)?
+    if name == "Host" { q.host = value } else if name != "" { q.header.set(name, value) }
+    http.defaultClient.do(q)?
+}
+
+// What an app sees: the newest picture in the shared memory. Opening it is what makes the camera "used".
+struct WebcamLook { handle: int, at: int }
+fn webcam_look() -> &WebcamLook {
+    let k = dll.of("kernel32.dll")
+    let h = k.call("OpenFileMappingW", 4, false, webcam_name)
+    &WebcamLook{handle: h, at: k.call("MapViewOfFile", h, 4, 0, 0, 0)}
+}
+impl WebcamLook {
+    fn n(self) -> int { dll.get32(dll.peek(self.at + 4, 4), 0) }
+    fn light(self, x: int, y: int) -> int { int(dll.peek(self.at + 96 + self.n() % 3 * WEBCAM_EACH + 32 + y * WEBCAM_W + x, 1)[0]) }
+    fn red(self, x: int, y: int) -> int { int(dll.peek(self.at + 96 + self.n() % 3 * WEBCAM_EACH + 32 + WEBCAM_W * (WEBCAM_H + y / 2) + x / 2 * 2 + 1, 1)[0]) }
+    fn close(self) {
+        dll.of("kernel32.dll").call("UnmapViewOfFile", self.at)
+        dll.of("kernel32.dll").call("CloseHandle", self.handle)
+    }
+}
+
+test "webcam: the page and the camera" {
+    exec.lookPath("ffmpeg") catch { return }
+    webcam_obs_real()
+    let dir = os.mkdirTemp("", "nova-webcam")?
+    let was = os.getenv("NOVA_DATA")
+    os.setenv("NOVA_DATA", dir)?
+    let p = webcam_fake_phone()?
+    assert len(p.parts) == 30 && webcam_key(p.parts[0]) && !webcam_key(p.parts[1])
+    write_file(home(FACE_FILE), "\{\"host\": \"127.0.0.1\", \"port\": {p.port}, \"token\": \"made up\"\}")?
+    let w = webcam_pages(0)?
+    let page = webcam_try(w.port, "/", "", "")?
+    let html = str(io.readAll(page.body)?)
+    assert html == WEBCAM_PAGE && page.header.get("Content-Security-Policy") == "frame-ancestors 'none'" && page.header.get("Cache-Control") == "no-store"
+    for no in [["/film", "", ""], ["/film", "Sec-Fetch-Site", "cross-site"], ["/film", "Sec-Fetch-Site", "same-site"], ["/film", "Sec-Fetch-Site", "none"], ["/", "Host", "evil.example"], ["/", "Host", "localhost:{w.port}"], ["/", "Sec-Fetch-Site", "cross-site"], ["/", "Sec-Purpose", "prefetch"], ["/x", "", ""]] {
+        let a = webcam_try(w.port, no[0], no[1], no[2])?
+        a.body.close()?
+        assert a.statusCode == 404
+    }
+    assert p.asked == 0                                                     // a website gets no film
+    let r = webcam_try(w.port, "/film", "Sec-Fetch-Site", "same-origin")?
+    let mut got = 0
+    for i in 0..40 {
+        let h = dll.bytes(5)
+        io.readFull(r.body, h)?
+        let b = dll.bytes(int(binary.bigEndian.uint32(h)))
+        io.readFull(r.body, b)?
+        if len(b) == 0 { continue }
+        assert equal(b, p.parts[got % 30]) && int(h[4]) == 2 + 4 * face_bit(got % 30 == 0)
+        got += 1
+    }
+    assert got > 20 && p.asked == 1
+    r.body.close()?
+    assert face_until(fn() -> bool { !webcam_film.runs && p.on == 0 })      // no films without the page
+    w.http.close()?
+
+    webcam_name = "NovaWebcamTest{os.getpid()}"
+    webcam_obs = fn() -> bool { false }
+    let mut ends = false
+    webcam_stop = fn() -> bool { ends }
+    let ended = task.newFlag()
+    p.asked = 0
+    task.start(fn() {
+        webcam_run()
+        ended.set()
+    })
+    sleep(1.0)
+    assert p.asked == 0                                                     // the phone does not film while nobody looks
+    let taken, busy = webcam_open()
+    assert busy != nil                                                      // a second one can not have the camera
+    let mut a = webcam_look()
+    assert a.at != 0 && a.light(960, 200) == 24
+    assert face_until(fn() -> bool { a.light(1300, 900) > 200 })
+    assert abs(a.light(1300, 900) - 220) < 3 && abs(a.light(500, 200) - 60) < 3 && abs(a.red(500, 200) - 200) < 3       // turned: the bright part is below, on the right
+    let side = a.light(1900, 900)
+    assert side > 90 && side < 130 && a.light(20, 100) < 60                 // a darker copy beside it
+    let n = a.n()
+    sleep(1.0)
+    assert a.n() - n > 15
+    a.close()
+    assert face_until(fn() -> bool { p.on == 0 }) && p.asked == 1           // no films after the last app
+    sleep(0.5)
+    a = webcam_look()
+    assert a.light(1300, 900) == 24                                         // the old picture is gone
+    p.broken = true
+    sleep(5.5)
+    let mut text = 0
+    for x in 120..1000 { if a.light(x, 480) > 200 { text += 1 } }
+    assert text > 20 && a.light(960, 100) == 24                             // a text when the phone is away
+    a.close()
+    ends = true
+    assert ended.wait(8.0)
+    p.server.close()?
+    webcam_obs = webcam_obs_real
+    os.setenv("NOVA_DATA", was)?
+    os.removeAll(dir)?
+}

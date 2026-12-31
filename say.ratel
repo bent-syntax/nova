@@ -1,0 +1,147 @@
+// Makes a text ready for the voice, and speaks it. The voice reads every word by Dutch rules: "screenshot" became "skreenshot", "YouTube" "jauw tubbe", "gaming mode" "gaaming moode".
+// English words get their English sounds, in the sounds that the Flemish voice knows; times, degrees and money are written out. A word that still sounds wrong: add it to SAY_ENGLISH, or to SAY_OWN with a spelling that sounds right.
+use "./base.ratel"
+use "encoding/binary"
+use "regex"
+use "strings"
+use "sync"
+use "voice"
+
+let SAY_VOICE = `voices\nl_BE-nathalie-medium.onnx`
+
+let SAY_ENGLISH = strings.fields(`account ad ads airplay airpods android animation app apps apple avatar awesome backlog backup battle beat binge bluetooth board boot bopl boss brainrot break browser bug bugs build
+bundle byte cable cache call caption cast challenge channel charger chat chatgpt cheat check chill chrome claude clean cleanup clip clipboard clips close cloud code coin comeback comment
+comments cookie cookies cooking cool copy core crash crashes creator creeper cringe dance dashboard deal deep default delay desktop device discord display docker download downloads drive driver drop
+edge edit edits editor engine epic error explorer face facebook fail fails fake family feed feedback file files firefox firewall firmware folder follow follower followers fortnite fortune frame
+frames free friends fun funny game gamepad gamer games gaming gateway github glitch gmail goal google grinder handheld handy hardware headset heat highlight home homelab horizon hotspot hub
+instagram insta join joke keyboard lag laptop launcher layer layout level life like likes link links live loading lock login loop lunar machine mail mailbox mails maker match
+meeting meme memes menu message microsoft minecraft mode moonlight mouse netflix newsletter night notebook nozzle offline online open-source outlook outro overlay overwatch pairing party paste patch pause performance
+phone photoshop pixel plate play player playlist playlists plugin plugins podcast popup post posts power powerpoint powershell prank preset printer prompt prompts proxy push python queue quest random
+reboot redmi reel reels release reminder remote reset restart roadmap roblox router screen screenshot screenshots script scripts scroll scrollen seller server servers service session setup share shooter shop
+shorts shuffle skin skins skip sleep slicer smart snapchat software song sound space speaker speakers speed spoiler spotify spreadsheet stage standby start-up steam steamdeck stick stopwatch store stories
+story stream streamer streams studio style support switch tab tablet tag tailscale tapo task team teams teaser template thread thumbnail tiktok tiktoks timelapse timer timers tool tools top
+touchpad tracker trailer trend trending tutorial twitch twitter update updates upload uploads usb-stick user valorant viewer viral visual vlog volume-mixer wallpaper watch web website websites whatsapp widget wifi
+wi-fi window windows wireless word workflow workspace xbox youtube youtuber youtubers zoom`)
+// The Dutch reading is right, or it is a Dutch word too.
+let SAY_SAME = strings.fields("ad board boot core drop echt hub link menu pause plate post skin stage stick store tab tag top volume-mixer watch word web machine user")
+let SAY_OWN = {"nova": "Nova", "redmi": "Rèdmie", "nor-tec": "Nortek", "govee": "Goovie", "haha": "ha ha", "hahaha": "ha ha ha", "ai": "aa ie", "ok": "okee", "oké": "okee", "pc": "peesee", "pc's": "peesees", "tv": "teevee", "bv.": "bijvoorbeeld", "bijv.": "bijvoorbeeld", "enz.": "enzovoort", "min.": "minuten", "info": "info"}
+// What the English of espeak-ng says otherwise.
+let SAY_AS = {"redmi": "red me", "tiktok": "tick tock", "tiktoks": "tick tocks", "wifi": "wi-fi", "scrollen": "scroll un"}
+// From English to what the voice was trained on; in this order.
+let SAY_SOUND = [["ɑːɹ", "ɑr"], ["ɔːɹ", "ɔr"], ["oːɹ", "ɔr"], ["ɛɹ", "ɛːr"], ["ɪɹ", "ir"], ["ʊɹ", "uːr"], ["ɜː", "ɵr"], ["ɚ", "ər"], ["aɪə", "ɑjə"], ["eɪ", "eː"], ["oʊ", "oː"], ["aɪ", "ɑj"], ["aʊ", "ʌʊ"], ["ɔɪ", "ɔj"], ["æ", "ɛ"], ["ɑː", "ɔ"], ["ɔː", "ɔː"], ["ʌ", "ɵ"], ["ᵻ", "ɪ"], ["ɐ", "ə"], ["ʊ", "u"], ["ɾ", "t"], ["θ", "t"], ["ð", "d"], ["ɹ", "r"], ["ɫ", "l"], ["w", "ʋ"]]
+
+let mut say_lock = sync.Mutex{}
+let mut say_known: {str: str} = {}
+
+// The sounds of an English word. It stays as it is when espeak-ng does not work.
+fn say_english(word: str) -> str {
+    say_lock.lock()
+    let known = get(say_known, word, "")
+    say_lock.unlock()
+    if known != "" { return known }
+    let sounds = voice.sounds("en-us", get(SAY_AS, word, word)) catch err {
+        print("say: {word}:", err)
+        return word
+    }
+    let mut s = strings.split(sounds, "\n")[0]
+    for x in SAY_SOUND { s = strings.replaceAll(s, x[0], x[1]) }
+    s = "[[" + strings.trimSpace(s) + "]]"
+    say_lock.lock()
+    say_known[word] = s
+    say_lock.unlock()
+    s
+}
+
+// A pattern part for one of these words; the longest one goes first.
+fn say_any(words: [str]) -> str { strings.join(map(sort_by(words, fn(w: str) -> int { -len(w) }), regex.quote), "|") }
+
+let SAY_WORDS = regex.new(`(?i)(?<![\w\[])(?:` + say_any(filter(SAY_ENGLISH, fn(w: str) -> bool { !contains(SAY_SAME, w) })) + `)(?![\w\]])`)
+let SAY_OWNS = regex.new(`(?i)(?<!\w)(?:` + say_any(keys(SAY_OWN)) + `)(?!\w)`)
+let SAY_EMOJI = regex.new(`[\x{1F000}-\x{1FAFF}\u2600-\u27BF\uFE0F\u200D]`)
+let SAY_TIME = regex.new(`\b([01]?\d|2[0-3])[:.]([0-5]\d)(?: ?(?:uur|u))?\b(?![.,:]\d)`)
+let SAY_HOUR = regex.new(`u(?:ur)?$`)
+let SAY_TIME_U = regex.new(`\b(\d{1,2})u(\d\d)?\b`)
+let SAY_DEGREES = regex.new(`(\d) ?°(?: ?C\b)?`)
+let SAY_EURO = regex.new(`€ ?(\d+)(?:[.,](\d\d))?\b`)
+struct SayUnit { find: &regex.Re, say: str }
+let SAY_UNITS = [SayUnit{find: regex.new(`(?<=\d) ?GB\b`), say: " gigabait"}, SayUnit{find: regex.new(`(?<=\d) ?MB\b`), say: " megabait"},
+    SayUnit{find: regex.new(`(?<=\d) ?km/u\b`), say: " kilometer per uur"}, SayUnit{find: regex.new(`(?<=\d) ?km\b`), say: " kilometer"},
+    SayUnit{find: regex.new(`(?<=\d) ?cm\b`), say: " centimeter"}, SayUnit{find: regex.new(`(?<=\d) ?mm\b`), say: " millimeter"},
+    SayUnit{find: regex.new(`(?<=\d) ?kg\b`), say: " kilo"}, SayUnit{find: regex.new(`(?<=\d) ?min\b\.?`), say: " minuten"},
+    SayUnit{find: regex.new(" & "), say: " en "}, SayUnit{find: regex.new(`[/\\_]`), say: " "}, SayUnit{find: regex.new(`[“”"]`), say: ""}]
+
+// "05" is 5; "" and "00" give nothing.
+fn say_rest(minutes: str) -> str {
+    let n = parse_int(minutes) catch { 0 }
+    if n == 0 { "" } else { " {n}" }
+}
+
+fn say_clean(text: str) -> str {
+    let mut t = strings.replaceAll(strings.replaceAll(SAY_EMOJI.sub(text, ""), "[[", ""), "]]", "")
+    t = SAY_TIME.swap(t, fn(m: &regex.Match) -> str {
+        if !strings.contains(m.text, ":") && !SAY_HOUR.has(m.text) { return m.text }      // "3.12" is a version
+        let hour = parse_int(m.group(1)) catch { return m.text }
+        "{hour} uur" + say_rest(m.group(2))
+    })
+    t = SAY_TIME_U.swap(t, fn(m: &regex.Match) -> str { m.group(1) + " uur" + say_rest(m.group(2)) })
+    t = SAY_DEGREES.sub(t, "$1 graden")
+    t = SAY_EURO.swap(t, fn(m: &regex.Match) -> str { m.group(1) + " euro" + say_rest(m.group(2)) })
+    for u in SAY_UNITS { t = u.find.sub(t, u.say) }
+    t = SAY_OWNS.swap(t, fn(m: &regex.Match) -> str { get(SAY_OWN, strings.toLower(m.text), m.text) })
+    SAY_WORDS.swap(t, fn(m: &regex.Match) -> str { say_english(strings.toLower(m.text)) })
+}
+
+// ---------- the voice ----------
+
+struct Voicebox { rate: int, voice: &voice.Voice }
+
+fn new_voicebox() -> &Voicebox! {
+    let v = voice.open(home(SAY_VOICE))?
+    &Voicebox{rate: v.rate, voice: v}
+}
+
+impl Voicebox {
+    // A cleaned sentence to sound; safe for more tasks at once.
+    fn make(mut self, sentence: str) -> [i16]! { self.voice.make(sentence)? }
+
+    // For the phone app: a whole text as a .wav file.
+    fn wav(mut self, text: str) -> [byte]! { say_wav(self.make(say_clean(text))?, self.rate) }
+}
+
+fn say_wav(pcm: [i16], rate: int) -> [byte] {
+    let le = binary.LittleEndian
+    let size = 2 * len(pcm)
+    let mut b = bytes("RIFF")
+    b = le.appendUint32(b, u32(36 + size))
+    for x in bytes("WAVEfmt ") { push(b, x) }
+    b = le.appendUint32(b, 16)
+    b = le.appendUint16(b, 1)                 // plain numbers
+    b = le.appendUint16(b, 1)                 // one channel
+    b = le.appendUint32(b, u32(rate))
+    b = le.appendUint32(b, u32(rate * 2))
+    b = le.appendUint16(b, 2)
+    b = le.appendUint16(b, 16)
+    for x in bytes("data") { push(b, x) }
+    b = le.appendUint32(b, u32(size))
+    for x in pcm { b = le.appendUint16(b, u16(x)) }
+    b
+}
+
+// ---------- tests ----------
+
+test "say: a text for the voice" {
+    assert say_clean("Het is 12:23.") == "Het is 12 uur 23."
+    assert say_clean("Om 9:00 en 14u30.") == "Om 9 uur en 14 uur 30."
+    assert say_clean("Versie 3.12 kost €4,50 bij 21 °C") == "Versie 3.12 kost 4 euro 50 bij 21 graden"
+    assert say_clean("Ha 😂 top!") == "Ha  top!"
+    assert say_clean("Je agenda is leeg.") == "Je agenda is leeg."
+    let x = say_clean("De screenshot staat in je downloads, op YouTube en in Gaming mode.")
+    assert strings.count(x, "[[") == 5
+    assert strings.contains(strings.replaceAll(x, "ˈ", ""), "skriːnʃ")
+}
+
+test "say: a wav file" {
+    let b = say_wav([1, -2], 22050)
+    assert len(b) == 48
+    assert str(b[0..4]) == "RIFF" && b[4] == 40 && b[40] == 4 && b[44] == 1 && b[46] == 254 && b[47] == 255
+}

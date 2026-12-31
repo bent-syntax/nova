@@ -1,0 +1,22 @@
+use "./base.ratel"
+use "task"
+// STUB. Group "voice" replaces this: the microphone and the loudspeaker of this PC, and the wake word.
+let SOUND_NONE: [[i16]] = []
+struct Mic { blocks: &task.Queue<[i16]>, name: str, gain: float }    // blocks of 1280 numbers, 80 ms, with the gain already in it
+fn sound_mic_count() -> int { 1 }
+fn sound_open_mic(want: str, heard: fn([i16])) -> &Mic! { fail "stub" }   // want: part of a name; "" chooses as pick_mic does
+struct Speaker { rate: int }
+fn sound_open_speaker(rate: int) -> &Speaker! { &Speaker{rate: rate} }        // the laptop's own speakers first
+let mut fake_wake = 0.0
+struct Wake { wait: int }
+fn new_wake() -> &Wake! { fail "stub" }                              // phone\train\wake.py class Live
+impl Mic { fn close(mut self) { } }
+impl Speaker {
+    fn write(mut self, pcm: [i16]) -> ! { sleep(0.002) }                          // takes about as long as the sound
+    fn close(mut self) { }                                           // after the last sound is out
+    fn abort(mut self) { }                                           // silent at once
+}
+impl Wake {
+    fn reset(mut self) { }
+    fn predict(mut self, block: [i16]) -> float { fake_wake }
+}

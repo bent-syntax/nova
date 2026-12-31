@@ -1,0 +1,298 @@
+// Commands from WhatsApp. The bridge on the home server (laptop.js) hands them out; we fetch them through an SSH tunnel that this PC opens,
+// so nothing here listens on the network. link_token.txt holds the shared key. Below: a WhatsApp update to the owner (notify.py).
+use "./base.ratel"
+use "./agent.ratel"
+use "encoding/base64"
+use "io"
+use "json"
+use "net"
+use "net/http"
+use "os/exec"
+use "strings"
+use "task"
+use "time"
+
+let LINK_NONE: [&Msg] = []
+let link_inbox = task.newQueue(LINK_NONE)       // read by the main loop
+
+let LINK_HOST = "user@100.64.0.2"
+let LINK_PORT = 18765
+let LINK_SSH = `C:\Windows\System32\OpenSSH\ssh.exe`
+let mut link_url = "http://127.0.0.1:{LINK_PORT}"       // a test has its own bridge
+let mut link_waits = [0.0, 3.0, 10.0, 30.0]             // the network may just be away for a moment
+
+struct LinkAnswer { code: int, text: str }
+
+fn link_ask(method: str, path: str, body: str, seconds: float) -> LinkAnswer! {
+    let token = strings.trimSpace(read_file(home("link_token.txt"))?)
+    let client = &http.Client{Timeout: time.Duration(int(seconds * 1000000000.0))}
+    let q = http.newRequest(method, link_url + path, strings.newReader(body))?
+    q.header.set("X-Token", token)
+    let r = client.do(q)?
+    let b, err = io.readAll(r.body)
+    r.body.close() catch { }
+    if err != nil { fail "{err}" }
+    LinkAnswer{code: r.statusCode, text: str(b)}
+}
+fn link_post(path: str, data: &json.Value, seconds: float) -> int! {
+    let r = link_ask("POST", path, data.text(), seconds)?
+    r.code
+}
+
+// The id as the bridge gave it: Msg.id holds it as JSON, so that a number stays a number.
+fn link_id(id: str) -> &json.Value { json.parse(id) catch { json.of(id) } }
+
+// Answers a question with the Claude on this PC. Text only, plus web search: whatever the bridge asks for, no other tools are allowed.
+fn link_think(m: &json.Value) {
+    let b = m.at("brain")
+    let mut a = agent_question(b.at("system").str(), b.at("prompt").str())
+    a.timeout = 90.0
+    if agent_true(b.at("tools")) { a.tools = "WebSearch" }      // no WebFetch: a web page could make it send the conversation along in an address
+    a.model = b.at("model").str()
+    a.effort = b.at("effort").str()
+    let text = agent_once(a) catch e {
+        print("think failed:", e)
+        ""
+    }
+    link_done(link_msg(m), text, false)                         // empty: the bridge answers it itself
+}
+
+fn link_msg(m: &json.Value) -> &Msg {
+    &Msg{id: m.at("id").text(), text: m.at("text").str(), say: m.at("say").str(), phone: false, locked: agent_true(m.at("locked")), clear: !m.has("clear") || agent_true(m.at("clear")), wake: false, stop: false, open: false, audio: [], jpeg: []}
+}
+
+// The result of a command. confirm: it is a yes/no question.
+fn link_done(m: &Msg, text: str, confirm: bool) {
+    let data = json.object().set("id", link_id(m.id)).set("text", agent_cut(text, 3000)).set("confirm", confirm)       // the bridge drops anything over 20 kB
+    task.start(fn() {
+        let mut err = ""
+        for w in link_waits {
+            sleep(w)
+            let code = link_post("/done", data, 10.0) catch e {
+                err = "{e}"
+                continue
+            }
+            if code == 200 || code == 410 { return }            // 410: the user already heard that it took too long
+            err = "{code}"
+        }
+        print("whatsapp reply failed:", err)
+    })
+}
+
+// Sends the owner a WhatsApp message. false when the link is down.
+fn link_notify(text: str) -> bool {
+    let code = link_post("/notify", json.object().set("text", text), 20.0) catch { 0 }
+    code == 200
+}
+
+fn link_tunnel(port: int, there: int) {
+    while true {
+        let c, err = net.dialTimeout("tcp", "127.0.0.1:{port}", time.Duration(1000000000))
+        if err == nil {                                         // a tunnel left by an earlier Nova still works
+            c.close() catch { }
+            sleep(15.0)
+            continue
+        }
+        let mut s = exec.command(LINK_SSH, "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+            "-L", "127.0.0.1:{port}:127.0.0.1:{there}", LINK_HOST)
+        hide(mut s)
+        s.run() catch { }
+        sleep(5.0)
+    }
+}
+
+// One question to the bridge: is there something?
+fn link_next() -> ! {
+    let r = link_ask("GET", "/next", "", 35.0)?
+    if r.code >= 400 { fail "{r.code}" }
+    let m = json.parse(r.text)?
+    if link_up != "up" { print("whatsapp link: up") }
+    link_up = "up"
+    if !agent_true(m.at("id")) { return }
+    if link_post("/got", json.object().set("id", m.at("id")), 10.0)? != 200 { return }        // the user was already told that it did not run
+    if agent_true(m.at("brain")) { task.start(fn() { link_think(m) }) }
+    else if m.at("text").kind() == "str" || m.at("say").kind() == "str" { link_inbox.put(link_msg(m)) }
+}
+let mut link_up = ""
+
+fn link_fetch() {
+    while true {
+        link_next() catch e {
+            if link_up != "down" { print("whatsapp link: down", e) }
+            link_up = "down"
+            sleep(3.0)
+        }
+    }
+}
+
+// Hermes that already runs on the home server (its API server: only calendar and notes, no terminal). Starting a new one for every question took 15 s before it even began.
+let HERMES_PORT = 18642
+let mut hermes_url = "http://127.0.0.1:{HERMES_PORT}"           // a test has its own
+fn hermes_warm(prompt: str, model: str, seconds: float) -> str! {
+    let list = json.parse("[]")?
+    list.add(json.object().set("role", "user").set("content", prompt))
+    let q = json.object().set("model", model).set("messages", list)
+    let r = http.newRequest("POST", hermes_url + "/v1/chat/completions", strings.newReader(q.text()))?
+    r.header.set("Authorization", "Bearer " + strings.trimSpace(read_file(home("hermes_token.txt"))?))
+    r.header.set("Content-Type", "application/json")
+    let client = &http.Client{Timeout: time.Duration(int(seconds * 1000000000.0))}
+    let a = client.do(r)?
+    let b = io.readAll(a.body)?
+    a.body.close() catch { }
+    if a.statusCode != 200 { fail "Hermes: {a.statusCode}" }
+    let text = strings.trimSpace(json.parse(str(b))?.at("choices").at(0).at("message").at("content").str())
+    if text == "" { fail "Hermes: empty answer" }
+    text
+}
+
+fn link_start() {
+    if exists(home("hermes_token.txt")) { task.start(fn() { link_tunnel(HERMES_PORT, 8642) }) }
+    if !exists(home("link_token.txt")) { return }
+    task.start(fn() { link_tunnel(LINK_PORT, LINK_PORT) })
+    task.start(link_fetch)
+}
+
+// ---------- notify.py: an update to the owner ----------
+// Sent by the bridge. When that link is down: by the desktop app of WhatsApp on the home server (wa_send.ps1). The number is in whatsapp_to.txt.
+
+let mut notify_ssh = notify_ssh_real       // a test puts a fake here
+
+// Over stdin: a long message would not fit in a Windows command line (8191 characters).
+fn notify_ssh_real(script: str) -> str! {
+    let mut c = exec.command(LINK_SSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", LINK_HOST, "powershell", "-NoProfile", "-Command", "-")
+    hide(mut c)
+    c.stdin = strings.newReader(script)
+    c.waitDelay = time.Duration(2000000000)
+    let timer = time.afterFunc(time.Duration(90000000000), fn() { if c.process != nil { c.process.kill() catch { } } })
+    let out, err = c.output()
+    timer.stop()
+    if err != nil && len(out) == 0 { fail "{err}" }
+    strings.trimSpace(str(out))
+}
+
+fn notify_write(name: str, data: [byte]) -> str { `[IO.File]::WriteAllBytes("$d\` + name + `", [Convert]::FromBase64String('` + base64.stdEncoding.encodeToString(data) + `')); ` }
+
+fn notify_send(text: str) { notify_try(text) }
+
+// true when the message was handed to WhatsApp.
+fn notify_try(text: str) -> bool {
+    let line = strings.join(strings.fields(text), " ")
+    if link_notify(agent_cut(line, 3000)) { return true }
+    let out = notify_desktop(line) catch e {
+        print("notify failed:", e)
+        return false
+    }
+    if out != "sent" { print("notify failed:", out[max(0, len(out) - 200)..]) }
+    out == "sent"
+}
+
+let NOTIFY_BOM: [byte] = [239, 187, 191]
+
+fn notify_desktop(line: str) -> str! {
+    let number = strings.join(filter(chars(read_file(home("whatsapp_to.txt"))?), fn(c: str) -> bool { c >= "0" && c <= "9" }), "")
+    let body = str(NOTIFY_BOM) + number + "\nNova: " + agent_cut(line, 900) + "\n"
+    let script = read_file(home("wa_send.ps1"))?
+    notify_ssh(`$ProgressPreference='SilentlyContinue'; $d="$HOME\nova-notify"; New-Item -ItemType Directory -Force $d | Out-Null; ` + notify_write("wa_send.ps1", bytes(script)) + notify_write("msg.txt", bytes(body)) +
+        `Remove-Item "$d\result.txt" -ErrorAction SilentlyContinue; ` +
+        `schtasks /create /tn NovaWhatsApp /sc once /st 00:00 /it /f /tr "powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $d\wa_send.ps1" 2>$null | Out-Null; ` +
+        `schtasks /run /tn NovaWhatsApp | Out-Null; foreach ($i in 1..40) { if (Test-Path "$d\result.txt") { break }; Start-Sleep 1 }; Get-Content "$d\result.txt"` + "\n")?
+}
+
+// ---------- tests: with a bridge of our own ----------
+fn link_bridge(answer: fn(str, str, str) -> LinkAnswer) -> net.Listener! {
+    let l = net.listen("tcp", "127.0.0.1:0")?
+    task.start(fn() {
+        http.serve(l, http.handlerFunc(fn(w: http.ResponseWriter, r: &http.Request) {
+            let b = io.readAll(r.body) catch { bytes("") }
+            let a = answer(r.uRL.path, r.header.get("X-Token"), str(b))
+            w.writeHeader(a.code)
+            io.writeString(w, a.text) catch { }
+        })) catch { }
+    })
+    link_url = "http://{l.addr().string()}"
+    l
+}
+
+test "link: a command, a question for the brain, and the answers" {
+    let was = env("NOVA_DATA")
+    let dir = os.mkdirTemp("", "nova")?
+    os.setenv("NOVA_DATA", dir)?
+    write_file(home("link_token.txt"), "made-up\n")?
+    let got = task.newQueue(AGENT_TEXTS)
+    let mut next = ""
+    let mut gone = 200
+    let mut busy = 1
+    let l = link_bridge(fn(path: str, token: str, body: str) -> LinkAnswer {
+        if token != "made-up" { return LinkAnswer{code: 403, text: ""} }
+        if path == "/next" { return LinkAnswer{code: 200, text: next} }
+        if path == "/got" { return LinkAnswer{code: gone, text: ""} }
+        if path == "/done" && busy > 0 { busy -= 1; return LinkAnswer{code: 500, text: ""} }
+        got.put(path + " " + body)
+        LinkAnswer{code: 200, text: ""}
+    })?
+    link_waits = [0.0, 0.05]
+    next = `{"id": 7, "text": "licht aan", "locked": true}`
+    link_next()?
+    let m = link_inbox.wait(1.0)?
+    assert m.text == "licht aan" && m.locked && m.clear && !m.phone && m.say == ""
+    link_done(m, "Oké. Antwoord ja of nee.", true)                          // the first time the bridge is busy
+    assert got.wait(3.0)? == `/done {"confirm":true,"id":7,"text":"Oké. Antwoord ja of nee."}`
+    gone = 410
+    link_next()?
+    assert link_inbox.size() == 0                                           // too late: it does not run
+    gone = 200
+    next = "\{\}"
+    link_next()?
+    assert link_inbox.size() == 0
+    let mut words: [str] = []
+    agent_run_claude = fn(w: [str], input: str, s: float) -> AgentEnded! { words = w; AgentEnded{code: 0, out: "antwoord op " + input, err: ""} }
+    next = `{"id": "q1", "brain": {"system": "s", "prompt": "hoi", "tools": ["Bash", "WebFetch"], "model": "m", "effort": "high"}}`
+    link_next()?
+    assert got.wait(3.0)? == `/done {"confirm":false,"id":"q1","text":"antwoord op hoi"}` && link_inbox.size() == 0
+    for i, x in words { if x == "--tools" || x == "--allowedTools" { assert words[i + 1] == "WebSearch" } }      // whatever the bridge asks for
+    agent_run_claude = fn(w: [str], input: str, s: float) -> AgentEnded! { fail "no" }
+    link_next()?
+    assert got.wait(3.0)? == `/done {"confirm":false,"id":"q1","text":""}`
+    assert notify_try("a\n b")
+    assert got.wait(1.0)? == `/notify {"text":"a b"}`
+    write_file(home("link_token.txt"), "wrong")?
+    assert !link_notify("x")
+    let _, err = link_ask("GET", "/next", "", 1.0)
+    assert err == nil && len(link_waits) == 2
+    l.close()?
+    // the link is down: the desktop app
+    write_file(home("whatsapp_to.txt"), "+32 000 11\n")?
+    write_file(home("wa_send.ps1"), "script")?
+    let mut sent = ""
+    notify_ssh = fn(s: str) -> str! { sent = s; "sent" }
+    assert notify_try("hallo é") && strings.contains(sent, "msg.txt") && strings.contains(sent, base64.stdEncoding.encodeToString(bytes(str(NOTIFY_BOM) + "3200011\nNova: hallo é\n")))
+    notify_ssh = fn(s: str) -> str! { "WhatsApp not in front" }
+    assert !notify_try("x")
+    os.setenv("NOVA_DATA", was)?
+    os.removeAll(dir)?
+}
+
+test "link: a question to Hermes" {
+    let dir = os.mkdirTemp("", "nova-hermes")?
+    let was = env("NOVA_DATA")
+    os.setenv("NOVA_DATA", dir)?
+    write_file(filepath.join(dir, "hermes_token.txt"), "geheim\n")?
+    let mut asked = ""
+    let l = net.listen("tcp", "127.0.0.1:0")?
+    let mut code = 200
+    task.start(fn() { http.serve(l, http.HandlerFunc(fn(w: http.ResponseWriter, r: &http.Request) {
+        asked = r.header.get("Authorization") + " " + str(io.readAll(r.body) catch { [] })
+        w.writeHeader(code)
+        w.write(bytes("\{\"choices\": [\{\"message\": \{\"content\": \" Je hebt niets. \"\}\}]\}")) catch { }
+    })) catch { } })
+    let url = hermes_url
+    hermes_url = "http://" + l.addr().string()
+    assert hermes_warm("wat \"heb\" ik", "m", 5.0)? == "Je hebt niets."
+    assert strings.hasPrefix(asked, "Bearer geheim ") && strings.contains(asked, `wat \"heb\" ik`)
+    code = 500
+    let _, err = hermes_warm("x", "m", 5.0)
+    assert err != nil
+    l.close()?
+    hermes_url = url
+    os.setenv("NOVA_DATA", was)?
+}

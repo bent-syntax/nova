@@ -1,0 +1,24 @@
+# never in here: keys, tokens, voice and face profiles, models, logs
+*.exe
+*.log
+*.err
+*.json
+*.keystore
+*password*
+*token*
+.env
+__pycache__/
+data/*
+!data/reel.js
+!data/face/
+!data/phone/
+!data/unlock/
+data/*/build/
+data/*/dist/
+data/*/libs/
+data/*/assets/
+data/*/out/
+data/phone/train/cache/
+make/feat/t?/
+make/feat/data/
+camera/build/

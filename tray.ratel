@@ -1,0 +1,215 @@
+// Nova's icon next to the clock (in the menu of hidden icons): on, off and restart, and the same for the motorised stand. A process of its own, so it stays when she is off. Run: nova.exe tray
+use "dll"
+use "net"
+use "os/exec"
+use "runtime"
+use "task"
+use "./base.ratel"
+use "./face.ratel"
+use "./words.ratel"
+
+let TRAY_READY = "NovaReady"          // the main loop holds this while she listens
+let TRAY_MESSAGE = 0x8001
+let TRAY_SWITCH = 1
+let TRAY_RESTART = 2
+let TRAY_STAND = 3
+
+struct TrayLook { tip: str, icon: str, menu: str, act: str }
+
+// What the icon shows. busy: what start-nova.ps1 is doing now, or "".
+fn tray_look(on: bool, busy: str) -> TrayLook {
+    if busy != "" { return TrayLook{tip: "Nova: {busy}…", icon: pick(on, "nova.ico", "nova-off.ico"), menu: "", act: ""} }
+    if on { TrayLook{tip: "Nova staat aan", icon: "nova.ico", menu: "Uitzetten", act: "-Stop"} }
+    else { TrayLook{tip: "Nova staat uit", icon: "nova-off.ico", menu: "Aanzetten", act: ""} }
+}
+// The stand (stand\stand.py nova) is a program of its own. It starts in a window, because the user must confirm there how the arm stands before anything moves.
+struct TrayStand { menu: str, act: str }        // act: "start", "stop", or "" for only telling
+fn tray_stand(open: bool, on: bool) -> TrayStand {
+    if on { TrayStand{menu: "Stand stoppen", act: "stop"} }
+    else if open { TrayStand{menu: "Stand: kijk in het venster", act: ""} }
+    else { TrayStand{menu: "Stand starten", act: "start"} }
+}
+fn tray_stand_now() -> TrayStand { tray_stand(tray_there("NovaStand"), tray_there("NovaStandOn")) }
+
+fn tray_failed(code: int) -> str {
+    if code == 2 { "Nova slaapt nu. Maak haar eerst wakker." } else { "Dat is niet gelukt. Kijk in nova.err." }
+}
+
+fn tray_there(name: str) -> bool {
+    let k = dll.of("kernel32.dll")
+    let h = k.call("OpenMutexW", 0x100000, false, name)
+    if h == 0 { return false }
+    k.call("CloseHandle", h)
+    true
+}
+
+struct Tray { h: int, folder: str, busy: str, wrong: str, shown: str, asked: bool, stands: bool, icons: {str: int}, there: bool, code: int, done: &task.Flag }
+
+fn tray_put(mut d: [byte], at: int, most: int, text: str) {
+    let w = dll.wide(text)
+    for i in 0..min(most, len(w)) { d[at + i] = w[i] }
+}
+
+// NOTIFYICONDATAW for 64 bits.
+fn tray_data(h: int, icon: int, tip: str, note: str) -> [byte] {
+    let mut d = dll.bytes(976)
+    dll.put32(d, 0, 976)
+    dll.put64(d, 8, h)
+    dll.put32(d, 16, 1)
+    let what: int = if note == "" { 7 } else { 0x17 }
+    dll.put32(d, 20, what)       // MESSAGE | ICON | TIP, and INFO
+    dll.put32(d, 24, TRAY_MESSAGE)
+    dll.put64(d, 32, icon)
+    tray_put(mut d, 40, 254, tip)
+    tray_put(mut d, 304, 510, note)
+    tray_put(mut d, 820, 126, "Nova")
+    dll.put32(d, 948, 2)
+    d
+}
+
+impl Tray {
+    fn icon(mut self, name: str) -> int {
+        if !has(self.icons, name) {
+            let u = dll.of("user32.dll")
+            self.icons[name] = u.call("LoadImageW", nil, filepath.join(self.folder, name), 1, u.call("GetSystemMetrics", 49), u.call("GetSystemMetrics", 50), 0x10)
+        }
+        self.icons[name]
+    }
+    // Shows the state. Explorer may start after this, or start again: then the icon is added again.
+    fn show(mut self) {
+        let k = tray_look(tray_there(TRAY_READY), self.busy)
+        let note = self.wrong
+        if self.there && note == "" && self.shown == k.tip + k.icon { return }
+        let s = dll.of("shell32.dll")
+        let d = tray_data(self.h, self.icon(k.icon), k.tip, note)
+        if dll.i32(s.call("Shell_NotifyIconW", 1, d)) == 0 && dll.i32(s.call("Shell_NotifyIconW", 0, d)) == 0 {
+            self.there = false
+            return
+        }
+        self.there = true
+        self.wrong = ""
+        self.shown = k.tip + k.icon
+    }
+    fn menu(mut self) {
+        let u = dll.of("user32.dll")
+        let k = tray_look(tray_there(TRAY_READY), self.busy)
+        let m = u.call("CreatePopupMenu")
+        u.call("AppendMenuW", m, 3, 0, k.tip)                  // grey: only tells
+        if k.menu != "" {
+            u.call("AppendMenuW", m, 0x800, 0, nil)
+            u.call("AppendMenuW", m, 0, TRAY_SWITCH, k.menu)
+            if k.act != "" { u.call("AppendMenuW", m, 0, TRAY_RESTART, "Herstarten") }
+        }
+        let s = tray_stand_now()
+        u.call("AppendMenuW", m, 0x800, 0, nil)
+        u.call("AppendMenuW", m, pick_grey(s.act == ""), TRAY_STAND, s.menu)
+        let at = dll.bytes(8)
+        u.call("GetCursorPos", at)
+        u.call("SetForegroundWindow", self.h)                   // else the menu stays open after a click beside it
+        let hit = dll.i32(u.call("TrackPopupMenu", m, 0x182, dll.i32(dll.get32(at, 0)), dll.i32(dll.get32(at, 4)), 0, self.h, nil))
+        u.call("PostMessageW", self.h, 0, 0, 0)
+        u.call("DestroyMenu", m)
+        if hit == TRAY_SWITCH { self.act(k.act, pick(k.act == "", "gaat aan", "gaat uit")) }
+        if hit == TRAY_RESTART { self.act("-Restart", "herstart") }
+        if hit == TRAY_STAND { self.stand() }
+    }
+    fn stand(mut self) {
+        match tray_stand_now().act {                            // of now: the menu can have been open for a while
+            "start" => {
+                // the window closes after a normal end, and stays with the reason after a mistake
+                if dll.of("shell32.dll").call("ShellExecuteW", self.h, "open", "cmd.exe", "/c title Nova stand & python stand.py nova || pause", filepath.join(self.folder, "stand"), 1) <= 32 { self.wrong = "De stand start niet." }
+            },
+            "stop" => {
+                let c = net.dial("udp", FACE_STAND) catch { return }
+                c.write(bytes(`{"quit": true}`)) catch { }
+                c.close() catch { }
+            },
+            _ => { },
+        }
+    }
+    // Tells it when the stand ended, however that went.
+    fn watch(mut self) {
+        let on = tray_there("NovaStandOn")
+        if self.stands && !on { self.wrong = "De stand is gestopt. Ondersteun de arm: na een tijd valt de EV3 in slaap en laten de motoren los." }
+        self.stands = on
+    }
+    fn act(mut self, how: str, busy: str) {
+        self.busy = busy
+        let folder = self.folder
+        task.start(fn() {
+            let mut words = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", filepath.join(folder, "start-nova.ps1")]
+            if how != "" { push(words, how) }
+            let mut c = exec.command("powershell.exe", words...)
+            c.dir = folder
+            hide(mut c)
+            let err = c.run()
+            let mut code = 0
+            if err != nil { code = if c.processState == nil { 1 } else { c.processState.exitCode() } }
+            let until = now() + 60.0                            // loading her models takes a while
+            while err == nil && how != "-Stop" && !tray_there(TRAY_READY) && now() < until { sleep(0.3) }
+            if err == nil && how != "-Stop" && !tray_there(TRAY_READY) { code = 1 }
+            self.code = code
+            self.done.set()
+        })
+    }
+}
+
+fn pick_grey(yes: bool) -> int { if yes { 3 } else { 0 } }
+
+fn tray_main() -> ! {
+    if tray_there("NovaTray") { return }                       // it runs already
+    dll.of("kernel32.dll").call("CreateMutexW", nil, false, "NovaTray")
+    runtime.lockOSThread()
+    let u = dll.of("user32.dll")
+    let none: {str: int} = {}
+    let mut t = &Tray{h: 0, folder: filepath.dir(os.executable()?), busy: "", wrong: "", shown: "", asked: false, stands: false, icons: none, there: false, code: 0, done: task.newFlag()}
+    let again = dll.u32(u.call("RegisterWindowMessageW", "TaskbarCreated"))
+    let proc = dll.callback(4, fn(p: [int]) -> int {
+        let msg = dll.u32(p[1])
+        if msg == again { t.there = false }
+        if msg == TRAY_MESSAGE {
+            let what = p[3] & 0xFFFF
+            if what == 0x202 || what == 0x205 { t.asked = true }      // left or right button up
+            return 0
+        }
+        u.call("DefWindowProcW", p[0], p[1], p[2], p[3])
+    })
+    let name = dll.wide("NovaTray")
+    let c = dll.bytes(72)                                       // WNDCLASSW, see mics_on_tap
+    dll.put64(c, 8, proc)
+    dll.put64(c, 64, dll.address(name))
+    u.call("RegisterClassW", c)
+    dll.keep(name)
+    t.h = u.call("CreateWindowExW", 0x80, "NovaTray", "Nova", 0x80000000, 0, 0, 0, 0, nil, nil, nil, nil)
+    if t.h == 0 { fail "no window for the icon" }
+    let m = dll.bytes(48)
+    while true {
+        u.call("MsgWaitForMultipleObjects", 0, nil, false, 1000, 0x4FF)
+        while dll.i32(u.call("PeekMessageW", m, nil, 0, 0, 1)) != 0 { u.call("DispatchMessageW", m) }
+        if t.done.isSet() {
+            t.done.clear()
+            t.busy = ""
+            if t.code != 0 { t.wrong = tray_failed(t.code) }
+        }
+        if t.asked {
+            t.asked = false
+            t.menu()
+        }
+        t.watch()
+        t.show()
+    }
+}
+
+// ---------- tests ----------
+test "tray: what it shows" {
+    let on = tray_look(true, "")
+    assert on.menu == "Uitzetten" && on.act == "-Stop" && on.icon == "nova.ico"
+    let off = tray_look(false, "")
+    assert off.menu == "Aanzetten" && off.act == "" && off.icon == "nova-off.ico"
+    assert tray_look(true, "herstart").menu == ""              // no second click while it works
+    assert tray_failed(2) != tray_failed(1)
+    assert !tray_there("NovaNobodyHasThis")
+    assert tray_stand(false, false).act == "start" && tray_stand(true, true).act == "stop" && tray_stand(true, false).act == ""      // while he must still confirm, no second one
+    let d = tray_data(5, 6, "Nova staat aan", "")
+    assert len(d) == 976 && dll.get32(d, 0) == 976 && dll.get32(d, 20) == 7 && d[40] == byte(78)
+}

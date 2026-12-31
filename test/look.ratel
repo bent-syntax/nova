@@ -1,0 +1,3 @@
+use "./base.ratel"
+// STUB. Group "eyes" replaces this.
+struct LookPoint { x: float, y: float, z: float }

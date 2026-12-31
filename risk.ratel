@@ -1,0 +1,443 @@
+// Is a PowerShell script that is not on the allow list of shell.ratel ordinary, or dangerous? The user wants to be asked about dangerous things only.
+// risk_weigh gives the reasons to ask; none = just do it. A closed list: only what is recognised as ordinary gets through, judged by the value it gets
+// and not by how it is written. Everything else asks. RISK is a second net on top and gives the question a clear reason.
+// What may never run at all (passwords, security settings, wiping) is decided before this, in shell.ratel. The checks are in shell.ratel too.
+use "./pc.ratel"
+use "./shell.ratel"
+use "regex"
+use "archive/zip"
+use "os"
+use "strings"
+
+struct RiskSign { is: &regex.Re, why: str }
+
+let RISK = [
+    RiskSign{is: shell_re(`(?i)\brunas\b|\bg?sudo\b|-credential|administrator|\bbeheerder`), why: "needs administrator rights"},
+    RiskSign{is: shell_re(`(?i)\bhk(lm|cu|cr|u|ey_\w+)\b|registry::|\breg(\.exe)?\s|regedit`), why: "changes the registry"},
+    RiskSign{is: shell_re(`(?i)\b(start|stop|restart|set|new|remove|suspend|resume)-service\b|\bsc(\.exe)?\s|\bnet1?(\.exe)?\s|\bnetsh|\bdism|\bsfc\b|pnputil|takeown|\bicacls|set-acl|bcdboot|setenvironmentvariable|\bsetx\b` +
+        `|\b(enable|disable|set|new|remove|reset|rename|add)-(net|pnp|win|smb|dns|sched|local|comp|bitl|vm|print|ps|app|disk|vol|date|time|cult)\w*`), why: "changes Windows settings"},
+    RiskSign{is: shell_re(`(?i)\b(restart|stop)-computer|\bshutdown\b|\blogoff\b`), why: "switches off the PC or logs out"},
+    RiskSign{is: shell_re(`(?i)\b(remove|clear)-(?!host\b)\w+|delete|\bunlink|truncate|recyclebin`), why: "deletes"},
+    RiskSign{is: shell_re(`(?i)install|\bwinget\b|\bchoco\b|\bscoop\b|-package\b|appxpackage|\bmsiexec|\bpip3?\b|\bnp[mx]\b`), why: "installs or removes programs"},
+    RiskSign{is: shell_re(`(?i)\b(ssh|scp|sftp|ftp|rsync|rclone|ncat?|telnet|nslookup)\b|resolve-dns|send-mail|net\.(sockets|http|mail|dns)|(tcp|udp)client|computername|test-(net)?connection|cimsession|pssession|webrequest|xmlhttp|winhttp`), why: "uses the network"},
+    RiskSign{is: shell_re(`(?i)invoke-(expression|command|cimmethod|wmimethod)|\biex\b|\bicm\b|scriptblock|\.\s*(dynamic)?invoke|add-type|dllimport|reflection|assembly|gettype|wmiclass|\[ref\]|import-module|\bipmo\b|sendkeys|wscript` +
+        `|shellexecute|invokeverb|namespace\(|\bdoit|marshal|base64|\[char|-bxor|executioncontext|-alias\b|\b[sn]al\b|psdefaultparam|\bfunction\b|\bfilter\s+\w|-job\b|register-|movehere|copyhere|-variable\b|\bsv\b`), why: "runs code that cannot be checked"},
+]
+let RISK_MOVES = ["copy-item", "move-item", "rename-item", "compress-archive", "expand-archive"]
+let RISK_WRITER = shell_alias(`
+new-item new-item ni md mkdir
+set-content set-content
+add-content add-content ac
+out-file out-file
+export-csv export-csv epcsv
+tee-object tee-object tee
+copy-item copy-item cp cpi copy
+move-item move-item mv mi move
+rename-item rename-item rni ren
+compress-archive compress-archive
+expand-archive expand-archive`)
+let RISK_SWITCHES = ["append", "recurse", "nonewline", "notypeinformation"]
+let RISK_VALUES = strings.fields("path literalpath destination destinationpath filepath value itemtype type newname encoding compressionlevel inputobject delimiter width erroraction ea")
+let RISK_QUIET = strings.fields("set-clipboard scb get-clipboard gcb wait-process get-uptime get-history out-host oh out-default write-verbose write-warning write-information get-verb get-alias get-host")
+let RISK_LISTS = ["get-childitem", "get-item", "test-path", "resolve-path", "convert-path", "set-location", "push-location"]   // these show or visit a folder, they do not read what is in the files
+let RISK_APPS = strings.fields("firefox msedge chrome notepad calc mspaint explorer spotify discord steam code vlc snippingtool")
+// Program of Windows: the arguments it may have (values, joined with a space). nova: she runs under that name now, no longer as python.
+let RISK_NATIVE = shell_patterns(`
+calc
+snippingtool
+osk
+magnify
+charmap
+winver
+clip
+where [\w.-]+
+timeout (/t )?\d+( /nobreak)?
+tree ([a-z]:\\[\w \\.-]*)?( ?/[fa])*
+taskkill (/[ft] )*/(im (?!.*(python|nova|explorer|svchost|csrss|lsass|winlogon|dwm))[\w .-]+|pid \d+)( /[ft])*
+findstr (/[ivnrcl] )*[\w .:-]+`)
+let RISK_GIT = shell_re(strings.join(strings.fields(`(-C\0[^\0]+\0|--no-pager\0|-c\0safe\.directory=[^\0]+\0)*(
+    (status|log|show|diff|shortlog|ls-files|rev-parse|describe|blame)(\0(--(oneline|short|stat|cached|staged|name-only|name-status|all|graph|decorate|porcelain|branch|abbrev-ref|show-toplevel|tags|always|no-ext-diff|no-textconv|(author|since|until|pretty|format|max-count|grep)=[^\0]*)|-\d+|-[nsbpw]|[^-\0][^\0]*))*
+    |grep(\0(-[nilwEFc]+|[^-\0][^\0]*))+ | add(\0(-A|--all|-u|[^-\0][^\0]*))+ | mv(\0[^-\0][^\0]*){2} | commit(\0(-a|-m|-am|--message)|\0(?<=-m\0|am\0|ge\0)[^\0]*)+)`), ""))
+let RISK_VITAL = shell_re(`(?i)[*?\[]|python|nova|explorer|svchost|csrss|lsass|winlogon|dwm`)
+// git hooks, editor tasks, instructions for an AI: these make another program do something
+let RISK_OWN_RULES = shell_re(`(?i)(^|\\)(\.[^\\]*|(claude|agents|memory)\.md|package(-lock)?\.json|settings\.json|desktop\.ini)(\\|$)`)
+
+let RISK_LINK = shell_re(`(?i)(https?://|ms-settings:)[^\s"'|&<>^\x60]{1,280}`)
+let RISK_EXE = shell_re(`(?i)\.exe$`)
+let RISK_PLACE = shell_re(`(?i)([a-z]:|~)?[\\/]?[^:*?"<>|%]+`)
+let RISK_WHOLE = shell_re(`(?i)^([a-z]:|~)[\\/]`)
+let RISK_NETWORK = shell_re(`^\s*(\\\\|//)|^.*::\\\\`)
+let RISK_MADE_UP = shell_re(`(?i)convertfrom-|import-|ipcsv`)
+let RISK_OPTION = shell_re(`unknown option -(\w{3,})`)
+let RISK_WILD = shell_re(`[*?\[]`)
+let RISK_PROGRAM = shell_re(`(?i)([a-z]:[\\/].+|[\w.+-]+)`)
+let RISK_FOREIGN = shell_re(`(?i)[\\/](downloads|temp)([\\/]|$)`)
+let RISK_DRIVE = shell_re(`(?i)^[a-z]:[\\/]`)
+let RISK_DOTS = shell_re(`(^|[\\/])\.\.?(?=[\\/])`)
+let RISK_ODD_END = shell_re(`[. ]([\\/]|$)`)
+let RISK_NOT_THERE = shell_re(`^(appdata(\\|$)|nova(\\|$)|.*powershell(\\|$))`)      // nova: her own program is there now
+let RISK_PRIVATE = shell_re(`^(appdata|nova|\.[^\\]*)(\\|$)`)
+
+fn risk_null(n: &ShellNode) -> bool { n.t == "VariableExpression" && shell_lower(n.need("VariablePath")) == "null" }
+
+fn risk_ends(s: str, ends: [str]) -> bool {
+    for e in ends { if strings.hasSuffix(s, e) { return true } }
+    false
+}
+
+fn risk_starts(s: str, starts: [str]) -> bool {
+    for x in starts { if strings.hasPrefix(s, x) { return true } }
+    false
+}
+
+// Something that is only shown when it is opened: a web page, a page of Settings, a folder, a document, a well-known app.
+fn risk_target(t: str, bare: bool) -> bool {
+    if RISK_LINK.is(t) { return true }
+    if contains(RISK_APPS, shell_lower(RISK_EXE.sub(t, ""))) { return bare }
+    if !RISK_PLACE.is(t) || strings.hasPrefix(t, `\\`) || strings.hasPrefix(t, "//") || t != strings.trimRight(t, ". ") || !RISK_WHOLE.has(t) { return false }
+    let place: str = if strings.hasPrefix(t, "~") { SHELL_HOME + t[1..] } else { t }
+    let full = shell_real(place) catch { return false }
+    !strings.hasPrefix(full, `\\`) && (shell_is_dir(full) || risk_ends(shell_lower(full), PC_OPENS))
+}
+
+struct RiskBook { j: &ShellJudge, found: [str] }
+
+fn risk_weigh(j: &ShellJudge, script: str) -> [str] {
+    let b = &RiskBook{j: j, found: []}
+    let mut pipes: {int: [&ShellNode]} = {}
+    for n in j.all {
+        if n.t == "Pipeline" { for i, e in n.need_list("PipelineElements") { pipes[e.id] = n.need_list("PipelineElements")[..i] } }
+    }
+    let mut message: {int: bool} = {}        // the message of a commit is no command
+    for c in j.cmds {
+        if j.name(c) != "git" { continue }
+        for e in c.need_list("CommandElements")[1..] { if e.t == "StringConstantExpression" && strings.contains(e.text_of("Value"), " ") { message[e.id] = true } }
+    }
+    let mut plain = strings.replaceAll(script, "`", "")
+    for n in j.all { if message[n.id] { plain = strings.replaceAll(plain, n.need("Value"), "") } }
+    let mut said: [str] = []
+    let mut lines = [plain]
+    for n in j.all {
+        if contains(["StringConstantExpression", "ExpandableStringExpression", "BinaryExpression", "Command"], n.t) && !message[n.id] {
+            let s = j.value(n)
+            if s.ok {
+                push(said, s.s)
+                push(lines, s.s)
+            }
+        }
+    }
+    let text = strings.join(lines, "\n")
+    for r in RISK { if shell_has(r.is, text) { b.add(r.why, nil) } }
+    if shell_has(SHELL_FETCH, text) { b.add("uses the network", nil) }
+    for s in said { if RISK_NETWORK.has(s) { b.add("uses a network folder", nil) } }
+    let mut made_up = shell_has(RISK_MADE_UP, script)         // objects whose .Path can say anything
+    for n in j.all { if n.t == "Hashtable" { made_up = true } }
+    for k in j.kinds {
+        let n = k.n
+        if k.why == "runs" || k.why == "writes to a file" { continue }       // judged below, one by one
+        if k.why == "path is only known while it runs" && contains(RISK_LISTS, j.name(n)) && !made_up {
+            let mut fine = true
+            for e in n.need_list("CommandElements")[1..] {
+                if e.t == "CommandParameter" || e.t == "ConstantExpression" || j.value(e).ok { continue }
+                if !(e.t == "MemberExpression" && !e.full("Static") && contains(["fullname", "path", "directoryname", "name"], shell_low(e.at("Member")))) { fine = false }
+            }
+            if fine { continue }
+        }
+        if k.why == "reads files that are only known while it runs" && b.flat() { continue }      // listed() looked in that folder
+        if k.why == "takes its input from the pipeline" && n.t == "Pipeline" {
+            let mut commands = true
+            for e in n.need_list("PipelineElements") { if e.t != "Command" { commands = false } }
+            if commands && j.name(n.need_list("PipelineElements")[0]) == "get-childitem" && b.flat() { continue }
+        }
+        if k.why == "calls a method" && shell_low(n.at("Member")) == "windows" && !n.full("Static") && !n.full("Arguments") { continue }   // the open windows of Explorer
+        let option = RISK_OPTION.full(k.why)
+        if option != nil {        // shortened name of an option that is on the list
+            let mut fits = 0
+            for p in keys(SHELL_CMDS[j.name(n)].params) { if strings.hasPrefix(p, option.group(1)) { fits += 1 } }
+            if fits == 1 { continue }
+        }
+        b.add(k.why, n)
+    }
+    for n in j.all { if n.t == "FileRedirection" && !risk_null(n.at("Location")) { b.writes(n.at("Location"), nil, n.full("Append"), n, "") } }
+    for c in j.odd { b.program(c, j.name(c), pipes[c.id]) }
+    b.found
+}
+
+fn risk_only(used: [str], known: [str]) -> bool {
+    for o in used { if !contains(known, o) { return false } }
+    true
+}
+
+impl RiskBook {
+    fn add(mut self, why: str, n: &ShellNode) {
+        let line: str = if n == nil { why } else { why + ": " + self.j.src(n, 160) }
+        if !contains(self.found, line) { push(self.found, line) }
+    }
+
+    // Every Get-ChildItem looks in one folder that is written out, without subfolders.
+    fn flat(self) -> bool {
+        for c in self.j.cmds {
+            if self.j.name(c) != "get-childitem" { continue }
+            let mut first = SHELL_UNKNOWN
+            let mut seen = false
+            for e in c.need_list("CommandElements")[1..] {
+                if e.t == "CommandParameter" {
+                    if !contains(["filter", "file", "path", "literalpath", "af"], shell_lower(e.need("ParameterName"))) { return false }
+                } else if !seen {
+                    first = self.j.value(e)
+                    seen = true
+                }
+            }
+            if !first.ok || RISK_WILD.has(shell_split(first.s).dir) || strings.contains(first.s, "[") { return false }
+        }
+        true
+    }
+
+    fn program(mut self, c: &ShellNode, name: str, before: [&ShellNode]) {
+        let j = self.j
+        let els = c.need_list("CommandElements")
+        let args = els[1..]
+        let mut opts: [str] = []
+        let mut known: [ShellKnown] = []
+        for e in args {
+            if e.t == "CommandParameter" {
+                push(opts, shell_lower(e.need("ParameterName")))
+                if e.full("Argument") { push(known, j.value(e.at("Argument"))) }
+            } else { push(known, j.value(e)) }
+        }
+        let mut unknown = false
+        for k in known { if !k.ok { unknown = true } }
+        if c.text_of("InvocationOperator") == "Dot" {
+            self.add("runs a script", c)
+            return
+        }
+        if contains(RISK_QUIET, name) {
+            if !risk_only(opts, ["value", "raw", "append", "name", "id", "timeout", "message"]) { self.add("unclear option", c) }
+            return
+        }
+        if has(RISK_WRITER, name) {
+            self.writer(c, name, args, before)
+            return
+        }
+        if name == "new-object" {
+            if len(opts) == 0 || !risk_only(opts, ["comobject"]) || len(known) != 1 || !known[0].ok || known[0].s != "Shell.Application" { self.add("uses an object that can do anything", c) }
+            return
+        }
+        if name == "stop-process" || name == "spps" || name == "kill" {
+            if len(before) > 0 {
+                let mut from: [ShellKnown] = []
+                if len(known) == 0 && len(before) == 1 && before[0].t == "Command" && j.name(before[0]) == "get-process" {        // Get-Process x | Stop-Process
+                    let those = before[0].need_list("CommandElements")
+                    if len(those) > 1 { push(from, j.value(those[1])) }
+                }
+                known = from
+            }
+            let mut vital = len(known) == 0
+            for k in known { if !k.ok || shell_has(RISK_VITAL, k.s) { vital = true } }
+            if !risk_only(opts, ["name", "id", "force", "erroraction", "ea"]) || vital { self.add("stops programs", c) }
+            return
+        }
+        if unknown {
+            self.add("starts something that is only known while it runs", c)
+            return
+        }
+        if contains(["start-process", "saps", "start", "invoke-item", "ii"], name) {
+            if !risk_only(opts, ["filepath", "path", "literalpath", "argumentlist"]) || len(known) == 0 ||
+                len(opts) > 0 && args[0].t == "CommandParameter" && shell_lower(args[0].need("ParameterName")) == "argumentlist" {
+                self.add("unclear option", c)
+                return
+            }
+            let mut fine = true
+            for i, k in known { if !risk_target(k.s, i == 0) { fine = false } }
+            if !fine || contains(RISK_APPS, shell_lower(known[0].s)) && (j.odd_cd || len(j.bases) > 1) { self.add("starts a program", c) }
+            return
+        }
+        let first = j.value(els[0])
+        if !first.ok {
+            self.add("runs something that is only known while it runs", c)
+            return
+        }
+        let mut line: [str] = []
+        for e in args {
+            if e.t == "CommandParameter" { push(line, j.src(e, 9999)) } else { push(line, j.value(e).s) }
+        }
+        let parts = strings.split(strings.replaceAll(first.s, "/", `\`), `\`)
+        let exe = shell_lower(RISK_EXE.sub(parts[len(parts) - 1], ""))
+        let mut found = ""
+        if RISK_PROGRAM.is(first.s) { found = shell_which(first.s, shell_path()) }
+        let mut where = ""
+        if found != "" { where = shell_norm_case(shell_real(found) catch { "" }) }
+        let mut targets = true
+        for k in line { if !risk_target(k, false) { targets = false } }
+        if strings.hasSuffix(where, exe + ".exe") && risk_under(where, ["SystemRoot"]) {
+            if has(RISK_NATIVE, exe) && RISK_NATIVE[exe].is(strings.join(line, " ")) && (exe != "findstr" || len(before) > 0) { return }
+            if contains(["explorer", "notepad", "mspaint"], exe) && len(line) <= 1 && targets { return }
+        } else if strings.hasSuffix(where, `\git.exe`) && risk_under(where, ["ProgramFiles", "ProgramFiles(x86)"]) && exe == "git" {
+            let mut places: [str] = if len(j.bases) > 1 { copy(j.bases[1..]) } else { copy(j.bases) }
+            let mut trusted = false
+            for i, k in line {
+                if k == "-C" && i + 1 < len(line) { push(places, line[i + 1]) }
+                if strings.hasPrefix(shell_lower(k), "safe.directory") { trusted = true }
+            }
+            let mut foreign = false
+            for p in places {
+                if shell_has(RISK_FOREIGN, p) { foreign = true }
+                if trusted && risk_starts(shell_lower(p), [shell_lower(SHELL_HOME), "c:"]) { foreign = true }
+            }
+            if RISK_GIT.is(strings.join(line, "\0")) && !foreign { return }      // a project somebody else made can hold commands of its own
+            self.add("changes a git project or runs its commands", c)
+            return
+        } else if where != "" && contains(RISK_APPS, exe) && risk_under(where, ["ProgramFiles", "ProgramFiles(x86)"]) && targets { return }
+        self.add("runs", c)
+    }
+
+    fn writer(mut self, c: &ShellNode, name: str, args: [&ShellNode], before: [&ShellNode]) {
+        let kind = RISK_WRITER[name]
+        let mut named: {str: &ShellNode} = {}
+        let mut free: [&ShellNode] = []
+        if len(before) > 0 && (contains(RISK_MOVES, kind) || kind == "new-item") {
+            self.add("takes its input from the pipeline", c)
+            return
+        }
+        let mut i = 0
+        while i < len(args) {
+            let e = args[i]
+            i += 1
+            if e.t != "CommandParameter" {
+                push(free, e)
+                continue
+            }
+            let o = shell_lower(e.need("ParameterName"))
+            if (o == "force" && kind == "new-item" || contains(RISK_SWITCHES, o)) && !e.full("Argument") {
+                named[o] = e
+                continue
+            }
+            if !contains(RISK_VALUES, o) {
+                self.add("may overwrite files or do more than it seems", c)
+                return
+            }
+            let mut v = e.get("Argument")
+            if v == nil {
+                if i >= len(args) || args[i].t == "CommandParameter" {
+                    self.add("unclear option", c)
+                    return
+                }
+                v = args[i]
+                i += 1
+            }
+            named[o] = v
+        }
+        let mut t = shell_known("")
+        if has(named, "itemtype") { t = self.j.value(named["itemtype"]) } else if has(named, "type") { t = self.j.value(named["type"]) }
+        let folder = name == "md" || name == "mkdir" || t.ok && shell_lower(t.s) == "directory"
+        if kind == "new-item" && !folder && (has(named, "force") || !t.ok || t.s != "" && shell_lower(t.s) != "file") {
+            self.add("may overwrite files or makes a link", c)
+            return
+        }
+        let mut path: &ShellNode = nil
+        for o in ["filepath", "path", "literalpath"] { if has(named, o) { path = named[o] } }        // the last one that is there wins
+        if path == nil && len(free) > 0 {
+            path = free[0]
+            free = free[1..]
+        }
+        let mut to: &ShellNode = nil
+        if contains(RISK_MOVES, kind) {
+            for o in ["newname", "destination", "destinationpath"] { if has(named, o) { to = named[o] } }
+            if to == nil && len(free) > 0 {
+                to = free[0]
+                free = free[1..]
+            }
+        }
+        let most: int = if contains(["set-content", "add-content", "new-item"], kind) { 1 } else { 0 }
+        if path == nil || contains(RISK_MOVES, kind) && to == nil || len(free) > most {
+            self.add("target is unclear", c)
+            return
+        }
+        let what: str = if folder { "folder" } else { kind }
+        self.writes(path, to, kind == "add-content" || has(named, "append"), c, what)
+    }
+
+    // New files in the user's own folders are fine. Not: replacing something, programs, settings folders, targets that are only known while it runs.
+    fn writes(mut self, path: &ShellNode, to: &ShellNode, append: bool, c: &ShellNode, kind: str) {
+        let why = self.write_risk(path, to, append, kind)
+        if why != "" { self.add(why, c) }
+    }
+
+    fn write_risk(mut self, path: &ShellNode, to: &ShellNode, append: bool, kind: str) -> str {
+        let j = self.j
+        let mut known = [j.value(path)]
+        if to != nil { push(known, j.value(to)) }
+        for p in known { if !p.ok || j.odd_cd || len(j.bases) > 1 && !RISK_DRIVE.has(p.s) { return "writes to a place that is only known while it runs" } }
+        for p in known { if RISK_ODD_END.has(RISK_DOTS.sub(p.s, "$1")) { return "unusual file name" } }        // Windows drops a dot or space at the end
+        let mut full: [str] = []
+        for p in known {
+            let place: str = if strings.hasPrefix(p.s, "~/") || strings.hasPrefix(p.s, `~\`) { SHELL_HOME + p.s[1..] } else { p.s }
+            let real, err = shell_real(shell_join(SHELL_HOME, place))
+            if err != nil { shell_broken("OSError") }
+            push(full, real)
+        }
+        if kind == "rename-item" { full[1] = shell_join(shell_split(full[0]).dir, shell_split(known[1].s).name) }
+        let low = map(full, shell_lower)
+        let home = shell_lower(SHELL_HOME) + `\`
+        let drive = shell_lower(if_empty(env("SystemDrive"), "C:"))
+        let mut temp = [drive + `\temp\`]
+        for v in ["TEMP", "TMP"] {
+            if env(v) == "" { continue }
+            let real, err = shell_real(env(v))
+            if err != nil { shell_broken("OSError") }
+            push(temp, shell_lower(real) + `\`)
+        }
+        let from: int = if kind == "copy-item" || kind == "compress-archive" || kind == "expand-archive" { 1 } else { 0 }
+        for f in low[from..] {       // reading a source elsewhere is fine, moving it away is not
+            let rel: str = if strings.hasPrefix(f, home) { f[len(home)..] } else { "" }
+            let in_temp = risk_starts(f, temp)
+            if strings.contains(f[min(2, len(f))..], ":") || strings.hasPrefix(f, `\\`) || f + `\` == home ||
+                !in_temp && (strings.hasPrefix(f, drive) && !strings.hasPrefix(f, home) || shell_has(RISK_NOT_THERE, rel)) { return "writes outside your own folders" }
+            if !in_temp && shell_has(RISK_OWN_RULES, if_empty(rel, f[min(2, len(f))..])) { return "changes how another program works" }
+            if in_temp {
+                let mut cut = 0
+                for t in temp { if strings.hasPrefix(f, t) { cut = max(cut, len(t)) } }
+                if shell_has(RISK_OWN_RULES, f[cut..]) { return "changes how another program works" }
+            }
+        }
+        for f in full[len(full) - 1..] { if RISK_WILD.has(f) { return "writes to a place that is not clear" } }
+        if to == nil {
+            if kind == "folder" { return "" }
+            if !risk_ends(low[0], PC_OPENS) { return "writes something else than a document" }
+            if shell_there(full[0]) && !append { return "overwrites a file" }
+            return ""
+        }
+        let src = full[0]
+        let mut dst = full[1]
+        let rel: str = if strings.hasPrefix(low[0], home) { low[0][len(home)..] } else { "" }
+        if strings.hasPrefix(home + `\`, strings.trimRight(low[0], `\`) + `\`) || shell_has(RISK_PRIVATE, rel) && !risk_starts(low[0], temp) { return "copies private folders" }
+        if kind == "move-item" && shell_split(low[0]).dir + `\` == home { return "moves a whole main folder" }
+        if RISK_WILD.has(src) {
+            if !shell_is_dir(dst) { return "may overwrite files" }
+            let inside = os.readDir(dst) catch { return "may overwrite files" }
+            if len(inside) > 0 { return "may overwrite files" }
+            return ""
+        }
+        if kind == "expand-archive" && shell_is_file(src) {
+            for n in risk_names(src) { if shell_has(RISK_OWN_RULES, strings.replaceAll(n, "/", `\`)) { return "unpacks files that make another program do something" } }
+        }
+        if shell_is_dir(dst) && (kind == "copy-item" || kind == "move-item") { dst = shell_join(dst, shell_split(src).name) }
+        if shell_there(dst) { return "may overwrite files" }
+        if risk_ends(shell_lower(dst), PC_RUNS) && shell_lower(shell_ext(dst)) != shell_lower(shell_ext(src)) { return "makes a program or script" }
+        ""
+    }
+}
+
+fn risk_under(where: str, names: [str]) -> bool {
+    for v in names { if env(v) != "" && strings.hasPrefix(where, shell_norm_case(env(v)) + `\`) { return true } }
+    false
+}
+
+// The files in a zip. One that cannot be read counts as one that needs a question.
+fn risk_names(p: str) -> [str] {
+    let z = zip.openReader(p) catch { return [".unreadable"] }
+    let mut out: [str] = []
+    for f in z.file { push(out, strings.split(f.name, "\0")[0]) }
+    z.close() catch { }
+    out
+}

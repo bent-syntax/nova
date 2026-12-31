@@ -1,0 +1,5 @@
+use "./screens.ratel"
+use "./mics.ratel"
+// STUB. Group "pc" replaces this. It is its own process: nova.exe cover [--listen]
+fn cover_main(listen: bool) -> ! { }
+fn cover_restore() { }

@@ -1,0 +1,699 @@
+// Orca Slicer by voice: Claude turns a spoken request and the current plate into a full list of items; we build a 3MF and open it in Orca.
+use "./pc.ratel"
+use "./agent.ratel"
+use "archive/zip"
+use "dll"
+use "io"
+use "json"
+use "math"
+use "os"
+use "os/exec"
+use "path/filepath"
+use "regex"
+use "slices"
+use "strconv"
+use "strings"
+use "sync"
+use "time"
+
+let mut orca_downloads = filepath.join(env("USERPROFILE"), "Downloads")
+let ORCA_EXE = filepath.join(env("LOCALAPPDATA"), `Microsoft\WindowsApps\orca-slicer.exe`)
+fn orca_state() -> str { home("orca_state.json") }
+
+// ---------- files ----------
+// The names in a folder, in the order of the disk (as Python's glob); a folder that is not there is empty.
+fn orca_names(dir: str) -> [str] {
+    let none: [str] = []
+    let f = os.open(dir) catch { return none }
+    let names = f.readdirnames(-1) catch { none }
+    f.close() catch { }
+    filter(names, fn(n: str) -> bool { !strings.hasPrefix(n, ".") })
+}
+
+// Every file with this end (".stl") in a folder, and with deep also in the folders below it.
+fn orca_find(dir: str, end: str, deep: bool) -> [str] {
+    let names = orca_names(dir)
+    let mut out = map(filter(names, fn(n: str) -> bool { strings.hasSuffix(strings.toLower(n), end) }), fn(n: str) -> str { filepath.join(dir, n) })
+    if !deep { return out }
+    for n in names {
+        let s = os.stat(filepath.join(dir, n)) catch { continue }
+        if s.isDir() { for f in orca_find(filepath.join(dir, n), end, true) { push(out, f) } }
+    }
+    out
+}
+
+struct OrcaAged { file: str, at: int }
+// The newest first.
+fn orca_newest(files: [str]) -> [str] {
+    let mut all: [OrcaAged] = []
+    for f in files {
+        let s = os.stat(f) catch { continue }
+        push(all, OrcaAged{file: f, at: int(s.modTime().unixNano())})
+    }
+    slices.sortStableFunc(all, fn(a: OrcaAged, b: OrcaAged) -> int { if a.at > b.at { -1 } else if a.at < b.at { 1 } else { 0 } })
+    map(all, fn(a: OrcaAged) -> str { a.file })
+}
+
+// The newest STLs in Downloads, subfolders (extracted zips) included.
+fn orca_stls(most: int) -> [str] {
+    let mut out: [str] = []
+    for f in orca_newest(orca_find(orca_downloads, ".stl", true)) {
+        if len(out) == most { break }
+        let _, err = orca_dims(f)
+        if err != nil { print("unreadable stl:", filepath.base(f), err) } else { push(out, f) }      // one bad file must not break every request
+    }
+    out
+}
+
+fn orca_rel(path: str) -> str {
+    let r = filepath.rel(orca_downloads, path) catch { path }
+    strings.replaceAll(r, `\`, "/")
+}
+
+// The path that a name in a zip gets, below the folder: no drive, no "..", nothing that Windows does not allow. "" is none.
+fn orca_safe(name: str) -> str {
+    let mut out: [str] = []
+    let mut n = strings.replaceAll(name, `\`, "/")
+    if len(n) > 1 && n[1..2] == ":" { n = n[2..] }
+    for part in strings.split(n, "/") {
+        if part == "" || part == "." || part == ".." { continue }
+        let mut p = part
+        for c in chars(`:<>|"?*`) { p = strings.replaceAll(p, c, "_") }
+        p = strings.trimRight(p, " .")
+        if p != "" { push(out, p) }
+    }
+    strings.join(out, `\`)
+}
+
+// Extracts the newest zip in Downloads to a folder of the same name, and gives that folder ("" without a zip). An existing folder is left as it is.
+fn orca_unzip() -> str! {
+    let zips = orca_newest(orca_find(orca_downloads, ".zip", false))
+    if len(zips) == 0 { return "" }
+    let dir = zips[0][..len(zips[0]) - 4]
+    if exists(dir) { return dir }
+    let z = zip.openReader(zips[0])?
+    let ms = filter(z.file, fn(f: &zip.File) -> bool { strings.hasSuffix(strings.toLower(f.name), ".stl") })       // nothing else: an unpacked program loses its "from the internet" warning
+    let mut total = 0.0
+    for f in ms { total += float(f.uncompressedSize64) }
+    if total > 2000000000.0 {
+        z.close() catch { }
+        fail "zip too big"
+    }
+    os.mkdirAll(dir, 493)?
+    for f in ms {
+        let name = orca_safe(f.name)
+        if name == "" { continue }
+        os.mkdirAll(filepath.dir(filepath.join(dir, name)), 493)?
+        let from = f.open()?
+        let to = os.create(filepath.join(dir, name))?
+        let _, err = io.copy(to, io.limitReader(from, i64(f.uncompressedSize64) + 1))
+        from.close() catch { }
+        to.close()?
+        if err != nil { fail "{err}" }
+    }
+    z.close() catch { }
+    dir
+}
+
+// ---------- the plate ----------
+struct OrcaItem { file: str, count: int, scale: float, uniform: bool, height: float }       // height: in mm, 0 is as the scale says
+
+fn orca_item_json(i: OrcaItem, file: str) -> str {
+    let mut h = "null"
+    if i.height != 0.0 { h = orca_num(i.height) }
+    "\{\"file\": {json.of(file).text()}, \"count\": {i.count}, \"scale\": {orca_num(i.scale)}, \"uniform\": {i.uniform}, \"height_mm\": {h}\}"
+}
+// name: what to write for a file: the whole path, or only what comes after Downloads (orca_rel).
+fn orca_items_json(items: [OrcaItem], name: fn(str) -> str) -> str { "[" + strings.join(map(items, fn(i: OrcaItem) -> str { orca_item_json(i, name(i.file)) }), ", ") + "]" }
+fn orca_whole(file: str) -> str { file }
+
+fn orca_load() -> [OrcaItem] {
+    let mut out: [OrcaItem] = []
+    let v = json.parse(read_file(orca_state()) catch { "" }) catch { return out }
+    for i in v.at("items").items() { push(out, OrcaItem{file: i.at("file").str(), count: i.at("count").int(), scale: i.at("scale").float(), uniform: i.at("uniform").bool(), height: i.at("height_mm").float()}) }
+    out
+}
+
+// The plate of the last half hour is still "the plate".
+fn orca_recent() -> bool {
+    let s = os.stat(orca_state()) catch { return false }
+    now() - float(s.modTime().unixNano()) / 1000000000.0 < 1800.0
+}
+
+// A number as Python writes it: 1.0, 0.25, 1e-05.
+fn orca_num(x: float) -> str {
+    if x != 0.0 && (abs(x) < 0.0001 || abs(x) >= 1e16) { return strconv.formatFloat(x, 101, -1, 64) }
+    let t = strconv.formatFloat(x, 102, -1, 64)
+    if strings.contains(t, ".") { t } else { t + ".0" }
+}
+
+struct OrcaSize { x: float, y: float, z: float }
+let mut orca_sizes: {str: OrcaSize} = {}
+let mut orca_sizes_lock = sync.Mutex{}
+
+// The size of an STL as it is, in mm.
+fn orca_dims(path: str) -> OrcaSize! {
+    orca_sizes_lock.lock()
+    let known = has(orca_sizes, path)
+    let s = orca_sizes[path]
+    orca_sizes_lock.unlock()
+    if known { return s }
+    let v = orca_mesh(path)?
+    let mut low = [v[0], v[1], v[2]]
+    let mut high = [v[0], v[1], v[2]]
+    for i, x in v {
+        let k = i % 3
+        if x < low[k] { low[k] = x }
+        if x > high[k] { high[k] = x }
+    }
+    let size = OrcaSize{x: float(high[0] - low[0]), y: float(high[1] - low[1]), z: float(high[2] - low[2])}
+    orca_sizes_lock.lock()
+    orca_sizes[path] = size
+    orca_sizes_lock.unlock()
+    size
+}
+
+// The corners of the triangles of an STL file, 9 numbers for each. The same files are good and bad as with numpy-stl.
+fn orca_mesh(path: str) -> [f32]! {
+    let b = os.readFile(path)?
+    if len(b) == 0 { fail "empty" }
+    let head = strings.toLower(strings.trimSpace(str(b[..min(80, len(b))])))
+    let mut v: [f32] = []
+    if strings.hasPrefix(head, "solid") {
+        let t = orca_ascii(str(b))
+        v = t.v
+        if !t.ok { v = orca_binary(b, t.at >= min(80, len(b)))? }              // a binary file whose name starts with "solid"
+    } else { v = orca_binary(b, false)? }
+    if len(v) == 0 { fail "no triangles" }
+    v
+}
+
+// 80 bytes name, 4 bytes number of triangles, and 50 bytes for each: 12 numbers of 4 bytes (the first 3 say where it looks) and 2 bytes.
+fn orca_binary(b: [byte], strict: bool) -> [f32]! {
+    let mut n = 0
+    if len(b) >= 84 { n = dll.u32(dll.get32(b, 80)) }
+    if n >= 100000000 { fail "too big" }
+    let fit = max(0, len(b) - 84) / 50
+    if strict && fit != n { fail "{fit} triangles instead of {n}" }
+    n = min(n, fit)
+    let mut v = slices.grow(ORCA_F32, n * 9)
+    for i in 0..n { for k in 0..9 { push(v, math.float32frombits(u32(dll.u32(dll.get32(b, 84 + i * 50 + 12 + k * 4))))) } }
+    v
+}
+let ORCA_F32: [f32] = []
+
+// ok: false when it is not a good text file; at is the place of the line that is wrong.
+struct OrcaText { v: [f32], ok: bool, at: int }
+
+fn orca_ascii(text: str) -> OrcaText {
+    let mut v: [f32] = []
+    let mut want = 0                    // 0 facet, 1 outer loop, 2 to 4 vertex, 5 endloop, 6 endfacet
+    let mut first = true
+    let mut from = 0
+    let mut three: [f32] = []
+    while from < len(text) {
+        let mut to = strings.index(text[from..], "\n")
+        to = if to < 0 { len(text) } else { from + to }
+        let line = strings.toLower(strings.trimSpace(text[from..to]))
+        from = to + 1
+        if line == "" { continue }
+        if first {                      // the name
+            first = false
+            continue
+        }
+        let word = ["facet normal", "outer loop", "vertex", "vertex", "vertex", "endloop", "endfacet"][want]
+        if want == 0 || want >= 2 && want <= 4 {
+            if !strings.hasPrefix(line, word) {
+                return OrcaText{v: v, ok: strings.hasPrefix(line, "endsolid") || strings.hasPrefix(line, "end solid"), at: to}
+            }
+            let w = strings.fields(line[len(word)..])
+            if len(w) != 3 { return OrcaText{v: v, ok: false, at: to} }
+            for x in w {
+                let n = parse_float(x) catch { return OrcaText{v: v, ok: false, at: len(text)} }
+                if want > 0 { push(three, f32(n)) }
+            }
+        } else if line != word { return OrcaText{v: v, ok: false, at: to} }
+        want += 1
+        if want == 7 {
+            want = 0
+            for x in three { push(v, x) }
+            three = []
+        }
+    }
+    OrcaText{v: v, ok: false, at: len(text)}       // no endsolid
+}
+
+let ORCA_BED = 220.0        // ponytail: Ender-3 V3 SE bed hardcoded; read it from the printer preset for other machines
+let ORCA_MARGIN = 4.0
+let ORCA_GAP = 4.0
+
+struct OrcaRect { x: float, y: float, w: float, h: float }
+struct OrcaSpot { x: float, y: float, turned: bool, fits: bool }
+
+// MaxRects (best short side fit, 90 degrees rotation allowed): the centre of every piece on the plate.
+fn orca_pack(sizes: [OrcaSize]) -> [OrcaSpot] {
+    let side = ORCA_BED - 2.0 * ORCA_MARGIN + ORCA_GAP
+    let mut free = [OrcaRect{x: 0.0, y: 0.0, w: side, h: side}]
+    let mut out: [OrcaSpot] = []
+    let mut order: [int] = []
+    for i in 0..len(sizes) {
+        push(out, OrcaSpot{x: 0.0, y: 0.0, turned: false, fits: false})
+        push(order, i)
+    }
+    slices.sortStableFunc(order, fn(a: int, b: int) -> int {
+        let d = sizes[b].x * sizes[b].y - sizes[a].x * sizes[a].y
+        if d < 0.0 { -1 } else if d > 0.0 { 1 } else { 0 }
+    })
+    for i in order {
+        let w = sizes[i].x + ORCA_GAP
+        let h = sizes[i].y + ORCA_GAP
+        let mut found = false
+        let mut s1 = 0.0
+        let mut s2 = 0.0
+        let mut r = OrcaRect{x: 0.0, y: 0.0, w: 0.0, h: 0.0}
+        let mut turned = false
+        for f in free {
+            for turn in [false, true] {
+                let ww: float = if turn { h } else { w }
+                let hh: float = if turn { w } else { h }
+                if ww > f.w || hh > f.h { continue }
+                let a = min(f.w - ww, f.h - hh)
+                let b = max(f.w - ww, f.h - hh)
+                if !found || a < s1 || a == s1 && b < s2 {
+                    found = true
+                    s1 = a
+                    s2 = b
+                    r = OrcaRect{x: f.x, y: f.y, w: ww, h: hh}
+                    turned = turn
+                }
+            }
+        }
+        if !found { continue }
+        out[i] = OrcaSpot{x: ORCA_MARGIN + r.x + (r.w - ORCA_GAP) / 2.0, y: ORCA_MARGIN + r.y + (r.h - ORCA_GAP) / 2.0, turned: turned, fits: true}
+        let mut nf: [OrcaRect] = []
+        for f in free {
+            if r.x >= f.x + f.w || r.x + r.w <= f.x || r.y >= f.y + f.h || r.y + r.h <= f.y {
+                push(nf, f)
+                continue
+            }
+            if r.x > f.x { push(nf, OrcaRect{x: f.x, y: f.y, w: r.x - f.x, h: f.h}) }
+            if r.x + r.w < f.x + f.w { push(nf, OrcaRect{x: r.x + r.w, y: f.y, w: f.x + f.w - r.x - r.w, h: f.h}) }
+            if r.y > f.y { push(nf, OrcaRect{x: f.x, y: f.y, w: f.w, h: r.y - f.y}) }
+            if r.y + r.h < f.y + f.h { push(nf, OrcaRect{x: f.x, y: r.y + r.h, w: f.w, h: f.y + f.h - r.y - r.h}) }
+        }
+        free = filter(nf, fn(a: OrcaRect) -> bool {
+            for q in nf { if q != a && q.x <= a.x && q.y <= a.y && q.x + q.w >= a.x + a.w && q.y + q.h >= a.y + a.h { return false } }
+            true
+        })
+    }
+    out
+}
+
+// What Claude is asked, cut where the plate, the files, his words and the newest folder go.
+let ORCA_ASK = [
+    `You control a 3D-print plate in Orca Slicer. Reply with ONLY a JSON object, no prose.
+Current plate: `,
+    `
+STL files in Downloads, newest first, with native size in mm [x,y,z]: `,
+    `
+The user said (speech recognition, may contain mistakes, Dutch or English): "`,
+    `"
+Return {"items":[{"file":"<exact filename from the lists>","count":<int>,"scale":<number>,"uniform":<bool>,"height_mm":<number or null>}],"slice":<bool>,"export_usb":<bool>,"reply":"<one short Dutch sentence confirming what you did>"}
+items = the COMPLETE plate after applying the request.
+- If the request is not about this plate, models, slicing or export (web search, other apps, other files, general questions), return only {"not_orca": true}.
+- "import" / "open and import" / "start over" / "new" = start a fresh plate: ignore the current plate completely. "add" / "also" / "more" / "extra" = keep the current plate and add to it. "remove" / "delete" = take items away. Anything else that only changes size or height edits the current plate.
+- When a total is given ("15 times", "import 15"), the counts of everything of that file must add up to exactly that total (the rest stays scale 1).
+- "the models in the zip / extracted folder" = every STL under that folder (newest zip folder: `,
+    `), count 1 each unless said otherwise.
+- "last downloaded" = the first file in the list. Match spoken names loosely ("moon" -> moon.stl or moon(1).stl, newest wins).
+- "them"/"those" = the items just discussed. To change only some of a group, lower the original count and add a new item with the new scale.
+- scale multiplies X and Y. Default uniform=true: the height scales along with it. Use uniform=false only if the user says to keep the thickness/height.
+- height_mm = absolute height in mm for that item, or null. "make everything / all of them N mm high" sets height_mm N on EVERY item of the plate, old and new (X/Y unchanged). When the user later makes items bigger or smaller, set height_mm null on those so the height follows the scale again.
+- slice true only if the user asks to slice. export_usb true if the user wants the G-code exported / saved / copied to a USB stick (that implies slice true).
+- If the user only asks to slice or export, return the current plate unchanged.`,
+]
+
+struct OrcaPlan { mine: bool, items: [OrcaItem], slice: bool, export: bool, reply: str }        // mine false: it was not about the plate
+
+fn orca_question(utterance: str, folder: str) -> str! {
+    let mut plate: [OrcaItem] = []
+    if orca_recent() { plate = orca_load() }
+    let mut files: [str] = []
+    for f in orca_stls(40) {
+        let d = orca_dims(f)?
+        push(files, json.of(orca_rel(f)).text() + ": [" + strings.join(map([d.x, d.y, d.z], fn(x: float) -> str { strconv.formatFloat(x, 102, 1, 64) }), ", ") + "]")
+    }
+    let mut last = ""
+    if folder != "" { last = filepath.base(folder) }
+    ORCA_ASK[0] + orca_items_json(plate, orca_rel) + ORCA_ASK[1] + "\{" + strings.join(files, ", ") + "\}" + ORCA_ASK[2] + utterance + ORCA_ASK[3] + json.of(last).text() + ORCA_ASK[4]
+}
+
+// A number, also when it is written as a text.
+fn orca_number(v: &json.Value) -> float! {
+    if v.kind() == "number" { return v.float() }
+    if v.kind() != "str" { fail "not a number: {v.text()}" }
+    parse_float(strings.trimSpace(v.str()))?
+}
+
+// Asks Claude for the complete desired plate.
+fn orca_plan(utterance: str, folder: str) -> OrcaPlan! {
+    let out = agent_once(agent_question("You plan 3D-print plates. Reply with only a JSON object.", orca_question(utterance, folder)?))?
+    let from = strings.index(out, "\{")
+    let to = strings.lastIndex(out, "\}")
+    if from < 0 || to < from { fail "no JSON in the answer" }
+    let data = json.parse(out[from..to + 1])?
+    let mut p = OrcaPlan{mine: !agent_true(data.at("not_orca")), items: [], slice: false, export: agent_true(data.at("export_usb")), reply: if_empty(data.at("reply").str(), "Klaar.")}
+    if !p.mine { return p }
+    p.slice = agent_true(data.at("slice")) || p.export
+    let mut names: {str: str} = {}
+    for f in orca_stls(500) { names[strings.toLower(orca_rel(f))] = f }
+    for i in data.at("items").items() {
+        if i.at("file").kind() != "str" { fail "an item without a file" }
+        let f = names[strings.toLower(strings.replaceAll(i.at("file").str(), `\`, "/"))]
+        if f == "" { continue }
+        let count = int(orca_number(i.at("count"))?)
+        if count < 1 || count > 100 { continue }
+        let scale = orca_number(i.at("scale"))?
+        if !(scale >= 0.05 && scale <= 20.0) { continue }
+        let mut height = 0.0
+        if agent_true(i.at("height_mm")) { height = orca_number(i.at("height_mm"))? }
+        push(p.items, OrcaItem{file: f, count: count, scale: scale, uniform: !i.has("uniform") || agent_true(i.at("uniform")), height: height})
+    }
+    if len(p.items) == 0 { fail "no valid items: {agent_cut(out, 200)}" }
+    p
+}
+
+// ---------- the 3MF file ----------
+struct OrcaCorner { x: int, y: int, z: int }        // in 0.00001 mm
+
+fn orca_round(x: float) -> int { int(math.roundToEven(x * 100000.0)) }
+fn orca_fixed(x: float, digits: int) -> str { strconv.formatFloat(x, 102, digits, 64) }
+
+// One model: centred, standing on the bed, every corner once.
+fn orca_mesh_xml(path: str, id: int) -> str! {
+    let v = orca_mesh(path)?
+    let mut low = [float(v[0]), float(v[1]), float(v[2])]
+    let mut high = copy(low)
+    for i, x in v {
+        low[i % 3] = min(low[i % 3], float(x))
+        high[i % 3] = max(high[i % 3], float(x))
+    }
+    let cx = (low[0] + high[0]) / 2.0
+    let cy = (low[1] + high[1]) / 2.0
+    let mut place: {OrcaCorner: int} = {}
+    let mut corners: [OrcaCorner] = []
+    let mut all: [OrcaCorner] = []
+    for i in 0..len(v) / 3 {
+        let c = OrcaCorner{x: orca_round(float(v[i * 3]) - cx), y: orca_round(float(v[i * 3 + 1]) - cy), z: orca_round(float(v[i * 3 + 2]) - low[2])}
+        push(all, c)
+        if !has(place, c) {
+            place[c] = 0
+            push(corners, c)
+        }
+    }
+    slices.sortFunc(corners, fn(a: OrcaCorner, b: OrcaCorner) -> int { if a.x != b.x { a.x - b.x } else if a.y != b.y { a.y - b.y } else { a.z - b.z } })
+    let mut out = strings.Builder{}
+    out.writeString("<object id=\"{id}\" type=\"model\"><mesh><vertices>") catch { }
+    for i, c in corners {
+        place[c] = i
+        out.writeString("<vertex x=\"" + orca_fixed(float(c.x) / 100000.0, 5) + "\" y=\"" + orca_fixed(float(c.y) / 100000.0, 5) + "\" z=\"" + orca_fixed(float(c.z) / 100000.0, 5) + "\"/>") catch { }
+    }
+    out.writeString("</vertices><triangles>") catch { }
+    for i in 0..len(all) / 3 {
+        let a = place[all[i * 3]]
+        let b = place[all[i * 3 + 1]]
+        let c = place[all[i * 3 + 2]]
+        if a != b && b != c && a != c { out.writeString("<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"/>") catch { } }
+    }
+    out.writeString("</triangles></mesh></object>") catch { }
+    out.string()
+}
+
+// Gives how many pieces did not fit on one plate.
+fn orca_build(items: [OrcaItem], file: str) -> int! {
+    let mut files: [str] = []
+    let mut pieces: [OrcaItem] = []
+    let mut sizes: [OrcaSize] = []
+    for i in items {
+        if !contains(files, i.file) { push(files, i.file) }
+        let d = orca_dims(i.file)?
+        for k in 0..i.count {
+            push(pieces, i)
+            push(sizes, OrcaSize{x: d.x * i.scale, y: d.y * i.scale, z: d.z})
+        }
+    }
+    let mut objects = strings.Builder{}
+    for n, f in files { objects.writeString(orca_mesh_xml(f, n + 1)?) catch { } }
+    let mut build = ""
+    let mut over = 0
+    for n, p in orca_pack(sizes) {
+        let i = pieces[n]
+        let s = orca_num(i.scale)
+        let mut z: str = if i.uniform { s } else { "1" }
+        if i.height != 0.0 { z = orca_num(i.height / sizes[n].z) }
+        let mut at = p
+        if !p.fits {                            // parked beside the bed
+            over += 1
+            at = OrcaSpot{x: ORCA_BED + 30.0 + 40.0 * float(over), y: ORCA_BED / 2.0, turned: false, fits: false}
+        }
+        let m: str = if at.turned { "0 {s} 0 -{s} 0 0 0 0 {z}" } else { "{s} 0 0 0 {s} 0 0 0 {z}" }
+        build += "<item objectid=\"{slices.index(files, i.file) + 1}\" transform=\"{m} {orca_fixed(at.x, 3)} {orca_fixed(at.y, 3)} 0\"/>"
+    }
+    let out = os.create(file)?
+    let z = zip.newWriter(out)
+    let parts = [
+        ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`],
+        ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`],
+        ["3D/3dmodel.model", `<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>` + objects.string() + "</resources><build>" + build + "</build></model>"],
+    ]
+    for p in parts {
+        let w = z.create(p[0])?
+        io.writeString(w, p[1])?
+    }
+    z.close()?
+    out.close()?
+    over
+}
+
+// ---------- Orca itself ----------
+let ORCA_SLICE = 310        // pixels from the right edge of the window: "Slice plate" and "Export G-code file", measured on Orca 2.5.4
+let ORCA_EXPORT = 125
+
+fn orca_windows() -> [Win] { filter(pc_windows(), fn(w: Win) -> bool { strings.contains(w.exe, "orca") }) }
+
+fn orca_front(h: int, seconds: float) {
+    pc_key([0x12])                                          // Alt unlocks SetForegroundWindow
+    dll.of("user32.dll").call("SetForegroundWindow", h)
+    sleep(seconds)
+}
+
+// Clicks a button of the top bar (they hang on the right edge of the window); the mouse goes back afterwards.
+fn orca_click(h: int, from_right: int) {
+    let u = dll.of("user32.dll")
+    let r = dll.bytes(16)       // RECT: left 0, top 4, right 8, bottom 12
+    u.call("GetWindowRect", h, r)
+    let old = dll.bytes(8)      // POINT: x 0, y 4
+    u.call("GetCursorPos", old)
+    u.call("SetCursorPos", dll.get32(r, 8) - from_right, dll.get32(r, 4) + 59)
+    sleep(0.2)
+    u.call("mouse_event", 2, 0, 0, 0, 0)
+    u.call("mouse_event", 4, 0, 0, 0, 0)
+    sleep(0.2)
+    u.call("SetCursorPos", dll.get32(old, 0), dll.get32(old, 4))
+}
+
+fn orca_wait_window(seconds: float, title: str) -> int {
+    let end = now() + seconds
+    while now() < end {
+        for w in orca_windows() { if strings.contains(strings.toLower(w.title), title) { return w.h } }
+        sleep(0.5)
+    }
+    0
+}
+
+// The root of a USB stick that is plugged in ("E:\"), or "".
+fn orca_usb() -> str {
+    let r = strings.trimSpace(run_hidden(60.0, "powershell", ["-NoProfile", "-Command", `$d=@(Get-Disk | Where-Object BusType -eq 'USB' | Get-Partition | Where-Object DriveLetter | ForEach-Object { $_.DriveLetter });` +
+        `$d+=@(Get-Volume | Where-Object { $_.DriveType -eq 'Removable' -and $_.DriveLetter } | ForEach-Object { $_.DriveLetter }); $d | Select-Object -First 1`]) catch { "" })
+    if r == "" { "" } else { r[..1] + `:\` }
+}
+
+let ORCA_SLICED = regex.new("step done.*psGCodeExport 1")
+// Presses "Slice plate", and waits until the log of Orca says that the G-code is made.
+fn orca_wait_sliced(h: int) -> bool! {
+    let logs = orca_newest(filepath.glob(filepath.join(env("APPDATA"), "OrcaSlicer", "log", "debug_*.log.0"))?)
+    if len(logs) == 0 { fail "Orca has no log" }
+    let start = int(os.stat(logs[0])?.size())
+    orca_click(h, ORCA_SLICE)                               // Ctrl+R was ignored
+    let end = now() + 180.0
+    while now() < end {
+        let all = os.readFile(logs[0])?
+        if ORCA_SLICED.has(strings.toValidUTF8(str(all[min(start, len(all))..]), "")) {
+            sleep(1.0)
+            return true
+        }
+        sleep(1.0)
+    }
+    false
+}
+
+// Clicks Export G-code in Orca, and gives the dialog the whole path. true when the file is there.
+fn orca_export(h: int, dir: str) -> bool! {
+    let path = filepath.join(dir, "nova.gcode")
+    if exists(path) { os.remove(path)? }                    // no question about overwriting
+    orca_front(h, 0.5)
+    orca_click(h, ORCA_EXPORT)
+    let mut dialog = 0
+    let mut end = now() + 15.0
+    while now() < end && dialog == 0 {
+        for w in orca_windows() { if dialog == 0 && !strings.contains(strings.toLower(w.title), "orcaslicer") { dialog = w.h } }
+        sleep(0.3)
+    }
+    if dialog == 0 { return false }
+    run_hidden(20.0, "powershell", ["-NoProfile", "-Command", "Set-Clipboard -Value '{path}'"])?
+    orca_front(dialog, 0.4)
+    pc_key([0x11, 0x41])                                    // Ctrl+A, Ctrl+V, Enter
+    pc_key([0x11, 0x56])
+    sleep(0.3)
+    pc_key([0x0D])
+    end = now() + 20.0
+    while now() < end {
+        let s, err = os.stat(path)
+        if err == nil && s.size() > 1000 {
+            sleep(1.0)
+            return true
+        }
+        sleep(0.5)
+    }
+    false
+}
+
+let ORCA_ZIP = regex.new("(?i)zip|extract|uitpak|uitge|pak .*uit")
+
+// Does it, and gives the sentence that Nova speaks. "\0": it was not about the plate, ask the agent.
+fn orca_run(text: str) -> str {
+    let p = orca_wish(text) catch e {
+        print("orca plan failed:", e)
+        return "Ik begreep dat Orca-commando niet."
+    }
+    if !p.mine { return "\0" }
+    orca_do(p) catch e {
+        print("task failed:", e)
+        "Dat is niet gelukt."
+    }
+}
+
+fn orca_wish(text: str) -> OrcaPlan! {
+    let mut folder = ""
+    if ORCA_ZIP.has(text) { folder = orca_unzip()? }
+    orca_plan(text, folder)?
+}
+
+fn orca_do(p: OrcaPlan) -> str! {
+    let what: str = if p.slice { "slice" } else { "" }
+    print("orca plan:", orca_items_json(p.items, orca_whole), what)
+    let same = equal(p.items, orca_load()) && len(filter(orca_windows(), fn(w: Win) -> bool { strings.contains(w.title, "nova_batch") })) > 0
+    write_file(orca_state(), "\{\"items\": " + orca_items_json(p.items, orca_whole) + "\}")?
+    let out = filepath.join(os.tempDir(), "nova_batch.3mf")
+    let over = orca_build(p.items, out)?
+    let mut reply = p.reply
+    if over > 0 { reply += " Let op: {over} past niet op de plaat." }       // also when slicing or exporting
+    let wins = orca_windows()
+    let mut h = 0
+    if same && len(wins) > 0 { h = wins[0].h }                               // the plate did not change (only slice or export): keep the open Orca
+    else {
+        if len(wins) > 0 && len(filter(wins, fn(w: Win) -> bool { !strings.contains(w.title, "nova_batch") })) == 0 {      // only our own throw-away project: restart, so that no save dialog appears
+            run_hidden(20.0, "taskkill", ["/IM", "orca-slicer.exe", "/F"]) catch { }
+            sleep(2.0)
+            os.removeAll(filepath.join(os.tempDir(), "orcaslicer_model")) catch { }      // else Orca asks to restore the killed session
+        }
+        exec.command(ORCA_EXE, out).start()?
+        h = orca_wait_window(60.0, "nova_batch")
+        if h == 0 { return "Orca Slicer startte niet op tijd." }
+        sleep(4.0)                                                          // let the plate finish loading
+    }
+    orca_front(h, 0.5)
+    let mut usb = ""
+    if p.export {
+        usb = orca_usb()
+        if usb == "" { return reply + " Ik zie geen USB-stick om naar te exporteren." }
+    }
+    if p.slice {
+        let done = orca_wait_sliced(h)?
+        if !done { return reply + " Het slicen duurde te lang." }
+    }
+    if p.export {
+        let there = orca_export(h, usb)?
+        return if there { reply + " G-code staat op {usb[..1]}." } else { reply + " Exporteren naar de USB-stick mislukte." }
+    }
+    reply
+}
+
+// ---------- tests ----------
+// A block of so many mm as a text STL, somewhere in space.
+fn orca_block(x: float, y: float, z: float) -> str {
+    let c = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]
+    let mut out = "solid made up\n"
+    for t in [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]] {
+        out += "facet normal 0 0 0\n outer loop\n"
+        for k in t { out += "  vertex {float(c[k][0]) * x + 5.0} {float(c[k][1]) * y - 3.0} {float(c[k][2]) * z + 1.0}\n" }
+        out += " endloop\nendfacet\n"
+    }
+    out + "endsolid\n"
+}
+
+test "orca: numbers and names" {
+    assert orca_num(1.0) == "1.0" && orca_num(0.25) == "0.25" && orca_num(0.00001) == "1e-05" && orca_num(1.0 / 3.0) == "0.3333333333333333"
+    assert orca_safe("../../x/a.stl") == `x\a.stl` && orca_safe(`C:\Windows\a.stl`) == `Windows\a.stl` && orca_safe("/a/b?.stl ") == `a\b_.stl` && orca_safe("..") == "" && orca_safe("a.stl:x") == "a.stl_x"
+}
+
+test "orca: a plate" {
+    let dir = os.mkdirTemp("", "nova")?
+    let before = orca_downloads
+    let was = env("NOVA_DATA")
+    os.setenv("NOVA_DATA", dir)?
+    orca_downloads = filepath.join(dir, "Downloads")
+    os.mkdirAll(filepath.join(orca_downloads, "set"), 493)?
+    write_file(filepath.join(orca_downloads, "moon.stl"), orca_block(40.0, 30.0, 10.0))?
+    write_file(filepath.join(orca_downloads, "set", "Sun.STL"), orca_block(100.0, 20.0, 5.0))?
+    write_file(filepath.join(orca_downloads, "bad.stl"), "solid nothing")?
+    assert len(orca_stls(40)) == 2
+    let mut asked = ""
+    let mut answer = `Here: {"items": [{"file": "MOON.stl", "count": 3, "scale": 1, "height_mm": 20}, {"file": "set\\sun.stl", "count": "1", "scale": 0.5, "uniform": false, "height_mm": null}, {"file": "other.stl", "count": 1, "scale": 1}], "slice": false, "export_usb": true, "reply": "Goed."}`
+    agent_run_claude = fn(w: [str], input: str, s: float) -> AgentEnded! { asked = input; AgentEnded{code: 0, out: answer, err: ""} }
+    let p = orca_wish("drie manen")?
+    assert p.mine && p.slice && p.export && p.reply == "Goed." && len(p.items) == 2 && p.items[0].count == 3 && p.items[0].uniform && p.items[0].height == 20.0 && !p.items[1].uniform
+    assert strings.contains(asked, "\"moon.stl\": [40.0, 30.0, 10.0]") && strings.contains(asked, "\"set/Sun.STL\": [100.0, 20.0, 5.0]") && strings.contains(asked, "Current plate: []")
+    assert orca_build(p.items, filepath.join(dir, "x.3mf"))? == 0
+    let mut many = copy(p.items)
+    many[0].count = 100
+    assert orca_build(many, filepath.join(dir, "y.3mf"))? > 40
+    write_file(orca_state(), "\{\"items\": " + orca_items_json(p.items, orca_whole) + "\}")?
+    assert equal(orca_load(), p.items) && orca_recent()
+    answer = `{"not_orca": true}`
+    assert orca_run("wat is het weer") == "\0" && strings.contains(asked, "Current plate: [\{\"file\": \"moon.stl\", \"count\": 3, \"scale\": 1.0, \"uniform\": true, \"height_mm\": 20.0\}, ")
+    answer = `{"items": [{"file": "moon.stl", "count": 101, "scale": 1}]}`
+    assert orca_run("honderd manen") == "Ik begreep dat Orca-commando niet."
+    orca_downloads = before
+    os.setenv("NOVA_DATA", was)?                            // not empty: the tests after this one would use the real files of Nova
+    os.removeAll(dir)?
+}
+
+test "orca: a zip" {
+    let dir = os.mkdirTemp("", "nova")?
+    let before = orca_downloads
+    orca_downloads = filepath.join(dir, "Downloads")
+    os.mkdirAll(orca_downloads, 493)?
+    let f = os.create(filepath.join(orca_downloads, "set.zip"))?
+    let z = zip.newWriter(f)
+    for n in ["a/moon.stl", "../../evil.stl", "run.exe", "C:/x.stl"] {
+        let w = z.create(n)?
+        io.writeString(w, orca_block(1.0, 2.0, 3.0))?
+    }
+    z.close()?
+    f.close()?
+    assert orca_unzip()? == filepath.join(orca_downloads, "set")
+    assert equal(sort(map(orca_stls(9), orca_rel)), ["set/a/moon.stl", "set/evil.stl", "set/x.stl"]) && !exists(filepath.join(dir, "evil.stl")) && !exists(filepath.join(orca_downloads, "set", "run.exe"))
+    orca_downloads = before
+    os.removeAll(dir)?
+}

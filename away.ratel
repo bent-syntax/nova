@@ -1,0 +1,145 @@
+// Did he leave the room? Nobody seen by Nova's camera for two minutes and nothing typed or clicked: she warns, and then the PC goes in the same false sleep as after "slaapstand".
+// Her camera and the microphones stay on. When she recognises his face again, she wakes the PC. A PC that is really off could not see him come back.
+// sight.ratel tells once a second who is in view, nova.ratel asks once a second what to do.
+use "./base.ratel"
+use "dll"
+
+let LEFT = 120.0    // seconds without a sign of him
+let DARK = 600.0    // the same when it is too dark to see
+let WARN = 20.0     // time to say or do something after the warning
+
+// Seconds since the last key, click or movement of the mouse.
+let mut away_idle = fn() -> float {
+    let b = dll.bytes(8)
+    dll.put32(b, 0, 8)
+    dll.of("user32.dll").call("GetLastInputInfo", b)
+    float(dll.u32(dll.of("kernel32.dll").call("GetTickCount") - dll.get32(b, 4))) / 1000.0
+}
+
+// "Blijf aan": the PC stays on, also when he is away.
+fn away_stay() -> bool { flag_on("stay_on") }
+fn away_set_stay(on: bool) -> bool { flag_set("stay_on", on) }
+
+struct Room {
+    last: float,      // a sign of anybody
+    pic: float,       // the last picture
+    dark: float,      // the last picture that was too dark to see him
+    back: float,      // his own face
+    warned: float,
+    gone: float,      // since when the PC is off because he left
+}
+
+fn new_room() -> &Room { &Room{last: now(), pic: 0.0, dark: 0.0, back: 0.0, warned: 0.0, gone: 0.0} }
+
+impl Room {
+    // who: 2 his face, 1 somebody, 0 nobody.
+    fn seen(mut self, t: float, who: int, light: float) {
+        self.pic = t
+        if light <= 12.0 { self.dark = t }
+        if who > 0 { self.last = max(self.last, t) }
+        if who == 2 { self.back = t }
+    }
+
+    fn heard(mut self) {
+        self.last = now()
+        self.warned = 0.0
+    }
+
+    // What to do now: "warn", "calm" (he is here after all), "sleep", "wake" or "". busy: not now.
+    fn tick(mut self, t: float, idle: float, asleep: bool, busy: bool) -> str {
+        if asleep {
+            self.last = t
+            self.warned = 0.0
+            return if self.gone > 0.0 && self.back > self.gone + 2.0 && t - self.back < 3.0 { "wake" } else { "" }
+        }
+        self.gone = 0.0
+        self.last = max(self.last, t - idle)
+        if t - self.pic > 5.0 || busy { self.last = t }     // without the camera she knows nothing
+        if self.warned > 0.0 {
+            if self.last > self.warned {
+                self.warned = 0.0
+                return "calm"
+            }
+            if t - self.warned < WARN { return "" }
+            self.warned = 0.0
+            self.gone = t
+            return "sleep"
+        }
+        let most: float = if self.dark > self.last { DARK } else { LEFT }
+        if t - self.last > most {
+            self.warned = t
+            return "warn"
+        }
+        ""
+    }
+}
+
+// ---------- tests ----------
+
+struct RoomDay { who: fn(int) -> int, light: float, idle: fn(int) -> float, busy: bool, camera: fn(int) -> bool, end: int }
+
+fn room_day(who: fn(int) -> int) -> RoomDay {
+    RoomDay{who: who, light: 90.0, idle: fn(t: int) -> float { 9999.0 }, busy: false, camera: fn(t: int) -> bool { true }, end: 1500}
+}
+
+// Plays a day of seconds. Gives "second what" for everything that happened.
+fn room_play(d: RoomDay) -> [str] {
+    let r = new_room()
+    let mut asleep = false
+    let mut out: [str] = []
+    r.last = 0.0
+    for t in 1..d.end {
+        if d.camera(t) { r.seen(float(t), d.who(t), d.light) }
+        let what = r.tick(float(t), d.idle(t), asleep, d.busy)
+        if what != "" { push(out, "{t} {what}") }
+        if what == "sleep" { asleep = true }
+        if what == "wake" { asleep = false }
+    }
+    out
+}
+
+test "away: a day in the room" {
+    assert away_idle() >= 0.0 && away_idle() < 10000000.0
+    assert equal(room_play(room_day(fn(t: int) -> int { if t < 100 || t >= 1000 { 2 } else { 0 } })), ["220 warn", "240 sleep", "1000 wake"])
+    let mut d = room_day(fn(t: int) -> int { if t < 100 || t >= 230 { 2 } else { 0 } })
+    d.end = 300
+    assert equal(room_play(d), ["220 warn", "230 calm"])                       // back during the warning
+    assert equal(room_play(room_day(fn(t: int) -> int { if t < 100 { 2 } else if t > 500 { 1 } else { 0 } })), ["220 warn", "240 sleep"])   // somebody else does not wake it
+    assert len(room_play(room_day(fn(t: int) -> int { if t % 100 == 0 { 1 } else { 0 } }))) == 0
+}
+
+test "away: without a sign, but not away" {
+    let nobody = fn(t: int) -> int { 0 }
+    let mut typing = room_day(nobody)
+    typing.idle = fn(t: int) -> float { float(t % 90) }
+    let mut busy = room_day(nobody)
+    busy.busy = true
+    let mut blind = room_day(nobody)
+    blind.camera = fn(t: int) -> bool { false }
+    for d in [typing, busy, blind] { assert len(room_play(d)) == 0 }
+    let mut dark = room_day(nobody)
+    dark.light = 5.0
+    assert room_play(dark)[0] == "601 warn"                                    // only after ten minutes
+    let mut gap = room_day(fn(t: int) -> int { if t < 10 { 2 } else { 0 } })
+    gap.camera = fn(t: int) -> bool { t < 60 || t > 400 }
+    gap.end = 600
+    let first = parse_int(strings.fields(room_play(gap)[0])[0]) catch { 0 }
+    assert first > 500                                                         // the phone was away for a while
+}
+
+test "away: details" {
+    let r = new_room()
+    for i in 1..300 {                                                          // one lighter picture in the dark
+        let light: float = if i == 200 { 90.0 } else { 5.0 }
+        let t = r.last + float(i)
+        r.seen(t, 0, light)
+        r.tick(t, 9999.0, false, false)
+    }
+    assert r.warned == 0.0
+    let q = new_room()
+    q.seen(now(), 2, 90.0)
+    assert q.tick(now(), 0.0, true, false) == ""                               // after "goeie nacht" his face wakes nothing
+    q.warned = 1.0
+    q.heard()
+    assert q.warned == 0.0
+}

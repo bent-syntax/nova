@@ -1,0 +1,3 @@
+use "./pc.ratel"
+// STUB. Group "rules" replaces this.
+fn risk_target(t: str, bare: bool) -> bool { false }

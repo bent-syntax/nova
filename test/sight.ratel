@@ -1,0 +1,38 @@
+use "./log.ratel"
+use "./look.ratel"
+use "./speaker.ratel"
+use "json"
+use "camera"
+// STUB. Group "eyes" replaces this.
+struct VoiceMark { known: bool, score: float, limit: float, sec: float, real: int }      // real: 1 live, 0 a loudspeaker, -1 not known
+struct Ruling { what: str, clear: bool, why: str }                                       // obey, prove, short or no
+struct Trial { passed: int, say: str }                                                   // passed: 1, 0, or -1 for not known
+struct Film { on: bool, pictures: [[byte]] }
+struct Sight { ready: bool, blocked: float, film: &Film, phone: fn(float, float), room: fn(float, int, float), signs: fn(float, &camera.Picture, [float], [LookPoint]) -> ! }
+fn new_sight(gaze: fn(float, float, float, float), gone: fn()) -> &Sight { &Sight{ready: false, blocked: 0.0, film: nil, phone: fn(t: float, held: float) { }, room: fn(t: float, who: int, light: float) { }, signs: fn(t: float, img: &camera.Picture, face: [float], dots: [LookPoint]) -> ! { }} }
+fn sight_trained() -> bool { true }
+let mut fake_who: [Ruling] = []
+fn fake_yes() -> Ruling { Ruling{what: "obey", clear: true, why: ""} }
+fn fake_no() -> Ruling { Ruling{what: "no", clear: false, why: "Sorry, ik ben niet zeker dat jij het bent."} }
+fn fake_speaker() -> Ruling { Ruling{what: "no", clear: false, why: "Dat klinkt als een luidspreker"} }
+fn sight_limits(new: &json.Value) -> &json.Value { new }                                 // nil only reads
+fn sight_decide(v: VoiceMark, face: &json.Value) -> Ruling { Ruling{what: "no", clear: false, why: "stub"} }
+impl Sight {
+    fn picture(mut self, t: float, turns: int, jpeg: [byte]) { }
+    fn sound(mut self, t: float, block: [i16]) { }
+    fn still(mut self) -> [byte] { [] }
+    fn covered(mut self, jpeg: [byte]) -> [byte] { jpeg }
+    fn here(mut self) -> bool { false }
+    fn judge(mut self, v: VoiceMark, t0: float, t1: float) -> Ruling {
+        if len(fake_who) == 0 { return fake_no() }
+        let w = fake_who[0]
+        fake_who = fake_who[1..]
+        w
+    }
+    fn prove(mut self, say: fn(str)) -> bool { false }
+    fn learn(mut self, say: fn(str), show: fn(str)) -> str { "learn" }
+    fn forget(mut self, ask_pin: bool) -> str { "forget face" }
+    fn open_window(mut self, asked: fn(&json.Value)) { }
+    fn tell_window(mut self, m: &json.Value) { }
+    fn trial(mut self, kind: str, say: fn(str)) -> Trial { Trial{passed: -1, say: ""} }
+}

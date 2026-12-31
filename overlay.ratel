@@ -1,0 +1,708 @@
+// Purple aura and status box: click-through, never focused, invisible in screenshots.
+// Runs as its own process (nova.exe overlay: a line of JSON for every change, ends when its input closes); Overlay below is the client.
+use "./pc.ratel"
+use "bufio"
+use "dll"
+use "encoding/binary"
+use "io"
+use "json"
+use "math"
+use "os"
+use "os/exec"
+use "runtime"
+use "slices"
+use "strings"
+use "task"
+
+let OVERLAY_COLOR = {"listen": 0xC084FC, "think": 0xC4B5FD, "act": 0xC084FC, "done": 0x4ADE80, "error": 0xFB7185}
+fn overlay_busy(state: str) -> bool { state == "think" || state == "act" }      // one clock runs through both, so the seconds cover the whole job
+
+// ---------- client ----------
+struct Overlay { on: bool, q: &task.Queue<str>, c: &exec.Cmd, to: io.WriteCloser, dead: &task.Flag }
+
+fn new_overlay() -> &Overlay {
+    let none: [str] = []
+    let o = &Overlay{on: true, q: task.newQueue(none), c: nil, to: nil, dead: task.newFlag()}
+    if env("NOVA_OVERLAY") == "" { task.start(fn() { while true { o.send(o.q.get()) } }) }
+    o
+}
+
+impl Overlay {
+    // show and hide only fill a queue: they never wait and never fail. screen: 1 laptop, 2 side, 3 main, 0 is the main one too. lock: everyone near the locked PC may read it.
+    fn show(mut self, state: str, text: str, aura: bool, screen: int, lock: bool) {
+        self.put(json.object().set("state", state).set("text", text).set("aura", aura).set("screen", screen).set("lock", lock).text())
+    }
+    fn hide(mut self) { self.put("\{\}") }
+    fn put(mut self, line: str) {
+        if !self.on || env("NOVA_DATA") != "" || env("NOVA_OVERLAY") != "" { return }      // a test: nothing on the real screen, and a process that starts itself must end somewhere
+        overlay_line(self.q, line)
+    }
+    fn send(mut self, line: str) {
+        for i in 0..2 {                                     // second try: it died since the last call
+            if self.c == nil || self.dead.isSet() {
+                if line == "\{\}" { return }                // nothing to hide
+                self.start() catch {
+                    self.c = nil
+                    continue
+                }
+            }
+            io.writeString(self.to, line + "\n") catch {
+                self.dead.set()
+                continue
+            }
+            return
+        }
+    }
+    fn start(mut self) -> ! {
+        let mut c = exec.command(os.executable()?, "overlay")
+        c.env = os.environ()
+        push(c.env, "NOVA_OVERLAY=1")
+        hide(mut c)
+        self.to = c.stdinPipe()?
+        c.start()?
+        let dead = task.newFlag()
+        self.c = c
+        self.dead = dead
+        task.start(fn() {
+            c.wait() catch { }
+            dead.set()
+        })
+    }
+}
+// The process reads nothing: drop the old, the newest state (a hide!) must survive.
+fn overlay_line(q: &task.Queue<str>, line: str) {
+    if q.size() >= 200 { q.clear() }
+    q.put(line)
+}
+
+// ---------- drawing: BGRA from 0 to 1, premultiplied ----------
+struct Pic { w: int, h: int, px: [float] }
+
+fn overlay_pic(w: int, h: int) -> &Pic { &Pic{w: w, h: h, px: overlay_zeros(w * h * 4)} }
+fn overlay_zeros(n: int) -> [float] {
+    let mut xs: [float] = []
+    for i in 0..n { push(xs, 0.0) }
+    xs
+}
+fn overlay_round(x: float) -> int { int(math.roundToEven(x)) }             // as round() of Python
+fn overlay_clip(x: float, low: float, high: float) -> float { min(max(x, low), high) }
+
+impl Pic {
+    // Puts a color over the pixel at place i, a is how much of it.
+    fn over(mut self, i: int, a: float, color: int) {
+        self.px[i] = self.px[i] * (1.0 - a) + a * float(color & 255) / 255.0
+        self.px[i + 1] = self.px[i + 1] * (1.0 - a) + a * float(color >> 8 & 255) / 255.0
+        self.px[i + 2] = self.px[i + 2] * (1.0 - a) + a * float(color >> 16 & 255) / 255.0
+        self.px[i + 3] = self.px[i + 3] * (1.0 - a) + a
+    }
+    fn bytes(self) -> [byte] {
+        let mut b = dll.bytes(len(self.px))
+        for i, x in self.px { b[i] = byte(int(x * 255.0 + 0.5)) }
+        b
+    }
+    fn cut(self, x: int, y: int, n: int) -> &Pic {
+        let p = overlay_pic(n, n)
+        for j in 0..n { for i in 0..n * 4 { p.px[j * n * 4 + i] = self.px[((y + j) * self.w + x) * 4 + i] } }
+        p
+    }
+}
+
+struct Strip { x: int, y: int, w: int, h: int, px: [byte] }
+
+let mut overlay_glow_key = ""
+let mut overlay_glow_last: [Strip] = []
+// Four strips instead of one window over the whole screen: a tenth of the memory, and the middle stays untouched. The last one is kept.
+fn overlay_glow(w: int, h: int, s: float) -> [Strip] {
+    let key = "{w} {h} {s}"
+    if key != overlay_glow_key {
+        overlay_glow_last = overlay_strips(w, h, s, fn() -> float { float(random(1000000)) / 1000000.0 })
+        overlay_glow_key = key
+    }
+    overlay_glow_last
+}
+fn overlay_strips(w: int, h: int, s: float, noise: fn() -> float) -> [Strip] {
+    let deep_part = overlay_round(80.0 * s)
+    let edge = fn(n: int) -> [float] {                                      // wide soft light plus a thin bright rim
+        let mut out: [float] = []
+        for i in 0..n {
+            let d = float(min(i, n - 1 - i)) + 0.5
+            let t = min(d / float(deep_part), 1.0)
+            push(out, 0.56 * math.pow(1.0 - t, 2.4) + 0.36 * math.exp(-d / (3.5 * s)) * (1.0 - t))
+        }
+        out
+    }
+    let gx = edge(w)
+    let gy = edge(h)
+    let deep = overlay_bgra(0x7C3AED)
+    let light = overlay_bgra(0xC084FC)
+    let mut out: [Strip] = []
+    for r in [[0, 0, w, deep_part], [0, h - deep_part, w, deep_part], [0, deep_part, deep_part, h - 2 * deep_part], [w - deep_part, deep_part, deep_part, h - 2 * deep_part]] {
+        let mut b = dll.bytes(r[2] * r[3] * 4)
+        let mut at = 0
+        for y in r[1]..r[1] + r[3] {
+            for x in r[0]..r[0] + r[2] {
+                let a = 1.0 - (1.0 - gx[x]) * (1.0 - gy[y])                 // two lights added: corners round off by themselves
+                let m = 0.5 + 0.5 * math.sin(2.0 * math.pi * (float(x) / float(w) + float(y) / float(h)))
+                let dots = noise()                                          // hides the steps of 8 bits
+                for k in 0..4 { b[at + k] = byte(int((deep[k] + (light[k] - deep[k]) * m) * a * 255.0 + dots)) }
+                at += 4
+            }
+        }
+        push(out, Strip{x: r[0], y: r[1], w: r[2], h: r[3], px: b})
+    }
+    out
+}
+fn overlay_bgra(c: int) -> [float] { [float(c & 255) / 255.0, float(c >> 8 & 255) / 255.0, float(c >> 16 & 255) / 255.0, 1.0] }
+
+// ---------- text, with GDI ----------
+struct Font { dc: int, font: int, old: int }
+
+fn overlay_font(px: int, weight: int) -> Font {
+    let g = dll.of("gdi32.dll")
+    let dc = g.call("CreateCompatibleDC", nil)
+    let mut f = Font{dc: dc, font: 0, old: 0}
+    for name in ["Segoe UI Variable Text", "Segoe UI"] {
+        f.font = g.call("CreateFontW", -px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 4, 0, name)      // any letters, smooth in grey
+        f.old = g.call("SelectObject", dc, f.font)
+        let b = dll.bytes(128)
+        g.call("GetTextFaceW", dc, 64, b)
+        if dll.text(b) == name || name == "Segoe UI" { break }
+        g.call("SelectObject", dc, f.old)
+        g.call("DeleteObject", f.font)
+    }
+    f
+}
+impl Font {
+    fn close(self) {
+        let g = dll.of("gdi32.dll")
+        g.call("SelectObject", self.dc, self.old)
+        g.call("DeleteObject", self.font)
+        g.call("DeleteDC", self.dc)
+    }
+    fn width(self, text: str) -> int { self.fits(text, 1000000).width }
+    // How many letters fit in so many pixels, and how wide the whole text is. What pill leaves in a text is always one place in UTF-16.
+    fn fits(self, text: str, most: int) -> Fit {
+        let n = dll.bytes(4)
+        let size = dll.bytes(8)
+        dll.of("gdi32.dll").call("GetTextExtentExPointW", self.dc, text, len(chars(text)), most, n, nil, size)
+        Fit{letters: dll.get32(n, 0), width: dll.get32(size, 0)}
+    }
+    // How high the small x is.
+    fn x_height(self) -> int {
+        let b = dll.bytes(20)                               // GLYPHMETRICS: size 0 and 4, place 8 and 12
+        let same = dll.bytes(16)                            // no turning: 1 0 0 1
+        dll.put16(same, 2, 1)
+        dll.put16(same, 14, 1)
+        dll.of("gdi32.dll").call("GetGlyphOutlineW", self.dc, 0x78, 0, b, 0, nil, same)
+        dll.get32(b, 12)
+    }
+    // Draws text on a picture; base is where the letters stand on.
+    fn write(self, p: &Pic, text: str, left: int, base: int, color: int) {
+        if text == "" { return }
+        let g = dll.of("gdi32.dll")
+        let bits = dll.bytes(8)
+        let bmp = g.call("CreateDIBSection", nil, overlay_head(p.w, p.h), 0, bits, nil, 0)
+        if bmp == 0 { return }
+        let was = g.call("SelectObject", self.dc, bmp)
+        g.call("SetTextColor", self.dc, 0xFFFFFF)
+        g.call("SetBkMode", self.dc, 1)
+        g.call("SetTextAlign", self.dc, 24)                 // left, on the base line
+        g.call("TextOutW", self.dc, left, base, text, len(chars(text)))
+        g.call("GdiFlush")
+        let b = dll.peek(dll.get64(bits, 0), p.w * p.h * 4)
+        for i in 0..p.w * p.h { if b[i * 4 + 1] != byte(0) { p.over(i * 4, float(b[i * 4 + 1]) / 255.0, color) } }
+        g.call("SelectObject", self.dc, was)
+        g.call("DeleteObject", bmp)
+    }
+}
+struct Fit { letters: int, width: int }
+
+// BITMAPINFOHEADER: from the top down, 1 plane, 32 bits.
+fn overlay_head(w: int, h: int) -> [byte] {
+    let b = dll.bytes(40)
+    dll.put32(b, 0, 40)
+    dll.put32(b, 4, w)
+    dll.put32(b, 8, -h)
+    dll.put32(b, 12, 1 | 32 << 16)
+    b
+}
+
+// What the font has: no emoji squares.
+fn overlay_clean(text: str) -> str {
+    let c = chars(text)
+    let kept = strings.map(fn(x: i32) -> i32 {
+        if x >= 0x20 && x <= 0x7E || x >= 0xA1 && x <= 0x4FF || x >= 0x2010 && x <= 0x2027 || x >= 0x2030 && x <= 0x2044 || x == 0x20AC { x } else { 0x20 }
+    }, strings.join(c[..min(len(c), 4000)], ""))
+    let s = chars(strings.join(strings.fields(kept), " "))
+    strings.join(s[..min(len(s), 400)], "")
+}
+
+struct Pill { pic: &Pic, x: int, y: int }       // x and y: where the icon goes
+
+// The box without its icon.
+fn overlay_pill(raw: str, clock: str, s: float, most: int) -> Pill {
+    let u = fn(v: float) -> int { overlay_round(v * s) }
+    let f = overlay_font(u(15.0), 480)
+    let ft = overlay_font(u(13.0), 420)
+    let mut text = overlay_clean(raw)
+    let mut tw = 0
+    if clock != "" { tw = max(ft.width(clock), ft.width("00 s")) + u(12.0) }        // fixed place: the box must not jump every second
+    let mut pad = u(48.0)                                                           // no text: the icon in the middle
+    if text != "" { pad = u(62.0) }
+    let room = most - pad - tw
+    if f.width(text) > room {
+        let c = chars(text)
+        text = strings.trimSpace(strings.join(c[..min(f.fits(text, max(room - f.width("…"), 0)).letters, len(c))], "")) + "…"
+    }
+    let m = u(26.0)
+    let h = u(42.0)
+    let wd = pad + f.width(text) + tw
+    let p = overlay_pic(wd + 2 * m, h + 2 * m)
+    let far = fn(x: float, y: float) -> float { math.hypot(max(math.abs(x) - float(wd - h) / 2.0, 0.0), y) - float(h) / 2.0 }        // to the edge of a box with round ends
+    let line = max(1.0, s)
+    for j in 0..p.h {
+        let y = float(j) + 0.5 - float(p.h) / 2.0
+        for i in 0..p.w {
+            let x = float(i) + 0.5 - float(p.w) / 2.0
+            let at = (j * p.w + i) * 4
+            let d = far(x, y)
+            let inside = overlay_clip(0.5 - d, 0.0, 1.0)
+            p.over(at, 0.55 / (1.0 + math.exp(far(x, y - 5.0 * s) / (4.2 * s))) * (1.0 - inside), 0x05020C)
+            p.over(at, 0.92 * inside, 0x0F0B18)
+            let rim = overlay_clip(line / 2.0 + 0.5 - math.abs(d + line / 2.0), 0.0, 1.0)
+            p.over(at, rim * (0.78 - 0.38 * overlay_clip(y / float(h) + 0.5, 0.0, 1.0)), 0xA78BFA)      // light from above
+        }
+    }
+    let base = overlay_round(float(p.h) / 2.0 + float(overlay_round(float(f.x_height()) * 0.5 + 1.2 * s)))      // the middle for the eye: a bit above the middle of the small letters
+    f.write(p, text, m + u(44.0), base, 0xF5F3FF)
+    ft.write(p, clock, p.w - m - u(18.0) - ft.width(clock), base, 0xA59BC0)
+    f.close()
+    ft.close()
+    Pill{pic: p, x: m + u(14.0), y: m + (h - u(20.0)) / 2}
+}
+
+fn overlay_mod(x: float, y: float) -> float { x - y * math.floor(x / y) }           // % of Python: never below 0
+
+// How much of every pixel of n x n is filled, drawn in a space of 20 x 20; everything but the ring is a line with round ends.
+fn overlay_icon(state: str, t: float, n: int) -> [float] {
+    let k = float(n) / 20.0
+    let mut out: [float] = []
+    let mut at_x = 0.0
+    let mut at_y = 0.0
+    let cap = fn(x0: float, y0: float, x1: float, y1: float, r: float) -> float {
+        let dx = x1 - x0
+        let dy = y1 - y0
+        let mut l = dx * dx + dy * dy
+        if l == 0.0 { l = 1.0 }
+        let h = overlay_clip(((at_x - x0) * dx + (at_y - y0) * dy) / l, 0.0, 1.0)
+        overlay_clip((r - math.hypot(at_x - x0 - h * dx, at_y - y0 - h * dy)) * k + 0.5, 0.0, 1.0)
+    }
+    let a = overlay_mod(t * 1.1, 1.0)
+    let hx = 10.0 + 7.2 * math.cos(a * 2.0 * math.pi)
+    let hy = 10.0 + 7.2 * math.sin(a * 2.0 * math.pi)
+    let speeds = [3.1, 4.3, 3.7, 4.9]
+    for j in 0..n {
+        for i in 0..n {
+            at_x = (float(i) + 0.5) * 20.0 / float(n)
+            at_y = (float(j) + 0.5) * 20.0 / float(n)
+            let mut v = 0.0
+            if state == "listen" {
+                for q, speed in speeds {
+                    let h = 1.4 + 5.2 * math.abs(math.sin(t * speed + float(q) * 1.3))
+                    let x = 3.4 + 4.4 * float(q)
+                    v += cap(x, 10.0 - h, x, 10.0 + h, 1.25)
+                }
+            } else if state == "think" {
+                for q in 0..3 {
+                    let p = max(0.0, math.sin(t * 5.0 - float(q) * 0.9))
+                    let x = 3.4 + 6.6 * float(q)
+                    v += cap(x, 10.6 - 2.6 * p, x, 10.6 - 2.6 * p, 2.1) * (0.45 + 0.55 * p)
+                }
+            } else if state == "act" {
+                let ring = overlay_clip((1.25 - math.abs(math.hypot(at_x - 10.0, at_y - 10.0) - 7.2)) * k + 0.5, 0.0, 1.0)
+                let tail = overlay_clip(1.0 - overlay_mod(a - math.atan2(at_y - 10.0, at_x - 10.0) / (2.0 * math.pi), 1.0) / 0.8, 0.0, 1.0)
+                v = max(ring * (0.16 + 0.84 * math.pow(tail, 1.3)), cap(hx, hy, hx, hy, 1.25))
+            } else {
+                let disc = cap(10.0, 10.0, 10.0, 10.0, 9.0) * 0.2
+                if state == "done" {                        // the tick draws itself
+                    let p = min(t / 0.12, 1.0)
+                    let q = min(max(t / 0.12 - 1.0, 0.0) / 1.5, 1.0)
+                    v = max(disc, cap(6.0, 10.4, 6.0 + 2.8 * p, 10.4 + 2.8 * p, 1.05))
+                    if q > 0.0 { v = max(v, cap(8.8, 13.2, 8.8 + 5.4 * q, 13.2 - 6.0 * q, 1.05)) }
+                } else {
+                    v = max(disc * (1.3 + 0.7 * math.sin(t * 5.0)), max(cap(10.0, 5.8, 10.0, 10.6, 1.15), cap(10.0, 14.0, 10.0, 14.0, 1.25)))
+                }
+            }
+            push(out, v)
+        }
+    }
+    out
+}
+
+// ---------- windows ----------
+let OVERLAY_EX = 0x80000 | 0x20 | 0x8 | 0x80 | 0x8000000    // LAYERED | TRANSPARENT (clicks fall through) | TOPMOST | TOOLWINDOW (no taskbar, no Alt+Tab) | NOACTIVATE
+let mut overlay_flags = 0x53                                // NOSIZE | NOMOVE | NOACTIVATE | SHOWWINDOW; a test leaves the last one out
+
+// One window with its own transparency for every pixel.
+struct Layer { hwnd: int, dc: int, bmp: int, bits: int, w: int, h: int, x: int, y: int }
+
+fn new_layer() -> &Layer! {
+    let u = dll.of("user32.dll")
+    let h = u.try("CreateWindowExW", OVERLAY_EX, "Static", nil, 0x80000000, 0, 0, 0, 0, nil, nil, nil, nil)?
+    u.call("SetWindowDisplayAffinity", h, 0x11)             // WDA_EXCLUDEFROMCAPTURE
+    &Layer{hwnd: h, dc: dll.of("gdi32.dll").call("CreateCompatibleDC", nil), bmp: 0, bits: 0, w: 0, h: 0, x: 0, y: 0}
+}
+impl Layer {
+    fn put(mut self, px: [byte], w: int, h: int, x: int, y: int) -> ! {
+        self.x = x
+        self.y = y
+        if self.bmp == 0 || self.w != w || self.h != h {
+            let g = dll.of("gdi32.dll")
+            let bits = dll.bytes(8)
+            let fresh = g.call("CreateDIBSection", nil, overlay_head(w, h), 0, bits, nil, 0)
+            if fresh == 0 { fail "no bitmap" }
+            let old = g.call("SelectObject", self.dc, fresh)
+            if self.bmp != 0 { g.call("DeleteObject", old) }
+            self.bmp = fresh
+            self.bits = dll.get64(bits, 0)
+            self.w = w
+            self.h = h
+        }
+        dll.poke(self.bits, px)
+    }
+    // Changes only a small square in it.
+    fn spot(self, px: [byte], x: int, y: int, n: int) {
+        for j in 0..n { dll.poke(self.bits + ((y + j) * self.w + x) * 4, px[j * n * 4..(j + 1) * n * 4]) }
+    }
+    // Shows it, alpha is 0 to 1. Without pixels only the alpha changes.
+    fn push_out(self, alpha: float, pixels: bool) -> bool {
+        let u = dll.of("user32.dll")
+        let blend = [byte(0), byte(0), byte(overlay_round(alpha * 255.0)), byte(1)]
+        if !pixels { return dll.i32(u.call("UpdateLayeredWindow", self.hwnd, nil, nil, nil, nil, nil, 0, blend, 2)) != 0 }
+        let at = dll.bytes(8)
+        dll.put32(at, 0, self.x)
+        dll.put32(at, 4, self.y)
+        let size = dll.bytes(8)
+        dll.put32(size, 0, self.w)
+        dll.put32(size, 4, self.h)
+        dll.i32(u.call("UpdateLayeredWindow", self.hwnd, nil, at, size, self.dc, dll.bytes(8), 0, blend, 2)) != 0
+    }
+    fn close(self) {
+        dll.of("user32.dll").call("DestroyWindow", self.hwnd)
+        dll.of("gdi32.dll").call("DeleteDC", self.dc)
+        if self.bmp != 0 { dll.of("gdi32.dll").call("DeleteObject", self.bmp) }
+    }
+}
+
+struct Spot { screen: Area, top: int, scale: float }        // top: of the part without the task bar
+
+// The monitor with this role, else the primary one.
+let mut overlay_where = fn(screen: int) -> Spot {
+    let role: int = if screen == 0 { 3 } else { screen }
+    let a = pc_monitors()[role]                             // 0, 0 when it is not there
+    let h = dll.of("user32.dll").call("MonitorFromPoint", dll.u32(a.left) | a.top << 32, 1)
+    let b = dll.bytes(40)
+    dll.put32(b, 0, 40)
+    if dll.i32(dll.of("user32.dll").call("GetMonitorInfoW", h, b)) == 0 { return overlay_nowhere() }
+    let dx = dll.bytes(4)
+    let dy = dll.bytes(4)
+    dll.put32(dx, 0, 96)
+    dll.of("shcore.dll").call("GetDpiForMonitor", h, 0, dx, dy)
+    Spot{screen: pc_rect(b, 4), top: dll.get32(b, 24), scale: float(dll.get32(dx, 0)) / 96.0}
+}
+// It vanished just now; asked again in a second.
+fn overlay_nowhere() -> Spot { Spot{screen: Area{left: 0, top: 0, right: 1920, bottom: 1080}, top: 0, scale: 1.0} }
+
+// Hands the box (or nothing: hide it) to the sign-in add-on, unlock\Bubble.h. True when it is there now.
+let OVERLAY_HIDE = bytes("hide")
+fn overlay_show_bytes(px: [byte], w: int, h: int) -> [byte] {
+    let mut b = bytes("show")
+    b = binary.littleEndian.appendUint16(b, u16(w))
+    b = binary.littleEndian.appendUint16(b, u16(h))
+    slices.concat(b, px)
+}
+fn overlay_pipe() -> str {
+    let b = dll.bytes(4)
+    dll.of("kernel32.dll").call("ProcessIdToSessionId", os.getpid(), b)
+    `\\.\pipe\NovaUnlock-` + str(dll.u32(dll.get32(b, 0)))
+}
+fn overlay_lockscreen(pipe: str, data: [byte]) -> bool {
+    for i in 0..6 {
+        let ok = overlay_hand(pipe, data) catch err {
+            if os.isNotExist(err) { return false }          // not installed, or no sign-in screen
+            sleep(0.1)                                      // busy with the message before
+            continue
+        }
+        return ok
+    }
+    false
+}
+fn overlay_hand(pipe: str, data: [byte]) -> bool! {
+    let f = os.openFile(pipe, os.o_RDWR, 0)?
+    let _, bad = f.write(data)
+    let b = dll.bytes(64)
+    let mut n = 0
+    let mut err = bad
+    if bad == nil { n = f.read(b) catch e { err = e; 0 } }
+    f.close() catch { }
+    if err != nil && err != io.EOF { fail err }
+    str(b[..n]) == "ok"
+}
+
+// ---------- the process ----------
+struct Show { state: str, text: str, aura: bool, screen: int, lock: bool, end: bool }
+fn overlay_end() -> Show { Show{state: "", text: "", aura: false, screen: 0, lock: false, end: true} }
+fn overlay_read(line: str) -> Show! {
+    let j = json.parse(line)?
+    if j.kind() != "object" { fail "no command" }
+    Show{state: j.at("state").str(), text: j.at("text").str(), aura: j.at("aura").bool(), screen: j.at("screen").int(), lock: j.at("lock").bool(), end: false}
+}
+fn overlay_clock(seconds: int) -> str {
+    let two = "0{seconds % 60}"
+    if seconds < 3 { "" } else if seconds < 60 { "{seconds} s" } else { "{seconds / 60}:" + two[len(two) - 2..] }
+}
+
+fn overlay_serve(q: &task.Queue<Show>) -> ! {
+    runtime.lockOSThread()
+    let u = dll.of("user32.dll")
+    let mut cur = overlay_end()                 // state "" is nothing to show
+    let mut box: &Layer = nil
+    let mut pill = Pill{pic: nil, x: 0, y: 0}
+    let mut spot: &Pic = nil                    // the place of the icon, without the icon
+    let mut n = 0
+    let mut geo = overlay_nowhere()
+    let mut known = false                       // geo is asked
+    let mut aura: [&Layer] = []
+    let mut dirty = false
+    let mut bl = 0.0
+    let mut al = 0.0
+    let mut since = 0.0
+    let mut clock = 0.0
+    let mut until = 0.0
+    let mut check = 0.0
+    let mut last = 0.0
+    let mut again = 0.0
+    let mut shown = ""
+    let mut state = ""
+    let mut there = false                       // the lock screen shows there_text
+    let mut there_text = ""
+    let msg = dll.bytes(48)
+    while true {
+        let mut got = true
+        let mut c = overlay_end()
+        if box == nil { c = q.get() }           // nothing on screen: sleeps until the next command
+        else { c = q.wait(0.04) catch { got = false; overlay_end() } }
+        if got && c.end { break }
+        let t = now()
+        if got {
+            if has(OVERLAY_COLOR, c.state) {
+                if cur.state != c.state { since = t }
+                if !(overlay_busy(cur.state) && overlay_busy(c.state)) { clock = t }
+                until = if c.state != "done" && c.state != "error" { math.inf(1) } else { t + min(max(float(len(chars(c.text))) * 0.08, 4.0), 8.0) }
+                cur = c
+                dirty = true
+            } else {
+                cur = overlay_end()
+                dirty = false
+            }
+            if q.size() > 0 { continue }
+        }
+        if cur.state != "" && t > until { cur = overlay_end() }
+        if cur.state != "" {
+            let text: str = if overlay_busy(cur.state) { overlay_clock(int(t - clock)) } else { "" }
+            if dirty || t > check {
+                let at = overlay_where(cur.screen)
+                if !known || at != geo {
+                    geo = at
+                    known = true
+                    dirty = true
+                    for a in aura { a.close() }
+                    aura = []
+                }
+            }
+            if dirty || text != shown {
+                shown = text
+                dirty = false
+                let s = geo.scale
+                pill = overlay_pill(cur.text, text, s, min(overlay_round(720.0 * s), (geo.screen.right - geo.screen.left) * 2 / 3))
+                n = overlay_round(20.0 * s)
+                spot = pill.pic.cut(pill.x, pill.y, n)
+                if box == nil {
+                    box = new_layer()?
+                    bl = 0.3
+                    check = 0.0
+                }
+                // Leaves check alone: the clock redraws every second and would postpone it for ever.
+                box.put(pill.pic.bytes(), pill.pic.w, pill.pic.h, pc_half(geo.screen.left + geo.screen.right - pill.pic.w), geo.top + overlay_round(16.0 * s) - overlay_round(26.0 * s))?
+            }
+        }
+        let k = min(t - last, 0.05) / 0.16
+        last = t
+        if box != nil {
+            if cur.state != "" {
+                bl = min(bl + k, 1.0)
+                state = cur.state
+            } else { bl = max(bl - k, 0.0) }
+            let p = spot.cut(0, 0, n)
+            for i, a in overlay_icon(state, t - since, n) { p.over(i * 4, a, OVERLAY_COLOR[state]) }
+            box.spot(p.bytes(), pill.x, pill.y, n)
+            box.push_out(bl, true)
+            if cur.lock && !(there && there_text == cur.text) && t > again {
+                again = t + 0.5
+                if pc_locked() && overlay_lockscreen(overlay_pipe(), overlay_show_bytes(dll.peek(box.bits, box.w * box.h * 4), box.w, box.h)) {
+                    there = true
+                    there_text = cur.text
+                }
+            }
+        }
+        if there && !cur.lock {
+            there = false
+            overlay_lockscreen(overlay_pipe(), OVERLAY_HIDE)
+        }
+        if len(aura) > 0 {
+            al = if cur.aura { min(al + k / 2.0, 1.0) } else { max(al - k, 0.0) }
+            for a in aura { a.push_out(al * (0.76 + 0.24 * math.cos(2.0 * math.pi * t / 4.4)), false) }        // breathing: only the alpha of the whole
+            if al == 0.0 {
+                for a in aura { a.close() }
+                aura = []
+            }
+        }
+        if cur.state != "" && t > check {       // once a second: stay above windows that came up later; the box stays above the aura
+            check = t + 1.0
+            u.call("SetWindowPos", box.hwnd, -1, 0, 0, 0, 0, overlay_flags)
+            let mut above = box.hwnd
+            for a in aura {
+                u.call("SetWindowPos", a.hwnd, above, 0, 0, 0, 0, overlay_flags)
+                above = a.hwnd
+            }
+        }
+        if cur.aura && len(aura) == 0 {         // after the box is up: this takes a moment
+            al = 0.1
+            for g in overlay_glow(geo.screen.right - geo.screen.left, geo.screen.bottom - geo.screen.top, geo.scale) {
+                let a = new_layer()?
+                a.put(g.px, g.w, g.h, geo.screen.left + g.x, geo.screen.top + g.y)?
+                a.push_out(0.0, true)
+                push(aura, a)
+            }
+            check = 0.0                         // shown in the next round
+        }
+        if box != nil && cur.state == "" && bl == 0.0 && len(aura) == 0 {
+            box.close()
+            box = nil
+        }
+        while dll.i32(u.call("PeekMessageW", msg, nil, 0, 0, 1)) != 0 { u.call("DispatchMessageW", msg) }
+    }
+}
+
+// False when nobody took anything for so many seconds: drawing hangs.
+fn overlay_give(q: &task.Queue<Show>, c: Show, seconds: float) -> bool {
+    let end = now() + seconds
+    while q.size() >= 5 {
+        if now() > end { return false }
+        sleep(0.01)
+    }
+    q.put(c)
+    true
+}
+
+fn overlay_main() -> ! {
+    let none: [Show] = []
+    let q = task.newQueue(none)
+    task.start(fn() {
+        let give = fn(c: Show) { if !overlay_give(q, c, 3.0) { exit(1) } }      // ends the process, so no frozen aura stays behind and the next show starts a new one
+        let r = bufio.newReader(os.stdin)
+        while true {
+            let line, err = r.readString(10)
+            let c = overlay_read(line) catch { overlay_end() }
+            if !c.end { give(c) }
+            if err != nil { break }
+        }
+        give(overlay_end())
+        sleep(2.0)
+        exit(1)
+    })
+    overlay_serve(q)?
+}
+
+// ---------- tests: every case here once went wrong ----------
+test "overlay: boxes" {
+    let wide = fn(text: str, clock: str) -> int { overlay_pill(text, clock, 1.0, 720).pic.w - 52 }
+    let long = wide(strings.repeat("Heel veel woorden ", 99), "12 s")
+    assert long > 600 && long <= 720
+    assert wide("", "") == 48 && wide("\n\t \n", "") == 48 && wide(strings.repeat(" ", 500) + "hoi", "") > 62 && wide("WWWWWWWWW", "") > 62
+    assert overlay_clean("a\tb  é😀 “x” €") == "a b é “x” €"
+    assert overlay_clock(2) == "" && overlay_clock(59) == "59 s" && overlay_clock(61) == "1:01"
+    let s = overlay_strips(200, 180, 1.0, fn() -> float { 0.0 })
+    assert len(s) == 4 && len(s[1].px) == 200 * 80 * 4
+    for state in keys(OVERLAY_COLOR) { for a in overlay_icon(state, 0.7, 20) { assert a >= 0.0 && a <= 1.000001 } }
+}
+
+test "overlay: nobody reads" {
+    let none: [str] = []
+    let q = task.newQueue(none)
+    for i in 0..500 { overlay_line(q, "act {i}") }
+    overlay_line(q, "hide")
+    let mut x = ""
+    while q.size() > 0 { x = q.get() }
+    assert x == "hide"                                          // the last one is still the last in line
+    let shows: [Show] = []
+    let full = task.newQueue(shows)
+    for i in 0..5 { assert overlay_give(full, overlay_end(), 0.05) }
+    assert !overlay_give(full, overlay_end(), 0.05)             // then overlay_main ends the process
+    let data_was = env("NOVA_DATA")
+    os.setenv("NOVA_DATA", "x")?
+    let o = new_overlay()
+    o.show("listen", "x", false, 0, false)
+    sleep(0.2)
+    assert o.c == nil && o.q.size() == 0                        // a test never puts it on the real screen
+    os.setenv("NOVA_DATA", data_was)?          // the tests after this one need it
+}
+
+test "overlay: commands" {
+    let c = overlay_read(`{"state": "act", "text": "é \"x\"", "aura": true, "screen": 2, "lock": true}`)?
+    assert c.state == "act" && c.text == "é \"x\"" && c.aura && c.screen == 2 && c.lock && !c.end
+    let h = overlay_read("\{\}")?
+    assert h.state == "" && !h.end
+    let _, err = overlay_read("[1]")
+    let _, err2 = overlay_read("x")
+    assert err != nil && err2 != nil
+}
+
+test "overlay: the windows, not on the screen" {
+    let where = overlay_where
+    let mut asked: [float] = []
+    overlay_flags = 0x13
+    overlay_where = fn(screen: int) -> Spot {
+        push(asked, now())
+        where(screen)
+    }
+    let none: [Show] = []
+    let q = task.newQueue(none)
+    let own = fn() -> [int] { filter(pc_all(false), fn(h: int) -> bool { pc_pid(h) == os.getpid() && dll.of("user32.dll").call("GetWindowLongW", h, -20) & OVERLAY_EX == OVERLAY_EX }) }
+    let mut bad: [str] = []
+    q.put(Show{state: "act", text: "Zelftest", aura: true, screen: 0, lock: false, end: false})
+    let ended = task.newFlag()
+    task.start(fn() {
+        sleep(3.5)
+        let hs = own()
+        if len(hs) != 5 { push(bad, "{len(hs)} windows") }
+        for h in hs {
+            let a = dll.bytes(4)
+            dll.of("user32.dll").call("GetWindowDisplayAffinity", h, a)
+            if dll.get32(a, 0) != 0x11 { push(bad, "visible in screenshots") }
+            if dll.i32(dll.of("user32.dll").call("IsWindowVisible", h)) != 0 { push(bad, "on the screen") }
+        }
+        sleep(2.0)
+        q.put(Show{state: "", text: "", aura: false, screen: 0, lock: false, end: false})
+        sleep(1.0)
+        if len(own()) != 0 { push(bad, "not gone after hide") }
+        q.put(overlay_end())
+        ended.set()
+    })
+    overlay_serve(q)?
+    assert ended.isSet()
+    assert equal(bad, [])
+    assert asked[len(asked) - 1] - asked[0] > 4.0               // once the seconds tick the monitor must still be checked
+    overlay_where = where
+    overlay_flags = 0x53
+}

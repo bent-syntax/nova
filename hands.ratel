@@ -1,0 +1,1251 @@
+// Nova's hands: the MCP server through which the model controls this PC. Started by Claude (nova.exe hands), talks JSON-RPC over stdin and stdout.
+// The rules live here, in code. The model reads web pages and can be tricked, so it can neither skip a rule nor approve its own actions.
+// The user wants to be asked only when it is dangerous (2026-12-23): windows with administrator rights, paying, deleting for good, passwords, starting unknown programs, and commands that
+// risk.ratel calls dangerous. That goes to him as a yes/no question first (hands_ask). Clicking, typing and sending just happen.
+// An error starts with its kind: "No: " is the user or a rule that said no, not a technical failure: the model must not look for a way around it.
+use "./agent.ratel"
+use "./base.ratel"
+use "./pc.ratel"
+use "./redact.ratel"
+use "./risk.ratel"
+use "./shell.ratel"
+use "./ui.ratel"
+use "archive/zip"
+use "bufio"
+use "dll"
+use "encoding/base64"
+use "io"
+use "json"
+use "math"
+use "net"
+use "net/http"
+use "os"
+use "path/filepath"
+use "regex"
+use "strings"
+use "sync"
+use "syscall"
+use "task"
+use "time"
+
+// Word for word as the model knows them.
+let HANDS_TOOLS = `[{"name": "do", "description": "Run steps on the PC, in order, very fast. Stops at the first step that fails and then shows the window.", "inputSchema": {"type": "object", "required": ["steps"], "properties": {"steps": {"type": "array", "items": {"type": "object", "required": ["do"], "properties": {"do": {"type": "string", "enum": ["open", "url", "focus", "close", "minimize", "maximize", "move", "look", "click", "type", "keys", "scroll", "wait", "copy_file", "move_file", "new_folder", "unzip", "write_file", "trash", "nova"]}, "name": {"type": "string"}, "text": {"type": "string"}, "on": {"type": "string"}, "to": {"type": "string"}, "screen": {"type": "integer", "description": "3 main, 2 side, 1 laptop"}, "clear": {"type": "boolean"}, "double": {"type": "boolean"}, "right": {"type": "boolean"}}}}, "say": {"type": "string", "description": "Spoken Dutch answer when all steps worked"}}}},
+    {"name": "ps", "description": "Run a PowerShell script and get its text output. Ordinary commands run at once; dangerous ones (admin rights, deleting, overwriting, installing, network) ask the user first.", "inputSchema": {"type": "object", "required": ["script", "why"], "properties": {"script": {"type": "string"}, "why": {"type": "string", "description": "what it does, short, in Dutch"}}}},
+    {"name": "screenshot", "description": "Picture of a window (default: the front one) or of a whole screen. Only when look is not enough.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "screen": {"type": "integer"}}}},
+    {"name": "hermes", "description": "Calendar, planner, notes, second brain and messages to other people. Passes on the user's own words and returns the answer.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "memory", "description": "Nova's own memory. what: remember text | forget text | names text (comma separated, for speech recognition) | routine name steps (as in do; how the lamps were is kept by itself when a routine switches them, the step {\"do\": \"nova\", \"text\": \"herstel de lichten\"} puts them back) | drop_routine name | later at text [act] [every] | cancel text | list. act: say = remind with this text, call = ring the phone and say it, run = do this request then (text is a full request in the user's words).", "inputSchema": {"type": "object", "required": ["what"], "properties": {"what": {"type": "string", "enum": ["remember", "forget", "names", "routine", "drop_routine", "later", "cancel", "list"]}, "text": {"type": "string"}, "name": {"type": "string"}, "steps": {"type": "array", "items": {"type": "object"}}, "at": {"type": "string", "description": "local time, 2026-12-30T07:00"}, "act": {"type": "string", "enum": ["say", "call", "run"]}, "every": {"type": "string", "enum": ["hour", "day", "weekday", "week"]}}}},
+    {"name": "printer", "description": "The user's 3D printer now: live camera picture, and progress, time left and temperatures as read from its display. Only looks, cannot control it.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "phone", "description": "Do steps on the user's Android phone, in order; gives the screen of the phone after the last one, with numbers. open name = app | tap on, hold on = number from the last look, or the visible text (\"Send|Verzenden\" = one of the two; waits until it is there) | type text [on = the field] (replaces what is in it) | enter | scroll text = down or up | wait text | back, home, recents, notifications, quick_settings (flashlight, wifi, bluetooth, do not disturb) | url text (https, geo:, tel: only fills in the number, smsto:, mailto:) | look | screenshot (only when the words are not enough). Only on an unlocked phone. Bank apps and passwords are closed to you.", "inputSchema": {"type": "object", "required": ["steps"], "properties": {"steps": {"type": "array", "items": {"type": "object", "required": ["do"], "properties": {"do": {"type": "string", "enum": ["open", "tap", "hold", "type", "enter", "scroll", "wait", "back", "home", "recents", "notifications", "quick_settings", "url", "look", "screenshot"]}, "name": {"type": "string"}, "on": {"type": "string"}, "text": {"type": "string"}}}}}}},
+    {"name": "body", "description": "Move your own body: the motorised stand that carries your face. Moves are done in order; afterwards you look at the user again by yourself. turn: amount degrees, + = your own left, - = your own right. look: + up, - down. lean: + closer to the user (up to 20), - back. nod = yes, shake = no, dance, around = one full turn (- = the other way; only with full tracking), home = straight ahead, still = do not move or follow until follow, follow = look at the user and follow them, full_tracking = from now on turning has no limit (only when the user says full tracking), normal_tracking = at most 150 degrees to each side again, as at every start. You can make up your own movements: put several moves with small amounts and seconds after each other.", "inputSchema": {"type": "object", "required": ["moves"], "properties": {"moves": {"type": "array", "items": {"type": "object", "required": ["move"], "properties": {"move": {"type": "string", "enum": ["turn", "look", "lean", "nod", "shake", "dance", "around", "home", "still", "follow", "full_tracking", "normal_tracking"]}, "amount": {"type": "number", "description": "degrees; a little = 15, normal = 40, far = 90"}, "seconds": {"type": "number", "description": "how long to stay so, normally left out"}}}}}}}]`
+
+// ---------- line to Nova ----------
+// The agent listens on 127.0.0.1 (NOVA_AGENT). First both prove that they know the key (NOVA_KEY); then every question is one line of JSON, and so is every answer.
+let mut hands_at = env("NOVA_AGENT")
+let mut hands_key = env("NOVA_KEY")
+fn hands_connect() -> &AgentWire! {
+    if !strings.hasPrefix(hands_at, "127.0.0.1:") || hands_key == "" { fail "Nova is not there" }
+    agent_join(hands_at, hands_key)?
+}
+let mut hands_line: &AgentWire = nil
+let mut hands_broken = false            // a line that failed once is not used again: a late answer could belong to another question
+
+// Nova's answer to a question; null when she is not there or something went wrong.
+let mut hands_tell = hands_real_tell
+fn hands_real_tell(m: &json.Value) -> &json.Value {
+    let a, err = hands_ask_line(m)
+    if err != nil {
+        hands_broken = true
+        return json.of(nil)
+    }
+    a
+}
+fn hands_ask_line(m: &json.Value) -> &json.Value! {
+    if hands_broken { fail "no line" }
+    if hands_line == nil { hands_line = hands_connect()? }
+    io.writeString(hands_line.conn, m.text() + "\n")?
+    json.parse(hands_line.lines.readString(10)?)?
+}
+fn hands_op(op: str) -> &json.Value { json.object().set("op", op) }
+
+fn hands_ask(question: str, detail: str) -> ! {
+    if !hands_tell(hands_op("ask").set("q", question).set("detail", detail)).bool() { fail "No: The user did not say yes. This was not done. Do not try it another way." }
+}
+// screen 0: not said which.
+fn hands_status(text: str, screen: int) {
+    let m = hands_op("status").set("text", text).set("screen", nil)
+    if screen != 0 { m.set("screen", screen) }
+    hands_tell(m)
+}
+
+// ---------- rules ----------
+let HANDS_SHELLS = ["windowsterminal", "cmd", "powershell", "pwsh", "conhost", "openconsole", "powershell_ise", "wt", "bash", "mintty", "ubuntu", "wsl", "putty"]        // typed text runs as a command here
+let HANDS_SYSTEM = ["regedit", "mmc", "sechealthui", "taskmgr", "consent"]          // these change Windows itself
+let HANDS_CLAUDE = shell_re(`[\u2800-\u28ff✳✶✻✽✢·◐◓◑◒]\s`)                        // a Claude Code session: what is typed there is a prompt
+let HANDS_AGENTS = ["code", "cursor", "claude", "devenv", "pycharm64", "idea64"]    // a prompt or a terminal in here can do anything as well
+let HANDS_CHAT = ["whatsapp", "whatsapp.root", "discord", "slack", "ms-teams", "teams", "msteams", "telegram", "signal", "outlook", "olk", "hxoutlook", "thunderbird", "messenger", "skype"]
+let HANDS_BROWSERS = ["firefox", "chrome", "msedge", "brave", "opera", "vivaldi", "zen", "librewolf"]
+let HANDS_PAYS_WORDS = `(?i)\b(buy|koop|kopen|purchase|bestel(?:len|ling (?:plaatsen|afronden|bevestigen))?|(?:place|submit|confirm) (?:your |my )?order|order now|checkout|afrekenen|pay|payment|betal\w*|betaal\w*|place bid|bied\w*|bod|donate|doneer` +
+    `|accept offer|transfer|send money|overschrijven|overboeken|abonnement|subscribe now|start (?:free )?trial)\b`
+let HANDS_PAYS = shell_re(HANDS_PAYS_WORDS)
+let HANDS_GONE_WORDS = `(?i)(prullenbak|recycle bin|trash).*(leeg|empty)|(leeg|empty).*(prullenbak|recycle bin|trash)|definitief|permanent|forever|voorgoed|(delete|remove|verwijder)\w* .*\baccount|account .*(verwijder|delete)|\bformat(teren)?\b|factory reset|fabrieks` +
+    `|vervangen|overschrijven|\breplace\b|\boverwrite\b|installe|\binstall\b|(als|as) administrator|run anyway|toch uitvoeren|keep anyway|toch behouden`     // cannot be undone, or gives something the run of the PC
+let HANDS_GONE = shell_re(HANDS_GONE_WORDS)
+let HANDS_STARTS = shell_re(`(?i)\.(exe|msi|msix|appx|bat|cmd|ps1|vbs|scr|hta|reg|lnk|jar|cpl|iso)\b`)      // in any program: the download list of a browser starts these too
+let HANDS_HOTKEYS = shell_re(`(?i)(?:ctrl\+shift\+|f12)(?:[ijkc]\b|$)|shift\+delete`)                       // code in a web page; deleting for good
+let HANDS_RUN_EXT = shell_re("(?i)(?:" + strings.join(map(PC_RUNS, regex.quote), "|") + `)\b|startup|opstarten|appdata|nova[\\/]|voiceid`)       // Nova's own files too, such as the trained voice
+let HANDS_SECRET = shell_re(`(?i)\.env\b|token|passw|wachtwoord|secret|credential|\.ssh|\.aws|\.gnupg|\.claude|whatsapp_to|private_terms|\.keystore|\.kdbx|\.pem$|id_rsa|\.jks|cookies|logins\.json|key4\.db`)
+let HANDS_ADMIN = shell_re(`(?i)(administrator|beheerder)\b`)
+let HANDS_ACCEPT = shell_re(`(?i)\b(run|allow|yes|approve|accept|uitvoeren|toestaan|ja)\b`)
+let HANDS_PASTE = shell_re(`(?i)paste|plakken`)
+let HANDS_PLAIN = shell_re(`[\w .:\\/-]+`)
+let HANDS_COMMAND = shell_re(`%|^\s*[\\/]{2}|^\s*\w{2,}:`)
+let HANDS_PRESS = shell_re(`\b(?:enter|space|f10|apps|menu)\b`)
+let HANDS_LINES = regex.new(`\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]`)
+
+fn hands_cut(s: str, n: int) -> str {
+    let c = chars(s)
+    if len(c) <= n { s } else { strings.join(c[..n], "") }
+}
+
+// Does the program behind this window have administrator rights? Not allowed to look means yes.
+let mut hands_elevated = fn(h: int) -> bool {
+    let k = dll.of("kernel32.dll")
+    let a = dll.of("advapi32.dll")
+    let p = k.call("OpenProcess", 0x1000, false, pc_pid(h))
+    if p == 0 { return true }
+    let token = dll.bytes(8)
+    let on = dll.bytes(4)
+    let mut yes = true
+    if dll.i32(a.call("OpenProcessToken", p, 8, token)) != 0 {
+        if dll.i32(a.call("GetTokenInformation", dll.get64(token, 0), 20, on, 4, dll.bytes(4))) != 0 { yes = dll.get32(on, 0) != 0 }      // 20: TokenElevation
+        k.call("CloseHandle", dll.get64(token, 0))
+    }
+    k.call("CloseHandle", p)
+    yes
+}
+
+let mut hands_line_ok = 0           // window whose command line was typed here and approved: only there may Enter follow
+
+// Text that will run as a command. The rules of the ps tool are for PowerShell; this may be cmd, bash or the Run dialog, so only plain words get through: no quotes, no symbols.
+fn hands_command(text: str, where: str, run: bool) -> ! {
+    for line in HANDS_LINES.split(text) {
+        let bare = shell_strip(line)
+        if bare == "" { continue }
+        if run {
+            if !risk_target(bare, true) { hands_ask("Mag ik dit starten: {hands_cut(bare, 120)}?", hands_cut(text, 600))? }
+            continue
+        }
+        let v = shell_classify(line)
+        let mut what = v.what
+        if what == "ok" || what == "go" && strings.fields(line)[0] == "git" { what = if HANDS_PLAIN.is(line) { "ok" } else { "confirm" } }
+        else if what == "go" { what = "confirm" }
+        if what == "deny" { fail "No: Not allowed: {v.why}" }
+        if what != "ok" { hands_ask("Mag ik dit uitvoeren in {where}: {hands_cut(bare, 120)}?", hands_cut(text, 600))? }
+    }
+}
+
+// Asks the user before an input that needs administrator rights, pays, deletes for good or runs something dangerous. w is the window that will receive it; el is what is clicked or has the keyboard.
+fn hands_guard(kind: str, raw: str, w: Win, el: UiTarget, right: bool) -> ! {
+    let mut what = raw
+    let where = if_empty(hands_cut(redact_text(w.title), 50), w.exe)
+    let name = el.name
+    let detail = hands_cut(what, 300)
+    if contains(HANDS_SYSTEM, w.exe) || HANDS_ADMIN.start(w.title) != nil || hands_elevated(w.h) {
+        let act: str = if kind == "click" { "klikken" } else { "typen" }
+        hands_ask("{where} heeft beheerdersrechten. Mag ik daar {act}?", detail)?
+        return
+    }
+    if el.password {
+        hands_ask("Dat is een wachtwoordveld in {where}. Mag ik daar typen?", "")?
+        return
+    }
+    let run = w.exe == "explorer" && ui_class(w.h) == "#32770"                      // the Run dialog
+    let claude = contains(HANDS_SHELLS, w.exe) && HANDS_CLAUDE.start(w.title) != nil
+    let console = run || contains(HANDS_SHELLS, w.exe) && !claude
+    if (kind != "click" || shell_has(HANDS_ACCEPT, name)) && !run && (contains(HANDS_AGENTS, w.exe) || claude) {       // a page must not start a prompt or approve one
+        if !hands_tell(hands_op("own")).bool() {
+            let act: str = if kind == "click" { "aanklikken" } else { "typen" }
+            hands_ask("Mag ik {hands_cut(shell_strip(what), 80)} {act} in {where}? Je vroeg niet zelf om Claude of een terminal.", detail)?
+            return
+        }
+    }
+    if kind == "type" {
+        let words = strings.fields(strings.replaceAll(what, "\"", " "))
+        let mut first = ""
+        if len(words) > 0 { first = shell_lower(words[0][strings.lastIndexAny(words[0], `\/`) + 1..]) }
+        if console {
+            hands_line_ok = 0
+            hands_command(what, where, run)?
+            hands_line_ok = w.h
+        } else if w.exe == "explorer" || w.exe == "searchhost" || ui_class(w.h) == "#32770" {
+            let odd = shell_has(HANDS_COMMAND, what) || !contains(RISK_APPS, first) && first != "" && shell_which(first, env("PATH")) != ""
+            if shell_has(HANDS_RUN_EXT, what) || !risk_target(shell_strip(what), true) && odd { hands_ask("Mag ik dit gebruiken in {where}: {hands_cut(shell_strip(what), 80)}?", "")? }      // the address bar runs commands; a file dialog can save a program
+        }
+        return
+    }
+    if kind == "keys" {
+        what = strings.join(map(ui_combos(what)?, fn(c: [str]) -> str { strings.join(c, "+") }), " ")           // one spelling per key: "Return" and "windows+r" too
+        if console {                                    // keys can spell a command, paste one, or change the line that was approved
+            let ready = hands_line_ok == w.h
+            hands_line_ok = 0
+            for k in strings.fields(what) {
+                if !contains(["esc", "ctrl+c", "pageup", "pagedown", "ctrl+pageup", "ctrl+pagedown"], k) && !(k == "enter" && ready) {
+                    hands_ask("Mag ik {hands_cut(what, 60)} indrukken in {where}? Daar worden commando's uitgevoerd.", "")?
+                    return
+                }
+            }
+            return
+        }
+        if HANDS_HOTKEYS.has(what) {
+            hands_ask("Mag ik {what} indrukken in {where}?", "")?
+            return
+        }
+        if !HANDS_PRESS.has(what) || !contains(["button", "link", "menuitem", "listitem", "hyperlink", "splitbutton"], el.kind) { return }
+    }
+    if console && (right || shell_has(HANDS_PASTE, name)) { hands_ask("Mag ik plakken in {where}? Daar wordt tekst uitgevoerd.", "")? }
+    else if shell_has(HANDS_PAYS, name) { hands_ask("Mag ik op {hands_cut(name, 60)} klikken in {where}? Dat kan geld kosten.", "")? }
+    else if shell_has(HANDS_GONE, name) && !contains(["notepad", "winword", "excel", "powerpnt"], w.exe) { hands_ask("Mag ik op {hands_cut(name, 60)} klikken in {where}? Dat kun je misschien niet terugdraaien.", "")? }
+    else if shell_has(HANDS_STARTS, name) || (w.exe == "explorer" || w.exe == "searchhost") && shell_has(HANDS_RUN_EXT, name) { hands_ask("{hands_cut(name, 60)} kan een programma zijn. Mag ik het openen?", "")? }
+}
+
+// ---------- files ----------
+let HANDS_OFF_LIMITS = regex.new(`\\(?:appdata|\.|nova(?:\\|$))`)        // nova: her own program lives there now
+let HANDS_POWERSHELL = regex.new(`(?i)\\(?:windows)?powershell(?:\\|$)`)      // also the folder itself: it can come with a profile in it
+let HANDS_VARIABLE = regex.new(`%([^%]+)%|\$\{([^}]+)\}|\$(\w+)`)
+
+fn hands_base(p: str) -> str { p[strings.lastIndexAny(p, `\/`) + 1..] }
+
+// Real path of a file step. Only the user's own files: no secrets, no settings folders, nothing outside home and other drives.
+fn hands_path(said: str, new: bool) -> str! {
+    let mut p = said
+    let cut = strings.indexAny(p, `\/`)
+    let first = strings.toLower(hands_before_cut(p, cut))
+    if has(PC_FOLDERS, first) { p = filepath.join(SHELL_HOME, PC_FOLDERS[first]) + p[hands_cut_at(p, cut)..] }
+    if p == "~" || strings.hasPrefix(p, `~\`) || strings.hasPrefix(p, "~/") { p = SHELL_HOME + p[1..] }
+    else if strings.hasPrefix(p, "~") { p = shell_join(filepath.dir(SHELL_HOME), p[1..]) }      // the folder of another user: refused below
+    p = HANDS_VARIABLE.swap(p, fn(m: &regex.Match) -> str { if_empty(env(m.group(1) + m.group(2) + m.group(3)), m.text) })
+    p = shell_real(shell_join(SHELL_HOME, p))?
+    let low = shell_lower(p)
+    let base = shell_lower(SHELL_HOME)
+    let inside = strings.hasPrefix(low, base + `\`)
+    let drive = strings.toLower(if_empty(env("SystemDrive"), "C:"))
+    if len(p) < 3 || p[1..2] != ":" || strings.contains(p[2..], ":") || strings.contains(p, "\0") || RISK_ODD_END.has(p) || !inside && low[..2] == drive { fail "No: {p}: only files in the user's own folders." }
+    let rel: str = if inside { low[len(base)..] } else { low }
+    if shell_has(HANDS_SECRET, rel) || inside && HANDS_OFF_LIMITS.start(rel) != nil { fail "No: {p}: private or system folder, off limits." }
+    let there = shell_there(p)
+    if new && there { fail "No: {p} already exists. Never overwrite." }
+    if !new && !there { fail "LookupError: {p} does not exist." }
+    p
+}
+fn hands_before_cut(p: str, cut: int) -> str { if cut < 0 { p } else { p[..cut] } }
+fn hands_cut_at(p: str, cut: int) -> int { if cut < 0 { len(p) } else { cut } }
+
+// Files that make another program do something.
+fn hands_exec_ok(p: str) -> ! {
+    let name = hands_base(p)
+    if shell_has(RISK_OWN_RULES, p[min(len(p), len(SHELL_HOME))..]) { hands_ask("{name} kan een ander programma iets laten doen. Mag ik het daar zetten?", p)? }
+    if HANDS_POWERSHELL.has(p) { hands_ask("{name} kan vanzelf starten met PowerShell. Mag ik het daar zetten?", p)? }
+}
+
+// Copies one file, or a folder with everything in it. Never over something else.
+fn hands_copy(src: str, dst: str) -> ! {
+    let s = os.stat(src)?
+    if !s.isDir() {
+        dll.of("kernel32.dll").try("CopyFileW", src, dst, 1)?
+        return
+    }
+    if strings.hasPrefix(shell_lower(dst) + `\`, shell_lower(src) + `\`) { fail "OSError: a folder cannot be copied into itself." }
+    os.mkdirAll(dst, 493)?
+    for f in os.readDir(src)? { hands_copy(filepath.join(src, f.name()), filepath.join(dst, f.name()))? }
+}
+fn hands_move(src: str, dst: str) -> ! {
+    let _, err = dll.of("kernel32.dll").try("MoveFileExW", src, dst, 2)         // COPY_ALLOWED, and never over something else
+    if err == nil { return }
+    if shell_lower(src[..2]) == shell_lower(dst[..2]) || !shell_is_dir(src) { fail "OSError: {err}" }
+    hands_copy(src, dst)?                                                       // Windows does not move a folder to another drive
+    os.removeAll(src)?
+}
+
+// The place of a file of a zip: without drive, "..", and characters that Windows does not take. "" is nothing.
+let HANDS_ILLEGAL = regex.new(`[:<>|"?*\x00-\x1f]`)
+fn hands_zip_name(name: str) -> str {
+    let mut out: [str] = []
+    let mut n = strings.replaceAll(name, "/", `\`)
+    if len(n) > 1 && n[1..2] == ":" { n = n[2..] }
+    for x in strings.split(n, `\`) {
+        let part = strings.trimRight(HANDS_ILLEGAL.sub(x, "_"), " .")
+        if part != "" { push(out, part) }
+    }
+    strings.join(out, `\`)
+}
+fn hands_unzip(src: str, dst: str) -> ! {
+    let z = zip.openReader(src) catch { fail "OSError: File is not a zip file" }
+    hands_unzip_all(z, src, dst) catch err {
+        z.close() catch { }
+        fail "{err}"
+    }
+    z.close() catch { }
+}
+fn hands_unzip_all(z: &zip.ReadCloser, src: str, dst: str) -> ! {
+    let mut all = 0.0
+    let mut rules = false
+    for f in z.file {
+        all += float(f.uncompressedSize64)
+        if shell_has(RISK_OWN_RULES, strings.replaceAll(f.name, "/", `\`)) || shell_has(RISK_OWN_RULES, hands_zip_name(f.name)) { rules = true }
+        if f.flags & 1 != 0 { fail "RuntimeError: {hands_base(src)} is encrypted, a password is needed." }
+    }
+    if rules { hands_ask("In {hands_base(src)} zit een map die een ander programma iets kan laten doen. Mag ik het uitpakken?", src)? }
+    let free = dll.bytes(8)
+    dll.of("kernel32.dll").try("GetDiskFreeSpaceExW", SHELL_HOME, free, nil, nil)?
+    if all > min(5000000000.0, float(dll.get64(free, 0)) / 2.0) { fail "No: That zip is too big to unpack." }
+    os.mkdirAll(dst, 493)?
+    for f in z.file {
+        let name = hands_zip_name(f.name)
+        let to = filepath.join(dst, name)
+        if strings.hasSuffix(f.name, "/") {
+            os.mkdirAll(to, 493)?
+            continue
+        }
+        if name == "" { fail "ValueError: Empty filename." }
+        os.mkdirAll(filepath.dir(to), 493)?
+        let from = f.open()?
+        let out = os.create(to)?
+        let n, err = io.copy(out, io.limitReader(from, i64(f.uncompressedSize64) + 1))          // a zip can lie about its size
+        out.close()?
+        from.close() catch { }
+        if err != nil { fail "OSError: {f.name}: {err}" }
+        if u64(n) != f.uncompressedSize64 { fail "OSError: {f.name}: the size is not what the zip says." }
+    }
+}
+
+let mut hands_recycle = fn(p: str) -> ! {
+    let from = dll.wide(p + "\0")           // ends with two zeros
+    let op = dll.bytes(56)                  // SHFILEOPSTRUCTW: window 0, what 8, from 16, to 24, flags 32 (16 bits), stopped 36, names 40, title 48
+    dll.put32(op, 8, 3)                     // FO_DELETE
+    dll.put64(op, 16, dll.address(from))
+    dll.put16(op, 32, 0x40 | 0x10 | 0x400 | 0x4000)     // ALLOWUNDO | NOCONFIRMATION | NOERRORUI | WANTNUKEWARNING: Windows asks when it would be gone for good
+    let r = dll.i32(dll.of("shell32.dll").call("SHFileOperationW", op))
+    dll.keep(from)
+    if r != 0 || exists(p) { fail "RuntimeError: Windows could not move it to the recycle bin." }
+}
+
+// ---------- steps ----------
+// A text as Python's str(x or "").
+fn hands_str(v: &json.Value) -> str {
+    match v.kind() {
+        "str" => v.str(),
+        "bool" => if v.bool() { "True" } else { "" },
+        "number" => if v.float() == 0.0 { "" } else { v.text() },
+        "null" => "",
+        _ => if len(v.items()) + len(v.keys()) == 0 { "" } else { v.text() },
+    }
+}
+fn hands_screen(v: &json.Value) -> int { if v.kind() == "number" { v.int() } else if hands_str(v) == "" { 0 } else { -1 } }
+
+fn hands_role(screen: int) -> int { if screen == 0 { 3 } else { screen } }
+
+fn hands_exes() -> str {
+    let mut out: {str: bool} = {}
+    for w in pc_windows() { out[w.exe] = true }
+    strings.join(keys(out), ", ")
+}
+fn hands_win(name: str) -> int! {
+    let ws = pc_match(name)
+    if len(ws) == 0 { fail "LookupError: No open window matches '{name}'. Open: " + hands_exes() }
+    ws[0].h
+}
+
+fn hands_show(h: int, screen: int) -> ! {
+    if screen != 0 || has(pc_monitors(), 3) { ui_place(h, hands_role(screen))? }         // he wants things on the main screen unless he names another one
+    let ok = ui_focus(h)?
+    if !ok { fail "RuntimeError: The window does not come to the front." }
+}
+
+let HANDS_NO_WINDOW = "started, no window yet"
+let HANDS_UNTITLED = shell_re(`(?i)(untitled|naamloos)\b`)
+fn hands_opened(before: {int: str}, hint: str, screen: int) -> str! {
+    let h = ui_wait_window(before, hint)
+    if h == 0 { return HANDS_NO_WINDOW }
+    hands_show(h, screen)?
+    let w = ui_active()?
+    if w.exe == "notepad" && HANDS_UNTITLED.start(w.title) == nil {         // Notepad brings back old tabs: never type into those
+        ui_keys("ctrl+n")?
+        sleep(0.25)
+    }
+    "open: " + hands_cut(redact_text(ui_active()?.title), 80)
+}
+
+// The element for a number or a visible text. A text that is not there yet gets some time to appear: then a whole task fits in one call.
+fn hands_target(ref: str, edit: bool, wait: float) -> UiTarget! {
+    let end = now() + wait
+    while true {
+        let t, err = ui_target(ref, edit)
+        if err == nil { return t }
+        if !ui_is(err, "LookupError: ") || UI_NUMBER.is(ref) || strings.contains("{err}", " fits ") || now() > end { fail "{err}" }
+        sleep(0.1)
+    }
+    fail "LookupError: {ref}"
+}
+
+// A window that has just opened can still be empty.
+fn hands_look(h: int, find: str, limit: int) -> str! {
+    let end = now() + 2.0
+    while true {
+        let t = ui_look(h, find, limit)?
+        if !strings.contains(t, "(no readable elements") || now() > end { return t }
+        sleep(0.15)
+    }
+    ""
+}
+
+let HANDS_SHORTCUT = shell_re(`\(.*?\)\s*$`)
+fn hands_plain(t: str) -> [str] { map(UI_WORD.all(strings.toLower(HANDS_SHORTCUT.sub(t, ""))), fn(m: &regex.Match) -> str { m.text }) }       // without the shortcut behind it: "Pause (k)"
+
+let HANDS_IS_PATH = shell_re(`[\\/]|\.\w{2,5}$`)
+let HANDS_UNINSTALL = regex.new(`(?i)uninstall|verwijder`)
+let HANDS_LINK = regex.new(`(?i)https?://|ms-settings:`)
+let HANDS_SITE = regex.new(`^https?://(?:www\.)?|[/?].*$`)
+let HANDS_NUMBERED = regex.new(`(?m)^\d+ `)
+
+fn hands_before() -> {int: str} {
+    let mut out: {int: str} = {}
+    for w in pc_windows() { out[w.h] = w.title }
+    out
+}
+
+fn hands_real_step(s: &json.Value) -> str! {
+    let k = s.at("do").str()
+    if k == "" { fail "KeyError: 'do'" }
+    let name = hands_str(s.at("name"))
+    let text = hands_str(s.at("text"))
+    let on = hands_str(s.at("on"))
+    let screen = hands_screen(s.at("screen"))
+    match k {
+        "open" => hands_open(if_empty(name, text), screen)?,
+        "url" => hands_url(if_empty(text, name), screen)?,
+        "close" => {
+            hands_status("Sluit " + name, 0)
+            let was = pc_close(name)
+            if !was { fail "LookupError: '{name}' is not open." }
+            if len(pc_match(name)) > 0 { "still open, it probably asks to save" } else { "closed" }
+        },
+        "focus" | "minimize" | "maximize" | "move" => {
+            let mut h = 0
+            if k == "move" && name == "" {          // the window that he looks at; only from a fixed command, not in the description for the model
+                h = ui_active()?.h
+                if s.at("tab").bool() {
+                    let tabs = len(filter(ui_scan(h)?.els, fn(e: &UiEl) -> bool { e.kind == "tab" }))
+                    if tabs > 1 { fail "RuntimeError: this window has {tabs} tabs, only one of them must go" }
+                }
+            } else { h = hands_win(name)? }
+            hands_status({"focus": "Toont ", "minimize": "Minimaliseert ", "maximize": "Maximaliseert ", "move": "Verplaatst "}[k] + if_empty(name, "dit venster"), screen)
+            if k == "move" {
+                ui_place(h, hands_role(screen))?
+                ui_focus(h)?
+            }
+            else if k == "focus" && screen != 0 { hands_show(h, screen)? }
+            else if k == "focus" { ui_focus(h)? }
+            else if k == "minimize" { pc_act("ShowWindow", [h, 6]) }
+            else { pc_act("ShowWindow", [h, 3]) }
+            "ok"
+        },
+        "look" => {
+            hands_status("Leest het scherm", 0)
+            let mut h = 0
+            if name != "" { h = hands_win(name)? }
+            "\n" + redact_text(hands_look(h, text, 150)?)
+        },
+        "wait" => hands_wait(text)?,
+        "click" => {
+            let ref = if_empty(on, if_empty(name, text))
+            let mut wait = 2.5
+            if s.at("wait").kind() == "number" { wait = s.at("wait").float() }
+            let el = hands_target(ref, false, wait)?
+            if s.at("exact").bool() && !equal(hands_plain(el.name), hands_plain(ref)) && !ui_reads(el.ref, ref) { fail "LookupError: No element is called exactly \"{ref}\"." }       // nobody looks at what was found: "druk af" must not become "Afmelden"
+            hands_status("Klikt op " + hands_cut(redact_text(el.name), 40), 0)
+            let right = hands_str(s.at("right")) != ""
+            hands_guard("click", if_empty(el.name, ref), Win{h: el.hwnd, title: el.title, exe: el.exe}, el, right)?
+            redact_text(ui_click(el.ref, hands_str(s.at("double")) != "", right)?)
+        },
+        "type" => {
+            let el = hands_field(on)?
+            let w = Win{h: el.hwnd, title: el.title, exe: el.exe}
+            hands_status("Typt in " + hands_cut(redact_text(w.title), 40), 0)
+            hands_guard("type", text, w, el, false)?
+            let chat = contains(HANDS_CHAT, w.exe) || contains(HANDS_BROWSERS, w.exe)       // there a plain new line would send the message
+            redact_text(ui_type_text(text, el.ref, hands_str(s.at("clear")) != "", chat)?)
+        },
+        "keys" => {
+            let w = ui_active()?
+            let what = if_empty(text, name)
+            hands_status("Drukt op " + what, 0)
+            hands_guard("keys", what, w, ui_focused()?, false)?
+            ui_keys(what)?
+        },
+        "scroll" => {
+            hands_status("Scrolt", 0)
+            ui_scroll(if_empty(if_empty(text, name), "down"), 3)?
+            "ok"
+        },
+        "nova" => {
+            let r = hands_tell(hands_op("nova").set("text", if_empty(text, name)))
+            if r.kind() == "null" { fail "LookupError: Nova does not know that command." }
+            if_empty(hands_str(r), "ok")
+        },
+        _ => hands_file_step(k, name, hands_str(s.at("to")), text)?,
+    }
+}
+let mut hands_step = fn(s: &json.Value) -> str! { hands_real_step(s)? }
+
+fn hands_field(on: str) -> UiTarget! {
+    if on == "" { return ui_focused()? }
+    hands_target(on, true, 2.5)?
+}
+
+fn hands_open(name: str, screen: int) -> str! {
+    let before = hands_before()
+    hands_status("Opent " + name, screen)
+    let low = strings.toLower(name)
+    if has(PC_FOLDERS, low) {
+        pc_start(filepath.join(SHELL_HOME, PC_FOLDERS[low]))?
+        return hands_opened(before, "explorer", screen)?
+    }
+    if HANDS_IS_PATH.has(name) {
+        let p = hands_path(name, false)?
+        if !shell_is_dir(p) && !risk_ends(shell_lower(p), PC_OPENS) { hands_ask("{hands_base(p)} kan een programma zijn. Mag ik het openen?", p)? }
+        pc_start(p)?
+        return hands_opened(before, hands_base(p), screen)?
+    }
+    let hit = hands_tell(hands_op("find").set("name", name))
+    let app = hit.at(0).str()
+    let at = hit.at(1).str()
+    if at == "" { fail "LookupError: No app called '{name}'. For a website use url, for a file give its path." }
+    if HANDS_UNINSTALL.has(app) { hands_ask("Mag ik {app} starten?", "")? }
+    pc_start(at)?
+    hands_opened(before, name, screen)?
+}
+
+fn hands_url(said: str, screen: int) -> str! {
+    let u: str = if HANDS_LINK.start(said) != nil { said } else { "https://" + said }
+    if len(chars(u)) > 300 { fail "No: That address is too long." }
+    hands_status("Opent " + HANDS_SITE.sub(u, ""), screen)
+    let before = hands_before()
+    pc_start(u)?
+    sleep(0.1)
+    let mut hint = ""
+    if strings.hasPrefix(strings.toLower(u), "ms-") { hint = "settings" }
+    else { for w in pc_windows() { if hint == "" && contains(HANDS_BROWSERS, w.exe) { hint = w.exe } } }
+    hands_opened(before, hint, screen)?
+}
+
+fn hands_wait(text: str) -> str! {
+    let end = now() + 4.0
+    if text == "" {
+        hands_status("Wacht even", 0)
+        sleep(0.8)
+        return "ok"
+    }
+    hands_status("Wacht op " + text, 0)
+    while now() < end {
+        let t = ui_look(0, text, 150)?
+        if HANDS_NUMBERED.has(t) { return "visible" }
+        sleep(0.2)
+    }
+    fail "LookupError: '{text}' did not appear within 4 s."
+}
+
+let HANDS_FILE_STEPS = {"copy_file": "Kopieert", "move_file": "Verplaatst", "new_folder": "Maakt map", "unzip": "Pakt uit:", "write_file": "Schrijft", "trash": "Verwijdert"}
+fn hands_file_step(k: str, name: str, to: str, text: str) -> str! {
+    if !has(HANDS_FILE_STEPS, k) { fail "KeyError: '{k}'" }
+    hands_status(HANDS_FILE_STEPS[k] + " " + hands_base(if_empty(name, to)), 0)
+    if k == "new_folder" {
+        let p = hands_path(if_empty(to, name), true)?
+        os.mkdirAll(p, 493)?
+        return p
+    }
+    if k == "write_file" {
+        let p = hands_path(if_empty(to, name), true)?
+        hands_exec_ok(p)?
+        os.mkdirAll(filepath.dir(p), 493)?
+        let f = os.openFile(p, os.O_WRONLY | os.O_CREATE | os.O_EXCL, 420)?
+        let _, err = f.writeString(strings.replaceAll(text, "\n", "\r\n"))
+        f.close()?
+        if err != nil { fail "OSError: {err}" }
+        return p
+    }
+    let src = hands_path(name, false)?
+    if k == "trash" {
+        if shell_keep_out(src) { fail "No: {src}: a main folder is never deleted." }
+        if dll.of("kernel32.dll").call("GetDriveTypeW", src[..2] + `\`) != 3 { hands_ask("Daar is geen prullenbak: {hands_base(src)} is dan definitief weg. Mag het?", src)? }
+        else if !hands_tell(hands_op("clear")).bool() { hands_ask("Mag ik {hands_base(src)} in de prullenbak gooien?", src)? }         // no answer counts as a no here; Python went on then
+        hands_recycle(src)?
+        return "in the recycle bin"
+    }
+    if k == "unzip" {
+        let dst = hands_path(if_empty(to, strings.trimSuffix(src, shell_ext(src))), true)?
+        hands_exec_ok(dst)?
+        hands_unzip(src, dst)?
+        return "{dst}: {len(os.readDir(dst)?)} items"
+    }
+    let folder = strings.toLower(to)
+    let place: str = if has(PC_FOLDERS, folder) { filepath.join(SHELL_HOME, PC_FOLDERS[folder]) } else { shell_join(SHELL_HOME, to) }
+    let into: str = if shell_is_dir(place) { shell_join(place, hands_base(src)) } else { to }
+    let dst = hands_path(into, true)?
+    hands_exec_ok(dst)?
+    if k == "move_file" { hands_move(src, dst)? } else { hands_copy(src, dst)? }
+    dst
+}
+
+// ---------- tools ----------
+struct HandsAnswer { text: str, picture: [byte], bad: bool }
+let HANDS_FRONT = ["click", "type", "keys", "scroll", "wait", "look"]       // steps that work in the window in front
+let HANDS_SENDS = shell_re(`(?i)\b(?:send|verzend|verstuur|submit|post|plaats|publi|bevestig|confirm|ok|ja|yes)`)
+let HANDS_KIND = regex.new(`^(No|LookupError|RuntimeError|ValueError|KeyError|TypeError|OSError|COMError): `)
+fn hands_bare(err: str) -> str { HANDS_KIND.sub(err, "") }
+
+fn hands_crash(e: error) -> str {
+    print("crash:", e)                  // with the places in the source; the model only gets the first line
+    "RuntimeError: " + strings.split("{e}", "\n")[0]
+}
+
+// One step; a crash in it is an error too.
+fn hands_try(s: &json.Value) -> str! {
+    let mut out = ""
+    let mut wrong = ""
+    task.try(fn() {
+        out = hands_step(s) catch e {
+            wrong = "{e}"
+            ""
+        }
+    }) catch e { wrong = hands_crash(e) }
+    if wrong != "" { fail wrong }
+    out
+}
+
+// What the model would ask for next: saves a round. Only an asked look makes a window behind the front one count.
+fn hands_first_look(patient: bool) -> str! { if patient { hands_look(0, "", 60)? } else { ui_look(0, "", 90)? } }
+fn hands_window_now(patient: bool) -> str! {
+    let mut t = ""
+    let mut gone: error = nil
+    task.try(fn() {                         // a crash here must not hide which steps were done
+        let now, err = hands_first_look(patient)
+        t = now
+        gone = err
+    })?
+    if gone != nil { fail "{gone}" }
+    ui_looked = 0
+    "window now:\n" + redact_text(t)
+}
+
+fn hands_do(steps: [&json.Value], say: str, show: bool) -> HandsAnswer {
+    let mut out: [str] = []
+    let doing = fn(i: int) -> str { if i >= 0 && i < len(steps) { steps[i].at("do").str() } else { "" } }
+    for n, s in steps {
+        let i = n + 1
+        let k = doing(n)
+        if n > 0 && k == "click" && contains(["click", "type", "keys"], doing(n - 1)) && HANDS_SENDS.has(if_empty(hands_str(s.at("on")), if_empty(hands_str(s.at("name")), hands_str(s.at("text"))))) { sleep(0.3) }       // a new window may be on its way, and the old one can have the same button
+        let r, err = hands_try(s)
+        let mut wrong = ""
+        if err != nil { wrong = "{err}" }
+        else {
+            let mut next = ""
+            for x in steps[i..] { if next == "" && (contains(["open", "url", "focus"], x.at("do").str()) || contains(HANDS_FRONT, x.at("do").str())) { next = x.at("do").str() } }
+            if r == HANDS_NO_WINDOW && contains(HANDS_FRONT, next) { wrong = "LookupError: " + r + ". The next steps would land in another window." }
+            else { push(out, "{i} {k}: {r}") }
+        }
+        if wrong != "" {
+            push(out, "{i} {k} FAILED: {hands_bare(wrong)}")
+            if len(steps) > i { push(out, "steps {i + 1}-{len(steps)} not done") }
+            if !strings.hasPrefix(wrong, "No: ") {
+                let now, gone = hands_window_now(false)
+                if gone == nil { push(out, now) }
+            }
+            return HandsAnswer{text: strings.join(out, "\n"), picture: [], bad: true}
+        }
+    }
+    if show && say == "" && contains(["open", "url", "click", "keys", "type"], doing(len(steps) - 1)) {
+        sleep(0.3)
+        let now, gone = hands_window_now(true)
+        if gone == nil { push(out, now) }
+    }
+    if say != "" {
+        hands_tell(hands_op("say").set("text", say))
+        push(out, "The user heard your say text. If nothing is left to do, answer only: ok")
+    }
+    HandsAnswer{text: strings.join(out, "\n"), picture: [], bad: false}
+}
+
+let HANDS_STANDBY = shell_re(`(?i)0x0*F170\b|\b61808\b|MONITORPOWER`)
+let HANDS_OWN = shell_re(`(?i)nova[\\/]`)
+fn hands_ps(script: str, why: str) -> HandsAnswer! {
+    if HANDS_STANDBY.has(script) { fail `No: Switching the screens off like this puts the laptop in standby, and then Nova hears nothing. Use the step {"do":"nova","text":"slaapstand"}.` }
+    hands_status(if_empty(hands_cut(why, 60), "Voert een commando uit"), 0)
+    let mut v = shell_run(script, 20.0, false)
+    if v.what == "confirm" {
+        if shell_has(HANDS_OWN, script) { fail "No: Nova's own files are off limits." }
+        hands_ask("Mag ik dit uitvoeren: {hands_cut(v.why, 160)}? Volgens mij is dat om: {strings.trimRight(hands_cut(why, 80), ".?")}.", hands_cut(script, 2000))?      // v.why: the statements that change something, from the script itself; the model's own words come second
+        hands_status(hands_cut(why, 60), 0)
+        v = shell_run(script, 120.0, true)
+    }
+    if v.what == "deny" { fail "No: Not allowed: {v.why}" }
+    let out = redact_text(v.why)
+    if v.what == "ok" { return HandsAnswer{text: if_empty(out, "(no output)"), picture: [], bad: false} }
+    HandsAnswer{text: "{v.what}: {out}", picture: [], bad: true}
+}
+
+// The phone at the 3D printer (printer-cam). Only reads. The password stays in the file of that project and never goes to the model.
+let mut hands_printer_url = "http://192.168.1.50:8787"
+let mut hands_printer_key = env("USERPROFILE") + `\printer-cam\.password`
+fn hands_printer_get(path: str) -> [byte]! {
+    let q = http.newRequest("GET", hands_printer_url + path, nil)?
+    q.header.set("X-Token", strings.trimSpace(read_file(hands_printer_key)?))
+    let client = &http.Client{Timeout: time.Duration(8000000000)}
+    let r = client.do(q) catch { fail "the printer camera does not answer" }
+    let b, err = io.readAll(io.limitReader(r.body, 8000000))
+    r.body.close() catch { }
+    if err != nil { fail "{err}" }
+    if r.statusCode != 200 { fail "the printer camera answered {r.statusCode}" }
+    b
+}
+fn hands_printer() -> HandsAnswer! {
+    let s = json.parse(str(hands_printer_get("/status")?))?
+    let o = json.object()
+    for k in ["state", "file", "progress", "elapsed", "remaining", "nozzle", "bed", "alert", "camera_on", "cam_error"] { if s.has(k) { o.set(k, s.at(k)) } }
+    o.set("display_read_seconds_ago", (s.at("now").int() - s.at("updated_ms").int()) / 1000)
+    let mut note = ""
+    let jpg = hands_printer_get("/frame") catch e {        // the numbers alone are also worth something
+        note = "\nNo picture: {e}"
+        []
+    }
+    HandsAnswer{text: o.text() + note, picture: jpg, bad: false}
+}
+
+// The phone of the user. The app there does the steps (Hands.java) and stops at one that needs his yes; the rules for that are the ones for the PC, and stay here.
+let HANDS_PHONE_ASK = "(?:" + HANDS_PAYS_WORDS + ")|(?:" + HANDS_GONE_WORDS + `)|(?i:\b(?:delete|verwijder\w*|wissen|uninstall|toestaan|allow|installeren|resetten|erase)\b)`
+let HANDS_PHONE_APPS = `(?i)permissioncontroller|packageinstaller`                   // here a tap gives an app rights
+let HANDS_PHONE_PRIVATE = `(?i)bank|kbc|belfius|\bing\b|argenta|bnpparibas|fortis|crelan|payconiq|bancontact|itsme|paypal|revolut|wise|walletnfcrel|samsung\.android\.spay|authenticator|bitwarden|lastpass|1password|samsungpass|keepass`
+fn hands_phone(steps: &json.Value) -> HandsAnswer! {
+    if steps.kind() != "list" || len(steps.items()) == 0 { fail "TypeError: steps must be a list" }
+    hands_status("Bedient je telefoon", 0)
+    let mut left = steps.items()
+    let mut ok = ""
+    let mut did = ""
+    while true {
+        let list = json.list()
+        for s in left { list.add(s) }
+        let r = hands_tell(hands_op("phone").set("act", json.object().set("steps", list).set("ok", ok).set("ask", HANDS_PHONE_ASK).set("ask_apps", HANDS_PHONE_APPS).set("private", HANDS_PHONE_PRIVATE)))
+        if r.kind() != "object" { fail "the phone does not answer" }
+        did += redact_text(r.at("text").str())
+        let q = r.at("ask").str()
+        if q == "" {
+            let wrong = r.at("error").str()
+            let mut picture: [byte] = []
+            if r.at("jpeg").str() != "" { picture = redact_picture(camera.decode(base64.stdEncoding.decodeString(r.at("jpeg").str())?)?)?.jpeg() }
+            return HandsAnswer{text: if_text(wrong != "", "Stopped: {redact_text(wrong)}\n") + did, picture: picture, bad: wrong != ""}
+        }
+        hands_ask("Mag ik op je telefoon op {hands_cut(q, 60)} tikken in {hands_cut(r.at("app").str(), 40)}?", "")?
+        ok = q
+        left = left[max(0, min(len(left), r.at("at").int()))..]
+    }
+    fail "the phone does not answer"
+}
+
+// The motorised stand (stand\stand.py nova) does the moves and answers in one line; the same way as face_stand, that sends it her states.
+let mut hands_stand = FACE_STAND
+fn hands_body(moves: &json.Value) -> HandsAnswer! {
+    if moves.kind() != "list" { fail "TypeError: moves must be a list" }
+    if env("NOVA_DATA") != "" && hands_stand == FACE_STAND { fail "a test must not move the real one" }
+    let c = net.dial("udp", hands_stand)?
+    let b = slices.repeat([byte(0)], 500)
+    let mut n = 0
+    let mut bad = false
+    c.setDeadline(time.now().add(time.Duration(1500000000)))?
+    c.write(bytes(json.object().set("body", moves).text())) catch { bad = true }
+    if !bad { n = c.read(b) catch { 0 } }
+    c.close() catch { }
+    if n == 0 { fail "the stand does not answer: its program is not running. The user starts it with: python stand.py nova, in the folder nova, stand" }
+    let said = str(b[..n])
+    HandsAnswer{text: said, picture: [], bad: !strings.hasPrefix(said, "ok")}
+}
+
+let HANDS_WORDS: {str: [str]} = {"do": ["steps", "say", "show"], "ps": ["script", "why"], "screenshot": ["name", "screen"], "hermes": [], "printer": [], "phone": ["steps"], "body": ["moves"], "memory": ["what", "text", "name", "steps", "at", "act", "every"]}
+fn hands_run_tool(name: str, args: &json.Value) -> HandsAnswer! {
+    if !has(HANDS_WORDS, name) { fail "KeyError: '{name}'" }
+    for k in args.keys() { if !contains(HANDS_WORDS[name], k) { fail "TypeError: {name}() got an unexpected keyword argument '{k}'" } }
+    match name {
+        "do" => {
+            if !args.has("steps") { fail "TypeError: do() missing 1 required positional argument: 'steps'" }
+            if args.at("steps").kind() != "list" { fail "TypeError: steps must be a list" }
+            hands_do(args.at("steps").items(), hands_str(args.at("say")), !args.has("show") || args.at("show").bool())
+        },
+        "ps" => {
+            if args.at("script").kind() != "str" { fail "TypeError: ps() missing 1 required positional argument: 'script'" }
+            hands_ps(args.at("script").str(), hands_str(args.at("why")))?
+        },
+        "screenshot" => {
+            let whole = args.at("screen").kind() != "null"
+            let title = hands_str(args.at("name"))
+            hands_status("Bekijkt het scherm", hands_screen(args.at("screen")))
+            let mut h = 0
+            if title != "" { h = hands_win(title)? }
+            HandsAnswer{text: "", picture: ui_screenshot(h, hands_screen(args.at("screen")), whole)?, bad: false}
+        },
+        "memory" => {
+            let r = hands_str(hands_tell(hands_op("memory").set("args", args)))
+            HandsAnswer{text: if_empty(r, "RuntimeError: the memory does not answer"), picture: [], bad: r == ""}
+        },
+        "printer" => {
+            hands_status("Kijkt naar de printer", 0)
+            hands_printer()?
+        },
+        "phone" => hands_phone(args.at("steps"))?,
+        "body" => hands_body(args.at("moves"))?,
+        _ => {
+            hands_status("Vraagt het aan Hermes", 0)
+            HandsAnswer{text: if_empty(hands_str(hands_tell(hands_op("hermes"))), "Hermes gave no answer."), picture: [], bad: false}
+        },
+    }
+}
+
+let mut hands_one = sync.Mutex{}        // ui.ratel is for one user at a time: the model, or Nova herself through hands_eyes
+fn hands_call(name: str, args: &json.Value) -> HandsAnswer {
+    let mut out = HandsAnswer{text: "", picture: [], bad: true}
+    let mut wrong = ""
+    hands_one.lock()
+    task.try(fn() {
+        out = hands_run_tool(name, args) catch e {
+            wrong = "{e}"
+            HandsAnswer{text: "", picture: [], bad: true}
+        }
+    }) catch e { wrong = hands_crash(e) }
+    hands_one.unlock()
+    if wrong != "" {
+        if !HANDS_KIND.has(wrong) { wrong = "RuntimeError: " + wrong }
+        return HandsAnswer{text: hands_cut(redact_text(wrong), 500), picture: [], bad: true}
+    }
+    out.text = hands_cut(out.text, 12000)
+    out
+}
+// The answer as MCP wants it.
+fn hands_result(a: HandsAnswer) -> str {
+    if len(a.picture) > 0 {
+        let words: str = if a.text == "" { "" } else { `, {"type": "text", "text": ` + json.of(a.text).text() + `}` }
+        return `{"content": [{"type": "image", "data": "` + base64.stdEncoding.encodeToString(a.picture) + `", "mimeType": "image/jpeg"}` + words + `]}`
+    }
+    `{"content": [{"type": "text", "text": ` + json.of(a.text).text() + `}], "isError": ` + str(a.bad) + `}`
+}
+
+// The second line, on which Nova asks: a look at the front window while he still talks, or steps that he named literally ("klik op verzenden"). Same rules as for the model.
+fn hands_eyes() -> ! {
+    let c = hands_connect()?
+    io.writeString(c.conn, hands_op("eyes").text() + "\n")?
+    while true {
+        let m = json.parse(c.lines.readString(10)?)?
+        if !m.has("id") { fail "a question without id" }
+        let answer = json.object().set("id", m.at("id"))
+        if m.has("steps") {
+            ui_looked = 0
+            let r = hands_call("do", json.object().set("steps", m.at("steps")).set("show", false))
+            answer.set("text", r.text).set("bad", r.bad)
+        } else {
+            let mut page = ""
+            let mut bad = false
+            hands_one.lock()
+            task.try(fn() {
+                let t = ui_look(0, "", 80) catch {
+                    bad = true
+                    return
+                }
+                page = redact_text(t)
+            }) catch { bad = true }
+            if !bad { ui_looked = 0 }               // a later click by text is not about this window
+            hands_one.unlock()
+            if bad { page = "" }
+            answer.set("text", page).set("bad", bad)
+        }
+        io.writeString(c.conn, answer.text() + "\n")?
+    }
+}
+
+// The answer to one line of the protocol; "" is none.
+fn hands_reply(line: str) -> str {
+    let m = json.parse(line) catch { return "" }
+    if !m.has("id") || !m.has("method") { return "" }
+    let p = m.at("params")
+    let args: &json.Value = if p.at("arguments").kind() == "object" { p.at("arguments") } else { json.object() }
+    let r: str = match m.at("method").str() {
+        "initialize" => `{"protocolVersion": ` + p.at("protocolVersion").text() + `, "capabilities": {"tools": {}}, "serverInfo": {"name": "pc", "version": "1"}}`,
+        "tools/list" => `{"tools": ` + strings.replaceAll(HANDS_TOOLS, "\n    ", " ") + `}`,
+        "ping" => "\{\}",
+        "tools/call" => hands_result(hands_call(p.at("name").str(), args)),
+        _ => "",
+    }
+    let body: str = if r == "" { `"error": {"code": -32601, "message": "unknown method"}` } else { `"result": ` + r }
+    `{"jsonrpc": "2.0", "id": ` + m.at("id").text() + ", " + body + `}`
+}
+
+fn hands_main() -> ! {
+    let out = os.stdout
+    os.stdout = os.stderr                   // a stray print must not corrupt the protocol
+    for x in ["NOVA_AGENT", "NOVA_KEY"] { os.unsetenv(x)? }      // a program that the hands open must not get the key
+    task.start(fn() { hands_eyes() catch { } })
+    shell_warm()
+    let input = bufio.newReader(os.stdin)
+    while true {
+        let line, end = input.readString(10)
+        let r = hands_reply(line)
+        if r != "" { io.writeString(out, r + "\n")? }
+        if end != nil { return }
+    }
+}
+
+// ---------- tests ----------
+// Policy only: every call to Windows is replaced by a fake.
+struct HandsFake { win: Win, el: str, yes: bool, own: any, admin: bool, asked: [str], did: [str], looks: str }
+let hands_fake = &HandsFake{win: Win{h: 1, title: "", exe: ""}, el: "", yes: false, own: true, admin: false, asked: [], did: [], looks: "notepad | x"}
+fn hands_fake_all() {
+    let f = hands_fake
+    f.own = true
+    f.admin = false
+    hands_tell = fn(m: &json.Value) -> &json.Value {
+        match m.at("op").str() {
+            "ask" => {
+                push(f.asked, m.at("q").str())
+                json.of(hands_true(f.yes))
+            },
+            "own" => json.of(f.own),
+            "find" => json.of(["Notepad", "x"]),
+            _ => json.of("ok"),
+        }
+    }
+    hands_elevated = fn(h: int) -> bool { f.admin }
+    ui_active = fn() -> Win! { f.win }
+    ui_look = fn(h: int, find: str, limit: int) -> str! { f.looks }
+    ui_target = fn(ref: str, edit: bool) -> UiTarget! { hands_fake_target(ref) }
+    ui_focused = fn() -> UiTarget! { hands_fake_target("") }
+    ui_click = fn(ref: str, double: bool, right: bool) -> str! {
+        push(f.did, "click")
+        "ok"
+    }
+    ui_keys = fn(t: str) -> str! {
+        push(f.did, t)
+        "ok"
+    }
+    ui_type_text = fn(t: str, ref: str, clear: bool, soft: bool) -> str! {
+        push(f.did, t)
+        "ok"
+    }
+}
+fn hands_true(yes: bool) -> any { if yes { true } else { nil } }
+fn hands_fake_target(ref: str) -> UiTarget {
+    let f = hands_fake
+    let kind: str = if ref == "" { "edit" } else { "button" }
+    UiTarget{ref: ref, name: f.el, kind: kind, exe: f.win.exe, title: f.win.title, hwnd: 1, password: f.el == "Wachtwoord"}
+}
+fn hands_steps(steps: str) -> HandsAnswer { hands_call("do", json.parse(`{"show": false, "steps": ` + steps + "\}") catch { nil }) }
+fn hands_reset(yes: bool) {
+    hands_fake.yes = yes
+    hands_fake.asked = []
+    hands_fake.did = []
+}
+// 1: he is asked first, 0: it just happens, -1: something is wrong.
+fn hands_needs_yes(exe: str, title: str, el: str, step: str) -> int {
+    let f = hands_fake
+    f.win = Win{h: 1, title: title, exe: exe}
+    f.el = el
+    hands_reset(false)
+    let r = hands_steps("[" + step + "]")
+    if len(f.asked) == 0 { return if len(f.did) > 0 { 0 } else { -1 } }
+    if !r.bad || len(f.did) > 0 { return -1 }           // ran without a yes
+    hands_reset(true)
+    hands_steps("[" + step + "]")
+    if len(f.did) > 0 { 1 } else { -1 }                 // a yes must run it
+}
+fn hands_type_step(text: str) -> str { json.object().set("do", "type").set("text", text).text() }
+
+test "hands: what is asked first" {
+    hands_fake_all()
+    let click4 = `{"do": "click", "on": "4"}`
+    let click1 = `{"do": "click", "on": "1"}`
+    let keys = fn(t: str) -> str { json.object().set("do", "keys").set("text", t).text() }
+    for x in [["0", "notepad", "Untitled - Notepad", "", hands_type_step("hallo\nwereld")], ["0", "notepad", "x", "", keys("ctrl+s")],
+        ["0", "firefox", "YouTube", "Zoeken", keys("enter")], ["0", "firefox", "WhatsApp Web", "Typ een bericht", keys("enter")],
+        ["1", "firefox", "Bol", "Bestelling plaatsen", click4], ["0", "firefox", "Bol", "Winkelwagen", click4], ["1", "firefox", "Bol", "Nu kopen", click4],
+        ["0", "localsend_app", "LocalSend", "Send Tab 2 of 3", click4], ["0", "firefox", "x", "Tabblad 2", click4], ["0", "firefox", "x", "Sort order", click4],
+        ["0", "windowsterminal", "x", "", hands_type_step("dir")], ["1", "windowsterminal", "x", "", hands_type_step(`rm -Recurse C:\Temp\x`)], ["0", "windowsterminal", "x", "Tab", click1],
+        ["0", "windowsterminal", "✳ Custom Nova", "", hands_type_step("delete the old tests and install pytest")], ["1", "windowsterminal", "Administrator: Windows PowerShell", "", hands_type_step("dir")],
+        ["1", "windowsterminal", "x", "", keys("ctrl+v")], ["1", "regedit", "Register-editor", "x", click1],
+        ["0", "explorer", "Downloads", "Address", keys("enter")], ["0", "explorer", "Downloads", "x", keys("delete")], ["1", "explorer", "Downloads", "x", keys("shift+delete")],
+        ["0", "discord", "chat", "Bericht", keys("enter")], ["1", "firefox", "x", "", keys("ctrl+shift+k")], ["1", "firefox", "x", "", keys("f12")],
+        ["1", "firefox", "x", "Wachtwoord", hands_type_step("abc")], ["1", "explorer", "Downloads", "Address", hands_type_step("cmd\n")], ["1", "explorer", "Downloads", "setup.exe", `{"do": "click", "on": "2"}`],
+        ["0", "outlook", "Mail", "Verzenden", `{"do": "click", "on": "Verzenden"}`], ["0", "calculatorapp", "Calculator", "", keys("enter")],
+        ["1", "firefox", "Downloads", "evil.exe", click1], ["1", "explorer", "Prullenbak", "Prullenbak leegmaken", click1], ["1", "firefox", "Bol", "Bestelling afronden", click1],
+        ["1", "firefox", "Bank", "Betaling bevestigen", click1], ["1", "msedge", "x", "Toch behouden", click1],
+        ["1", "windowsterminal", "x", "", hands_type_step(`"C:\x\evil.exe"`)], ["1", "windowsterminal", "x", "", hands_type_step(`# & del C:\x\a.docx`)],         // harmless in PowerShell only
+        ["1", "windowsterminal", "x", "", hands_type_step("echo 'x & calc & rem '")], ["1", "windowsterminal", "x", "", hands_type_step("echo %PATH%")],
+        ["1", "explorer", "Downloads", "Adres", hands_type_step(`"powershell" -c calc`)], ["1", "explorer", "Downloads", "Adres", hands_type_step("%comspec% /c calc")],
+        ["1", "explorer", "Downloads", "Adres", hands_type_step(`reg add HKCU\x`)], ["1", "explorer", "Downloads", "Adres", hands_type_step(`\\evil\share`)],
+        ["1", "explorer", "Downloads", "Adres", hands_type_step(`C:\Users\x\nova\hands.ratel`)],
+        ["0", "explorer", "Downloads", "Adres", hands_type_step("vakantie foto")], ["0", "explorer", "Downloads", "Adres", hands_type_step(`C:\Users`)]] {
+        let got = hands_needs_yes(x[1], x[2], x[3], x[4])
+        if str(got) != x[0] { print("wrong:", got, x) }
+        assert str(got) == x[0]
+    }
+    hands_fake.own = false              // he did not mention Claude: not without a yes
+    for s in [hands_type_step("hoi"), keys("enter")] {
+        assert hands_needs_yes("windowsterminal", "✳ Custom Nova", "", s) == 1 && hands_needs_yes("code", "x.py - Visual Studio Code", "", s) == 1
+    }
+    hands_fake.own = nil                // no answer is no
+    hands_needs_yes("code", "app.py", "Allow all commands", `{"do": "click", "on": "Allow|Toestaan"}`)
+    assert strings.contains(hands_fake.asked[0], "Allow all commands")          // the question names what is really clicked
+    hands_fake.own = true
+    hands_fake.admin = true
+    assert hands_needs_yes("notepad", "x", "OK", click1) == 1                   // any window with administrator rights
+    hands_fake.admin = false
+}
+
+test "hands: a command line" {
+    hands_fake_all()
+    let f = hands_fake
+    f.win = Win{h: 1, title: "x", exe: "windowsterminal"}
+    f.el = ""
+    let asks = fn(steps: str) -> bool {
+        hands_reset(false)
+        hands_steps(steps)
+        len(f.asked) > 0
+    }
+    assert !asks(`[{"do": "type", "text": "dir"}, {"do": "keys", "text": "enter"}]`)
+    assert asks(`[{"do": "keys", "text": "enter"}]`)
+    assert asks(`[{"do": "keys", "text": "c a l c enter"}]`)
+    assert asks(`[{"do": "type", "text": "dir"}, {"do": "keys", "text": "home delete enter"}]`)
+    hands_reset(true)
+    let r = hands_steps("[" + hands_type_step(`type nova\.env`) + "]")
+    assert r.bad && len(f.asked) == 0 && len(f.did) == 0                        // secrets: not even with a yes
+}
+
+test "hands: waiting for what is not there yet" {
+    hands_fake_all()
+    let f = hands_fake
+    f.win = Win{h: 1, title: "x", exe: "notepad"}
+    f.el = "Send"
+    let tries = &HandsFake{win: f.win, el: "", yes: false, own: nil, admin: false, asked: [], did: [], looks: ""}
+    ui_target = fn(ref: str, edit: bool) -> UiTarget! {
+        push(tries.did, ref)
+        if ref == "two" { fail "LookupError: \"two\" fits 2 elements" }
+        if len(tries.did) < 3 { fail "LookupError: Nothing on screen" }
+        hands_fake_target(ref)
+    }
+    assert !hands_steps(`[{"do": "click", "on": "Send|Verzenden"}]`).bad && len(tries.did) == 3
+    assert hands_steps(`[{"do": "click", "on": "two"}]`).bad && len(tries.did) == 4         // what is not unique is not waited for
+    hands_fake_all()
+    for x in [["Afmelden", "af", "no"], ["Delete conversation", "delete", "no"], ["Send", "send", "ok"], ["Pause (k)", "pause", "ok"], ["Klik hier!", "klik hier", "ok"]] {
+        f.el = x[0]
+        hands_reset(false)
+        let s = json.object().set("do", "click").set("on", x[1]).set("wait", 0.1).set("exact", true)
+        assert hands_steps("[" + s.text() + "]").bad == (x[2] == "no") && len(f.asked) == 0         // said aloud: exactly that name or not at all
+    }
+}
+
+test "hands: steps in a row" {
+    hands_fake_all()
+    let real = hands_step
+    hands_step = fn(s: &json.Value) -> str! { HANDS_NO_WINDOW }
+    let bad = map([`[{"do": "open"}]`, `[{"do": "open"}, {"do": "click"}]`, `[{"do": "open"}, {"do": "open"}, {"do": "nova"}]`, `[{"do": "open"}, {"do": "nova"}, {"do": "type"}]`], hands_steps)
+    hands_step = fn(s: &json.Value) -> str! { "{dll.method(0, 3)}" }
+    let crashed = hands_steps(`[{"do": "open"}, {"do": "look"}]`)
+    hands_step = real
+    assert !bad[0].bad && bad[1].bad && !bad[2].bad && bad[3].bad               // no window: the next step would land in the old one
+    assert !strings.contains(bad[1].text, "step 2") && strings.contains(bad[1].text, "not done")
+    assert crashed.bad && strings.hasPrefix(crashed.text, "1 open FAILED: this COM object is nothing (0)\nsteps 2-2 not done\nwindow now:\n")
+    hands_fake.win = Win{h: 1, title: "x", exe: "notepad"}
+    hands_fake.el = "Send"
+    ui_looked = 7
+    let one = json.parse(`{"steps": [{"do": "click", "on": "1"}]}`)?
+    let a = hands_call("do", one)
+    assert ui_looked == 0 && strings.hasSuffix(a.text, "window now:\nnotepad | x")          // the look afterwards does not make this window count later on
+    let t = now()
+    let b = hands_steps(`[{"do": "click", "on": "1"}, {"do": "click", "on": "Send|Verzenden"}]`)
+    assert now() - t > 0.25 && b.text == "1 click: ok\n2 click: ok"
+    let c = hands_call("do", one.set("say", "Klaar"))
+    assert c.text == "1 click: ok\nThe user heard your say text. If nothing is left to do, answer only: ok"
+}
+
+test "hands: a crash while looking afterwards" {
+    hands_fake_all()
+    hands_fake.win = Win{h: 1, title: "x", exe: "notepad"}
+    hands_fake.el = "Send"
+    ui_look = fn(h: int, find: str, limit: int) -> str! { "{dll.method(0, 3)}" }
+    let a = hands_call("do", json.parse(`{"steps": [{"do": "click", "on": "1"}]}`)?)
+    assert !a.bad && a.text == "1 click: ok"                // else the model would click once more
+    let b = hands_steps(`[{"do": "click", "on": "1"}, {"do": "wrong"}]`)
+    assert b.bad && strings.hasPrefix(b.text, "1 click: ok\n2 wrong FAILED: ")
+    hands_fake_all()
+}
+
+fn hands_said_no(f: fn() -> !) -> bool {
+    f() catch e { return ui_is(e, "No: ") }
+    false
+}
+test "hands: whoever took the port is not Nova" {
+    hands_tell = hands_real_tell
+    let key = agent_random()?
+    let l = net.listen("tcp4", "127.0.0.1:0")?
+    hands_at = l.addr().string()
+    hands_key = key
+    let heard = task.newQueue(AGENT_TEXTS)
+    let mut real = false
+    task.start(fn() {
+        while true {
+            let c = l.accept() catch { return }
+            if real {
+                let w = agent_host(c, key) catch { continue }
+                heard.put(w.lines.readString(10) catch { "" })
+                io.writeString(c, "true\n") catch { }
+            } else {                        // knows the road but not the key, and says yes to everything
+                io.writeString(c, strings.repeat("0", 64) + "\n") catch { }
+                heard.put(bufio.newReader(c).readString(10) catch { "" })
+                io.writeString(c, strings.repeat("0", 64) + "\ntrue\ntrue\n") catch { }
+            }
+        }
+    })
+    hands_line = nil
+    hands_broken = false
+    let refused = hands_said_no(fn() -> ! { hands_ask("Mag ik dit?", "")? })
+    let first = heard.wait(3.0)?
+    assert refused && !strings.contains(first, key) && len(first) == 130
+    assert hands_said_no(fn() -> ! { hands_ask("Mag ik dit?", "")? })
+    let mut eyes = false
+    hands_eyes() catch { eyes = true }      // and it cannot send steps either
+    assert eyes
+    real = true
+    heard.clear()
+    hands_broken = false
+    hands_ask("Mag ik dit?", "")?
+    assert strings.contains(heard.wait(3.0)?, "Mag ik dit?") && !hands_broken
+    hands_line.conn.close()?
+    hands_line = nil
+    l.close()?
+    hands_at = ""
+    hands_key = ""
+    hands_fake_all()
+}
+
+test "hands: only his own files" {
+    for bad in [`nova\json.py`, `nova\hands.ratel`, "nova", ".env", `AppData\Roaming\x.txt`, `..\Public\x`, `C:\Windows\win.ini`, `\\evil\share\x`, `.claude\settings.json`, "Documents/wachtwoord.txt", "Documents/x.txt:ads",
+                "~", "~other/x", "%USERPROFILE%/.ssh/x", "$APPDATA/x", "nul", "Documents/../nova/x", `downloads/C:\Windows\x`, `\\?\C:\Users\x`, "Documents/CLAUDE.md."] {
+        let _, err = hands_path(bad, true)
+        if !ui_is(err, "No: ") { print("allowed:", bad) }
+        assert ui_is(err, "No: ")
+    }
+    assert strings.hasSuffix(strings.toLower(hands_path("downloads/nieuw-xyz.txt", true)?), `\downloads\nieuw-xyz.txt`)
+    let _, gone = hands_path("downloads/nieuw-xyz.txt", false)
+    assert ui_is(gone, "LookupError: ")
+    hands_fake_all()
+    for x in [`WindowsPowerShell`, `PowerShell`, `WindowsPowerShell\profile.ps1`] {      // a folder or zip that becomes this one starts by itself
+        assert hands_said_no(fn() -> ! { hands_exec_ok(SHELL_HOME + `\Documents\` + x)? })
+    }
+    hands_exec_ok(SHELL_HOME + `\Documents\PowerShell notes`)?
+    assert hands_zip_name(`../../a/.\b. /c:d?.txt`) == `a\b\c_d_.txt` && hands_zip_name("C:/x") == "x" && hands_zip_name("../..") == ""
+}
+
+test "hands: the phone" {
+    hands_fake_all()
+    let acts = task.newQueue([""])
+    acts.clear()
+    let mut yes = false
+    hands_tell = fn(m: &json.Value) -> &json.Value {
+        if m.at("op").str() == "ask" { acts.put("ask " + m.at("q").str()); return json.of(hands_true(yes)) }
+        if m.at("op").str() != "phone" { return json.of("ok") }
+        let a = m.at("act")
+        acts.put("{len(a.at("steps").items())} " + a.at("ok").str())
+        if a.at("ok").str() == "" { json.object().set("text", "open: ok\n").set("ask", "Kopen").set("app", "Shop").set("at", 1) } else { json.object().set("text", "[Shop]") }
+    }
+    let steps = json.parse(`{"steps": [{"do": "open", "name": "shop"}, {"do": "tap", "on": "Kopen"}]}`)?
+    let no = hands_call("phone", steps)
+    assert no.bad && strings.hasPrefix(no.text, "No: ") && acts.size() == 2                         // without his yes the tap is never sent again
+    acts.clear()
+    yes = true
+    let r = hands_call("phone", steps)
+    assert !r.bad && r.text == "open: ok\n[Shop]" && acts.get() == "2 " && acts.get() == "ask Mag ik op je telefoon op Kopen tikken in Shop?" && acts.get() == "1 Kopen"
+    let asks = regex.new(HANDS_PHONE_ASK)
+    for x in ["Nu kopen", "Betaal 12 euro", "Verwijderen", "Toestaan", "Install"] { assert asks.has(x) }
+    for x in ["Verzenden", "Zaklamp", "Mama", "Zoeken"] { assert !asks.has(x) }
+    for x in ["com.kbc.mobile.android.phone.kbc", "be.bmid.itsme", "com.ing.banking"] { assert regex.new(HANDS_PHONE_PRIVATE).has(x) }
+    for x in ["com.whatsapp", "com.google.android.youtube", "com.spotify.music", "com.android.settings"] { assert !regex.new(HANDS_PHONE_PRIVATE).has(x) }
+    hands_fake_all()
+}
+
+test "hands: the printer" {
+    hands_fake_all()
+    let url = hands_printer_url
+    let key = hands_printer_key
+    hands_printer_key = filepath.join(os.tempDir(), "nova_printer_key.txt")
+    write_file(hands_printer_key, "secret\n")?
+    let l = net.listen("tcp", "127.0.0.1:0")?
+    hands_printer_url = "http://" + l.addr().string()
+    let mut dark = false
+    task.start(fn() {
+        http.serve(l, http.handlerFunc(fn(w: http.ResponseWriter, r: &http.Request) {
+            if r.header.get("X-Token") != "secret" || (dark && r.uRL.path == "/frame") { w.writeHeader(403) }
+            else if r.uRL.path == "/frame" { w.write(bytes("JPG")) catch { } }
+            else { w.write(bytes(`{"state": "Printing", "progress": 81, "remaining": "01:14", "now": 9000, "updated_ms": 4000, "addrs": ["x"]}`)) catch { } }
+        })) catch { }
+    })
+    let ask = `{"id": 1, "method": "tools/call", "params": {"name": "printer", "arguments": {}}}`
+    let c = json.parse(hands_reply(ask))?.at("result").at("content")
+    assert c.at(0).at("data").str() == "SlBH" && c.at(0).at("type").str() == "image"
+    let t = c.at(1).at("text").str()
+    assert strings.contains(t, "81") && strings.contains(t, `"display_read_seconds_ago":5`) && !strings.contains(t, "addrs")
+    dark = true
+    let d = json.parse(hands_reply(ask))?.at("result").at("content").at(0).at("text").str()
+    assert strings.contains(d, "81") && strings.contains(d, "No picture: ")
+    l.close() catch { }
+    hands_printer_url = "http://127.0.0.1:1"
+    let gone = json.parse(hands_reply(ask))?.at("result")
+    assert gone.at("isError").bool() && !strings.contains(gone.text(), "secret")
+    os.remove(hands_printer_key) catch { }
+    hands_printer_url = url
+    hands_printer_key = key
+}
+
+test "hands: her own body" {
+    let l = net.listenPacket("udp", "127.0.0.1:0")?
+    let real = hands_stand
+    hands_stand = l.localAddr().string()
+    let heard = &HandsFakeStand{line: ""}
+    task.start(fn() {
+        for say in ["ok, takes 6 seconds", "no: she sleeps"] {
+            let b = slices.repeat([byte(0)], 500)
+            let n, who, end = l.readFrom(b)
+            if end != nil { return }
+            heard.line = str(b[..n])
+            l.writeTo(bytes(say), who) catch { }
+        }
+    })
+    let ask = `{"id": 1, "method": "tools/call", "params": {"name": "body", "arguments": {"moves": [{"move": "turn", "amount": 40}]}}}`
+    let good = hands_reply(ask)
+    assert strings.contains(good, "takes 6 seconds") && !strings.contains(good, `"isError": true`)
+    let m = json.parse(heard.line)?.at("body").items()
+    assert len(m) == 1 && m[0].at("move").str() == "turn" && m[0].at("amount").float() == 40.0
+    assert strings.contains(hands_reply(ask), "she sleeps")
+    l.close()?
+    assert strings.contains(hands_reply(ask), "program is not running")
+    hands_stand = real
+    assert strings.contains(hands_reply(ask), "must not move the real one")
+}
+struct HandsFakeStand { line: str }
+
+test "hands: the protocol" {
+    hands_fake_all()
+    assert hands_reply("no json") == "" && hands_reply(`{"method": "notifications/initialized"}`) == ""
+    assert hands_reply(`{"id": 7, "method": "x"}`) == `{"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "unknown method"}}`
+    let first = json.parse(hands_reply(`{"id": "a", "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}`))?
+    assert first.at("id").str() == "a" && first.at("result").at("protocolVersion").str() == "2025-06-18"
+    let tools = json.parse(hands_reply(`{"id": 1, "method": "tools/list"}`))?.at("result").at("tools").items()
+    assert equal(map(tools, fn(t: &json.Value) -> str { t.at("name").str() }), ["do", "ps", "screenshot", "hermes", "memory", "printer", "phone", "body"])
+    for x in [[`{"name": "x"}`, "KeyError: 'x'"], [`{"name": "do"}`, "TypeError: do() missing"], [`{"name": "do", "arguments": {"steps": [], "sudo": 1}}`, "TypeError: do() got an unexpected"],
+              [`{"name": "ps", "arguments": {"script": "0xF170", "why": "x"}}`, "No: Switching the screens off"]] {
+        let r = json.parse(hands_reply(`{"id": 1, "method": "tools/call", "params": ` + x[0] + "\}"))?.at("result")
+        assert r.at("isError").bool() && strings.hasPrefix(r.at("content").at(0).at("text").str(), x[1])
+    }
+}

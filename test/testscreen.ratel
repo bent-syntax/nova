@@ -1,0 +1,3 @@
+use "./base.ratel"
+// STUB. Group "eyes" replaces this. Its own process: nova.exe testscreen
+fn testscreen_main() -> ! { }

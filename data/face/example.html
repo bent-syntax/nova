@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Gezichtje</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden;user-select:none}svg{width:100%;height:100%;display:block}#hint{position:fixed;bottom:8px;width:100%;text-align:center;color:#444;font:13px sans-serif}</style></head>
+<body>
+<svg viewBox="0 0 1000 560" preserveAspectRatio="xMidYMid meet">
+<defs><filter id="g" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="7" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter><radialGradient id="c"><stop offset="0" stop-color="#ff5c8a" stop-opacity=".35"/><stop offset="1" stop-color="#ff5c8a" stop-opacity="0"/></radialGradient></defs>
+<g id="face">
+
+<g id="brows" stroke="#8d9093" stroke-width="18" stroke-linecap="round" fill="none"><path d="M305 68Q350 56 395 70"/><path d="M605 76Q650 64 695 78"/></g>
+<g id="eyes" fill="#eef8fb" filter="url(#g)"><path id="l"/><path id="r"/></g>
+<path id="m" stroke="#f4f8f9" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" fill="#f4f8f9" filter="url(#g)"/>
+</g></svg>
+<div id="hint">tik: praten / blij</div>
+<script>
+const $=i=>document.getElementById(i);
+let lx=0,ly=0,tx=0,ty=0,blinkAt=1500,lookAt=2500,talk=0,happy=0,n=0;
+function eye(x,y,o){const w=58,h=Math.max(8,190*o),t=y-h/2,b=y+h/2,r=Math.min(w,h/2),a=26*o;return `M${x-w} ${b}V${t+r}Q${x-w} ${t} ${x} ${t}Q${x+w} ${t} ${x+w} ${t+r}V${b}Q${x} ${b-a*2} ${x-w} ${b}Z`}
+function frame(now){
+ if(now>lookAt){const c=Math.random()<.45;tx=c?0:(Math.random()-.5)*60;ty=c?0:(Math.random()-.5)*30;lookAt=now+900+Math.random()*2600}
+ if(now>blinkAt+180)blinkAt=now+(Math.random()<.15?120:2000+Math.random()*3500);
+ lx+=(tx-lx)*.12;ly+=(ty-ly)*.12;
+ const p=(now-blinkAt)/180,o=p>0&&p<1?Math.abs(1-2*p):1,breathe=Math.sin(now/900)*4;
+ const sq=now<happy?.62:1;
+ $('l').setAttribute('d',eye(335+lx,205+ly,o*sq));$('r').setAttribute('d',eye(665+lx,208+ly,o*sq));
+ $('brows').setAttribute('transform',`translate(${lx*.5} ${ly*.5-(now<happy?16:0)+(1-o)*8})`);
+ const open=now<talk?Math.abs(Math.sin(now/95)*Math.sin(now/230))*55:0,x=lx*.6,y=ly*.6,d=now<happy?62:42;
+ $('m').setAttribute('d',`M${405+x} ${420+y}Q${500+x} ${420+d*2+y+open} ${595+x} ${420+y}`+(open>3?`Q${500+x} ${420+d*2+y-open} ${405+x} ${420+y}Z`:''));
+ $('m').style.fillOpacity=open>3?1:0;
+ $('face').setAttribute('transform',`translate(0 ${breathe})`);
+ requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+onclick=()=>{const now=performance.now();if(n++%2==0){talk=now+3000}else{happy=now+2000}$('hint').style.display='none';document.documentElement.requestFullscreen?.()};
+</script></body></html>

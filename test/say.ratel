@@ -1,0 +1,21 @@
+use "./log.ratel"
+use "./base.ratel"
+use "slices"
+// STUB. Group "speech" replaces this.
+struct Voicebox { rate: int }
+fn new_voicebox() -> &Voicebox! { &Voicebox{rate: 22050} }
+fn say_clean(text: str) -> str { note("say " + text); text }                              // English words as [[sounds]]
+let mut fake_talk = 0      // how many samples a sentence has
+fn if_talk() -> int { fake_talk }
+let mut fake_crash = false
+impl Voicebox {
+    fn make(mut self, sentence: str) -> [i16]! {
+        if fake_crash {
+            let none: [i16] = []
+            return [none[3]]
+        }
+        slices.repeat([i16(1000)], if_talk())
+    }
+    // a cleaned sentence to sound; safe for more tasks at once
+    fn wav(mut self, text: str) -> [byte]! { [] }                    // for the phone app: to_wav
+}

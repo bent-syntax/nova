@@ -1,0 +1,1529 @@
+// Fast hands and eyes for Nova: read a window, click, type, keys, screenshot. UI Automation and SendInput. For one user at a time.
+// An error starts with its kind, as in Python ("LookupError: ..."): hands.ratel decides on that what the model sees.
+use "./base.ratel"
+use "./pc.ratel"
+use "./redact.ratel"
+use "./shell.ratel"
+use "bytes"
+use "camera"
+use "dll"
+use "errors"
+use "image"
+use "image/jpeg"
+use "regex"
+use "runtime"
+use "slices"
+use "strings"
+use "sync"
+use "syscall"
+use "task"
+
+// ---------- COM ----------
+// Method numbers, counted by a script in UIAutomationClient.h of SDK 10.0.26100 (0-2 are QueryInterface, AddRef, Release):
+//   IUIAutomation: CompareElements 3, ElementFromHandle 6, ElementFromPoint 7, GetFocusedElementBuildCache 12, get_ControlViewWalker 14, get_RawViewWalker 16, get_ControlViewCondition 18,
+//     CreateCacheRequest 20, CreatePropertyCondition 23, CreateAndCondition 25; IUIAutomation2: put_ConnectionTimeout 61, put_TransactionTimeout 63
+//   IUIAutomationElement: SetFocus 3, FindAllBuildCache 8, GetCurrentPropertyValue 10, GetCachedPropertyValue 12, GetCurrentPattern 16, get_CurrentControlType 21, get_CurrentName 23, get_CurrentIsEnabled 28,
+//     get_CurrentIsOffscreen 38, get_CurrentFrameworkId 40, get_CurrentBoundingRectangle 43, get_CachedControlType 53, get_CachedName 55, get_CachedBoundingRectangle 75
+//   IUIAutomationCacheRequest: AddProperty 3. IUIAutomationElementArray and IUIAutomationTextRangeArray: get_Length 3, GetElement 4. IUIAutomationTreeWalker: GetParentElement 3.
+//   IUIAutomationTextPattern: GetVisibleRanges 6. IUIAutomationTextRange: GetText 12. Invoke, Toggle, Select, Expand, ScrollIntoView 3; Collapse 4, get_CurrentExpandCollapseState 5
+
+// A COM object. It is let go when nobody uses it any more.
+struct UiRef { p: int }
+fn ui_ref(p: int) -> &UiRef {
+    if p == 0 { return nil }
+    let r = &UiRef{p: p}
+    runtime.setFinalizer(r, fn(r: &UiRef) { dll.release(r.p) })
+    r
+}
+
+let UI_TIMEOUT = "COMError: -2146233083"      // UIA_E_TIMEOUT
+fn ui_is(err: error, kind: str) -> bool { err != nil && strings.hasPrefix("{err}", kind) }
+
+// mut self: with self a method works on a copy, and then the object itself could be let go while Windows is still busy in it.
+impl UiRef {
+    fn call(mut self, n: int, words: [any]) -> ! {
+        let r = dll.method(self.p, n, words...)
+        runtime.keepAlive(self)
+        if r < 0 { fail "COMError: {r}" }
+    }
+    // The answer is another object; nil when there is none.
+    fn get(mut self, n: int, words: [any]) -> &UiRef! {
+        let b = dll.bytes(8)
+        let mut w = copy(words)
+        push(w, b)
+        self.call(n, w)?
+        ui_ref(dll.get64(b, 0))
+    }
+    fn num(mut self, n: int) -> int! {
+        let b = dll.bytes(8)
+        self.call(n, [b])?
+        dll.get32(b, 0)
+    }
+    fn text(mut self, n: int, words: [any]) -> str! {
+        let b = dll.bytes(8)
+        let mut w = copy(words)
+        push(w, b)
+        self.call(n, w)?
+        ui_bstr(dll.get64(b, 0))
+    }
+    fn area(mut self, n: int) -> Area! {
+        let b = dll.bytes(16)
+        self.call(n, [b])?
+        pc_rect(b, 0)
+    }
+    // A property: n is 12 for the cache, 10 for how it is now.
+    fn prop(mut self, n: int, id: int) -> UiValue! {
+        let v = dll.bytes(24)               // VARIANT: kind 0, value 8
+        self.call(n, [id, v])?
+        let kind = dll.get16(v, 0)
+        let mut out = UiValue{text: "", num: 0}
+        if kind == 8 { out.text = dll.textAt(dll.get64(v, 8)) }                 // VT_BSTR
+        if kind == 11 && dll.get16(v, 8) != 0 { out.num = 1 }                   // VT_BOOL
+        if kind == 3 { out.num = dll.get32(v, 8) }                              // VT_I4
+        if kind == 0x2003 { out.text = ui_numbers(dll.get64(v, 8)) }            // a list of VT_I4: the runtime id
+        dll.of("oleaut32.dll").call("VariantClear", v)
+        out
+    }
+    fn cached(mut self, id: int) -> UiValue! { self.prop(12, id)? }
+}
+struct UiValue { text: str, num: int }
+
+fn ui_bstr(at: int) -> str {
+    let s = dll.textAt(at)
+    dll.of("oleaut32.dll").call("SysFreeString", at)
+    s
+}
+fn ui_numbers(list: int) -> str {
+    let head = dll.peek(list, 32)           // SAFEARRAY: data 16, how many 24
+    let raw = dll.peek(dll.get64(head, 16), 4 * dll.get32(head, 24))
+    let mut out = ""
+    for i in 0..len(raw) / 4 { out += ".{dll.get32(raw, 4 * i)}" }
+    out
+}
+
+let UI_TYPES = strings.fields("button calendar checkbox combobox edit link image listitem list menu menubar menuitem progressbar radio scrollbar slider spinner statusbar tablist tab " +
+    "text toolbar tooltip tree treeitem custom group thumb datagrid dataitem document splitbutton window pane header headeritem table titlebar separator")       // from 50000
+let UI_SHOWN = strings.fields("button checkbox combobox edit link image listitem menuitem progressbar radio slider spinner tab text tooltip treeitem dataitem document splitbutton headeritem")
+let UI_PASSIVE = ["text", "image", "document", "tooltip", "progressbar", "headeritem"]
+let UI_FILLER = ["text", "image", "link", "listitem", "dataitem", "treeitem", "headeritem"]
+fn ui_kind(id: int) -> str { if id >= 50000 && id < 50000 + len(UI_TYPES) { UI_TYPES[id - 50000] } else { "custom" } }
+
+// Numbers of properties.
+let UI_ID = 30000
+let UI_FOCUS = 30008
+let UI_ENABLED = 30010
+let UI_AUTOID = 30011
+let UI_CLASS = 30012
+let UI_HELP = 30013
+let UI_PASSWORD = 30019
+let UI_OFFSCREEN = 30022
+let UI_INVOKE = 30031
+let UI_TEXTP = 30040
+let UI_TOGGLEP = 30041
+let UI_VALUE = 30045
+let UI_SELECTED = 30079
+let UI_TOGGLE = 30086
+let UI_BUDGET = 2.5         // seconds for one look
+
+struct UiCom { a: &UiRef, cache: &UiRef, visible: &UiRef, control: &UiRef, raw: &UiRef }
+let mut ui_the_com: &UiCom = nil
+let mut ui_com_lock = sync.Mutex{}
+fn ui_com() -> &UiCom! {
+    ui_com_lock.lock()
+    let c, err = ui_open_com()
+    ui_com_lock.unlock()
+    if err != nil { fail "{err}" }
+    c
+}
+fn ui_open_com() -> &UiCom! {
+    if ui_the_com != nil { return ui_the_com }
+    redact_com()
+    let b = dll.bytes(8)
+    let r = dll.i32(dll.of("ole32.dll").call("CoCreateInstance", dll.guid(`{E22AD333-B25F-460C-83D0-0581107395C9}`), nil, 1, dll.guid(`{34723AFF-0C9D-49D0-9896-7AB52DF8CD8A}`), b))     // CUIAutomation8, as IUIAutomation2
+    if r < 0 { fail "COMError: {r}" }
+    let a = ui_ref(dll.get64(b, 0))
+    a.call(61, [1500])?             // a frozen app must not freeze Nova (Windows' own limit is 20 s)
+    a.call(63, [1500])?
+    let cache = a.get(20, [])?
+    for p in [UI_ID, 30001, 30003, 30005, UI_FOCUS, UI_ENABLED, UI_AUTOID, UI_CLASS, UI_HELP, UI_PASSWORD, UI_OFFSCREEN, UI_INVOKE, UI_TEXTP, UI_TOGGLEP, UI_VALUE, UI_SELECTED, UI_TOGGLE] { cache.call(3, [p])? }
+    let no = dll.bytes(24)          // VARIANT: false
+    dll.put16(no, 0, 11)
+    let on_screen = a.get(23, [UI_OFFSCREEN, no])?
+    let control = a.get(18, [])?
+    let visible = a.get(25, [on_screen.p, control.p])?
+    runtime.keepAlive(on_screen)
+    runtime.keepAlive(control)
+    ui_the_com = &UiCom{a: a, cache: cache, visible: visible, control: a.get(14, [])?, raw: a.get(16, [])?}
+    ui_the_com
+}
+impl UiCom {
+    fn parent(self, walker: &UiRef, el: &UiRef) -> &UiRef! {
+        let up = walker.get(3, [el.p])?
+        runtime.keepAlive(el)
+        up
+    }
+    fn same(self, a: &UiRef, b: &UiRef) -> bool! {
+        let out = dll.bytes(4)
+        self.a.call(3, [a.p, b.p, out])?
+        runtime.keepAlive(a)
+        runtime.keepAlive(b)
+        dll.get32(out, 0) != 0
+    }
+    // b is a or something around a.
+    fn inside(self, walker: &UiRef, a: &UiRef, b: &UiRef, most: int) -> bool! {
+        let mut x = a
+        for i in 0..most {
+            if x == nil { return false }
+            if self.same(x, b)? { return true }
+            x = self.parent(walker, x)?
+        }
+        false
+    }
+}
+
+// ---------- windows ----------
+fn ui_user(name: str, words: [any]) -> int { dll.of("user32.dll").call(name, words...) }
+fn ui_yes(name: str, h: int) -> bool { dll.i32(ui_user(name, [h])) != 0 }
+fn ui_point(x: int, y: int) -> int { (y & 0xFFFFFFFF) << 32 | x & 0xFFFFFFFF }      // a POINT as a value
+
+fn ui_rect(h: int) -> Area {
+    let b = dll.bytes(16)
+    ui_user("GetWindowRect", [h, b])
+    pc_rect(b, 0)
+}
+fn ui_class(h: int) -> str {
+    let b = dll.bytes(256)
+    ui_user("GetClassNameW", [h, b, 128])
+    dll.text(b)
+}
+fn ui_info(h: int) -> Win {
+    let b = dll.bytes(512)
+    ui_user("GetWindowTextW", [h, b, 256])
+    let mut exe = pc_exe(pc_pid(h))
+    if exe == "applicationframehost" {      // UWP: the frame is Windows', the app itself is the window inside
+        let core = ui_user("FindWindowExW", [h, nil, "Windows.UI.Core.CoreWindow", nil])
+        if core != 0 { exe = pc_exe(pc_pid(core)) }
+    }
+    Win{h: h, title: dll.text(b), exe: exe}
+}
+let mut ui_front = fn() -> int { ui_user("GetForegroundWindow", []) }
+let mut ui_active = fn() -> Win! {
+    let h = ui_front()
+    if h == 0 { fail "RuntimeError: No window is in front (the PC may be locked)." }
+    ui_info(h)
+}
+fn ui_alive(h: int) -> int! {
+    if h == 0 || !ui_yes("IsWindow", h) { fail "LookupError: That window is closed." }
+    h
+}
+// Windows calls a program hung only after 5 s, and until it answers almost every call to its window blocks.
+fn ui_answers(h: int, ms: int) -> ! {
+    let _, err = dll.of("user32.dll").try("SendMessageTimeoutW", h, 0, 0, 0, 2, ms, nil)        // WM_NULL; 5: administrator window
+    if err != nil && ui_yes("IsWindow", h) && !errors.is(err, syscall.Errno(5)) { fail "RuntimeError: That program is not responding." }
+}
+fn ui_wait(ok: fn() -> bool, timeout: float, step: float) -> bool {
+    let end = now() + timeout
+    while !ok() {
+        if now() > end { return false }
+        sleep(step)
+    }
+    true
+}
+
+fn ui_to_front(h: int) -> bool! {
+    ui_alive(h)?
+    ui_looked = 0           // from now on a text is only searched in this window, not in the one of the last look
+    if ui_yes("IsIconic", h) {
+        pc_act("ShowWindowAsync", [h, 9])
+        ui_wait(fn() -> bool { !ui_yes("IsIconic", h) }, 1.0, 0.01)
+    }
+    let there = fn() -> bool { ui_front() == h }
+    for i in 0..2 {         // Windows only lets the process with the last input switch windows: an empty mouse event is enough
+        if there() { return true }
+        ui_send([ui_mouse(0, 0)])?
+        pc_act("SetForegroundWindow", [h])
+        if ui_wait(there, 0.3, 0.01) { return true }
+    }
+    // Some Windows dialogs ("Open with") do not give way to that, only to a click. An empty piece of title bar is safe to click.
+    let r = ui_rect(h)
+    for y in [r.top + 14, r.top + 22] {
+        let mut x = r.left + pc_half(pc_half(r.right - r.left))
+        while x < r.right - 150 {
+            if ui_top(x, y) == h {
+                let hit = dll.bytes(8)
+                ui_user("SendMessageTimeoutW", [h, 0x84, 0, (y & 0xFFFF) << 16 | x & 0xFFFF, 2, 200, hit])      // WM_NCHITTEST
+                if dll.get64(hit, 0) == 2 {             // HTCAPTION
+                    let old = dll.bytes(8)
+                    ui_user("GetCursorPos", [old])
+                    pc_act("SetCursorPos", [x, y])
+                    ui_send(ui_press(false))?
+                    let ok = ui_wait(there, 0.3, 0.01)
+                    pc_act("SetCursorPos", [dll.get32(old, 0), dll.get32(old, 4)])
+                    return ok
+                }
+            }
+            x += 40
+        }
+    }
+    false
+}
+let mut ui_focus = fn(h: int) -> bool! { ui_to_front(h)? }
+// The main window at that pixel.
+fn ui_top(x: int, y: int) -> int { ui_user("GetAncestor", [ui_user("WindowFromPoint", [ui_point(x, y)]), 2]) }
+
+fn ui_need_front(h: int) -> ! {
+    if ui_focus(h)? { return }
+    let top = ui_user("GetLastActivePopup", [h])
+    if top != 0 && top != h && ui_yes("IsWindowVisible", top) { fail "RuntimeError: A dialog blocks that window: \"{ui_info(top).title}\". Handle that first." }
+    let w = ui_info(ui_front())             // such as the "Open with" dialog
+    fail "RuntimeError: \"{if_empty(w.title, w.exe)}\" keeps the front and Windows does not let another window pass it. Handle or close that first (esc)."
+}
+
+fn ui_known_screen(mons: {int: Area}, role: int) -> str { "ValueError: Monitor {role} is not connected, only [" + strings.join(map(keys(mons), fn(k: int) -> str { str(k) }), ", ") + "]" }
+let mut ui_place = fn(h: int, role: int) -> ! {
+    let mons = pc_monitors()
+    ui_alive(h)?
+    if !has(mons, role) { fail ui_known_screen(mons, role) + " (1 laptop, 2 side, 3 main)." }
+    ui_answers(h, 1000)?
+    let zoomed = ui_yes("IsZoomed", h)
+    if zoomed || ui_yes("IsIconic", h) { pc_act("ShowWindow", [h, 9]) }
+    let to = pc_middle(ui_rect(h), mons[role])
+    pc_act("SetWindowPos", [h, 0, to.left, to.top, to.right - to.left, to.bottom - to.top, 0x14])       // NOZORDER | NOACTIVATE
+    if zoomed { pc_act("ShowWindow", [h, 3]) }
+}
+
+// before: the windows there were, handle and title. With a hint also an already open window counts: apps with one instance (Firefox, Notepad) reuse theirs. 0: none.
+let mut ui_wait_window = fn(before: {int: str}, hint: str) -> int {
+    let start = now()
+    let was = ui_front()
+    let low = strings.toLower(strings.trimSpace(hint))
+    ui_new_window(before, get(PC_ALIAS, low, low), was, start, 8.0)
+}
+fn ui_new_window(before: {int: str}, hint: str, was: int, start: float, timeout: float) -> int {
+    while true {
+        let t = now() - start
+        let ws = map(pc_windows(), fn(w: Win) -> Win { ui_info(w.h) })
+        let new = filter(ws, fn(w: Win) -> bool { !has(before, w.h) })
+        if len(new) > 0 && hint == "" { return new[0].h }
+        let mut fits: [Win] = []
+        if hint != "" {
+            let known = map(pc_match(hint), fn(w: Win) -> int { w.h })
+            fits = filter(ws, fn(w: Win) -> bool { contains(known, w.h) || strings.contains(strings.toLower(w.title), hint) || strings.contains(w.exe, hint) })
+            for w in fits { if !has(before, w.h) || w.h == ui_front() && (w.h != was || t > 1.0 || before[w.h] != w.title) { return w.h } }      // another title: the browser that was in front has opened the page
+            if len(new) > 0 && t > min(2.0, timeout) { return new[0].h }        // new, only under another name than expected
+        }
+        if t > timeout { return if len(fits) > 0 { fits[0].h } else { 0 } }
+        sleep(0.05)
+    }
+    0
+}
+
+// ---------- reading ----------
+// Something in a window. win is the window that was asked for, hwnd the one it is in: an open menu is a window of its own.
+struct UiEl { kind: str, name: str, raw: str, value: str, state: [str], rect: Area, el: &UiRef, hwnd: int, win: int, id: str, used: int }
+
+let mut ui_woken: {int: bool} = {}
+let mut ui_refs: {int: &UiEl} = {}          // number and element
+let mut ui_ids: {str: int} = {}             // which element has which number
+let mut ui_looked = 0                       // window of the last look
+let mut ui_last = 0                         // highest number
+let mut ui_uses = 0
+
+// The numbers of these elements. An element keeps its number and a number never moves to another element, however often the window is read in between.
+fn ui_number(els: [&UiEl]) -> [int] {
+    let mut out: [int] = []
+    let mut given: {int: bool} = {}
+    for e in els {
+        let k = "{e.hwnd} {e.id} {e.raw}"
+        let mut n = ui_ids[k]
+        if n == 0 || given[n] {
+            ui_last += 1
+            n = ui_last
+            ui_ids[k] = n
+        }
+        ui_uses += 1
+        e.used = ui_uses
+        ui_refs[n] = e
+        given[n] = true
+        push(out, n)
+    }
+    let most = max(1000, len(els))
+    if len(ui_refs) > most {
+        let old = sort_by(keys(ui_refs), fn(n: int) -> int { ui_refs[n].used })
+        for n in old[..len(old) - most] { delete(ui_refs, n) }
+    }
+    if len(ui_ids) > 2 * len(ui_refs) + 1000 { for k in keys(ui_ids) { if !has(ui_refs, ui_ids[k]) { delete(ui_ids, k) } } }
+    out
+}
+
+// Open menus, dropdowns and dialogs of the window: own top-level windows that UIA often does not list under it.
+fn ui_popups(h: int) -> [int] {
+    let pid = pc_pid(h)
+    filter(pc_all(false), fn(x: int) -> bool {
+        if x == h || !ui_yes("IsWindowVisible", x) { return false }
+        let mut o = x
+        while o != 0 && o != h { o = ui_user("GetWindow", [o, 4]) }             // GW_OWNER
+        let r = ui_rect(x)
+        (o != 0 || ui_class(x) == "#32768" && pc_pid(x) == pid) && r.right - r.left > 8 && r.bottom - r.top > 8
+    })
+}
+
+struct UiFound { els: [&UiRef], all: bool, err: error }
+let UI_FOUND: [UiFound] = []
+
+// scope: 2 the children, 4 everything below it.
+fn ui_all(c: &UiCom, el: &UiRef, scope: int) -> [&UiRef]! {
+    let list = el.get(8, [scope, c.visible.p, c.cache.p])?
+    let mut out: [&UiRef] = []
+    if list == nil { return out }
+    for i in 0..list.num(3)? { push(out, list.get(4, [i])?) }
+    out
+}
+
+// One query for everything; when that takes too long, level by level until the time is up.
+fn ui_elements(root: int, end: float) -> UiFound! {
+    let c = ui_com()?
+    let top = c.a.get(6, [root])?
+    if top.text(40, [])? != "WinForm" {     // an old .NET dropdown contains itself, thousands of levels deep
+        // UIA's own time limit is per call to the app, not for the whole search. A search that is too late finishes unused.
+        let q = task.newQueue(UI_FOUND)
+        task.start(fn() {
+            let els, err = ui_all(c, top, 4)
+            q.put(UiFound{els: els, all: true, err: err})
+        })
+        let r, late = q.wait(max(0.2, (end - now()) / 2.0))
+        if late == nil && r.err == nil { return r }
+        if late == nil && "{r.err}" != UI_TIMEOUT { fail "{r.err}" }
+    }
+    let mut out: [&UiRef] = []
+    let mut todo = [top]
+    let mut seen: {str: bool} = {}
+    c.a.call(63, [300])?
+    while len(todo) > 0 && now() < end - 0.2 {
+        let node = todo[0]
+        todo = todo[1..]
+        let kids = ui_all(c, node, 2) catch err {
+            if "{err}" == UI_TIMEOUT { push(todo, node) }           // busy: again later
+            continue
+        }
+        for k in kids {
+            let key = "{k.num(53) catch { 0 }} {k.area(75) catch { Area{left: 0, top: 0, right: 0, bottom: 0} }} {k.text(55, []) catch { "" }}"
+            if has(seen, key) { continue }
+            seen[key] = true
+            push(out, k)
+            push(todo, k)
+        }
+    }
+    c.a.call(63, [1500])?
+    UiFound{els: out, all: len(todo) == 0, err: nil}
+}
+
+let UI_JUNK = regex.new(`[\u200b-\u200f\u202a-\u202e\u2060\ufeff\ufffc\ue000-\uf8ff]`)      // invisible marks and the pictures of icon fonts
+fn ui_squash(s: str) -> str { strings.join(strings.fields(UI_JUNK.sub(s, "")), " ") }
+fn ui_clip(s: str, n: int) -> str {
+    let c = chars(s)
+    if len(c) <= n { s } else { strings.join(c[..n - 1], "") + "…" }
+}
+
+// Text of an editor or terminal that does not offer it as a value.
+let UI_LINE_ENDS = regex.new(`[ \t\r\f\v]*[\r\n]+`)
+let UI_LINES = regex.new(`\s*\n\s*`)
+fn ui_body(el: &UiRef, tail: bool) -> str {
+    let s = ui_body_raw(el) catch { return "" }
+    let t = strings.trimSpace(UI_LINES.sub(UI_LINE_ENDS.sub(s, "\n"), "\n"))
+    let c = chars(t)
+    if tail && len(c) > 1500 { "…" + strings.join(c[len(c) - 1499..], "") } else { t }
+}
+// Another side of an element: what it can do. nil when it cannot.
+fn ui_pattern_of(el: &UiRef, n: int, id: str) -> &UiRef! {
+    let p = el.get(16, [n])?
+    if p == nil { return nil }
+    p.get(0, [dll.guid(id)])?
+}
+fn ui_body_raw(el: &UiRef) -> str! {
+    let p = ui_pattern_of(el, 10014, `{32EBA289-3583-42C9-9C59-3B6D9A1E9B6A}`)?
+    if p == nil { return "" }
+    let rs = p.get(6, [])?
+    if rs == nil { return "" }
+    let mut out: [str] = []
+    for i in 0..min(rs.num(3)?, 80) { push(out, rs.get(4, [i])?.text(12, [6000])?) }
+    strings.join(out, "\n")
+}
+
+let UI_ADDRESS = regex.new(`[\w-]+:\S+`)
+// A useful element, or nil.
+fn ui_read(el: &UiRef, root: int, box: Area, term: bool) -> &UiEl! {
+    let kind = ui_kind(el.num(53)?)
+    let raw = el.text(55, [])?
+    let r = el.area(75)?
+    if r.right - r.left < 3 || r.bottom - r.top < 3 || r.right <= box.left || r.left >= box.right || r.bottom <= box.top || r.top >= box.bottom { return nil }
+    let mut e = &UiEl{kind: kind, name: "", raw: raw, value: "", state: [], rect: r, el: el, hwnd: root, win: 0, id: "", used: 0}
+    let toggles = el.cached(UI_TOGGLEP)?.num != 0
+    let presses = el.cached(UI_INVOKE)?.num != 0
+    if !contains(UI_SHOWN, kind) && !(strings.trimSpace(raw) != "" && (toggles || presses)) { return if kind == "scrollbar" { e } else { nil } }
+    let secret = el.cached(UI_PASSWORD)?.num != 0
+    let mut value = ""
+    if !secret && !contains(["text", "link", "image", "button"], kind) { value = strings.replaceAll(strings.replaceAll(el.cached(UI_VALUE)?.text, "\r\n", "\n"), "\r", "\n") }
+    if !secret && value == "" && (kind == "edit" || kind == "document" || term) {
+        if el.cached(UI_TEXTP)?.num != 0 { value = ui_body(el, term) }
+    }
+    if kind == "document" && UI_ADDRESS.is(value) { value = "" }        // the web address, already in the address bar
+    e.name = ui_squash(raw)
+    if e.name == "" && contains(["button", "splitbutton", "menuitem"], kind) {
+        let help = el.cached(UI_HELP)?.text
+        let id = el.cached(UI_AUTOID)?.text
+        e.name = ui_squash(if_empty(help, id))
+    }
+    if e.name == "" && value == "" && !contains(["edit", "document", "combobox", "checkbox", "slider"], kind) { return nil }
+    if el.cached(UI_ENABLED)?.num == 0 { push(e.state, "disabled") }
+    let toggled = el.cached(UI_TOGGLE)?.num
+    if toggles && toggled == 1 { push(e.state, "checked") }
+    if el.cached(UI_SELECTED)?.num != 0 { push(e.state, "selected") }
+    if el.cached(UI_FOCUS)?.num != 0 { push(e.state, "focused") }
+    if secret { push(e.state, "password") }
+    e.value = UI_JUNK.sub(value, "")
+    e.id = el.cached(UI_ID)?.text
+    e
+}
+
+struct UiScan { els: [&UiEl], all: bool, no_page: bool }        // no_page: the web page itself is missing
+fn ui_in(r: Area, x: float, y: float) -> bool { float(r.left) <= x && x <= float(r.right) && float(r.top) <= y && y <= float(r.bottom) }
+
+// All useful elements of a window, menus and dialogs first.
+fn ui_scan(h: int) -> UiScan! {
+    ui_alive(h)?
+    ui_answers(h, 1000)?
+    if ui_yes("IsIconic", h) { fail "RuntimeError: That window is minimised. Focus it first." }
+    let end = now() + UI_BUDGET
+    let cls = ui_class(h)
+    let term = cls == "CASCADIA_HOSTING_WINDOW_CLASS" || cls == "ConsoleWindowClass"
+    let web = strings.hasPrefix(cls, "Chrome_WidgetWin") || strings.hasPrefix(cls, "MozillaWindow")
+    while true {
+        let mut out: [&UiEl] = []
+        let mut seen: {str: bool} = {}
+        let mut bars: [Area] = []
+        let mut full = true
+        let mut again = false
+        let mut roots = ui_popups(h)
+        push(roots, h)
+        for root in roots {
+            let found, err = ui_elements(root, end)
+            if err != nil {
+                if !ui_is(err, "COMError") { fail "{err}" }
+                if root != h || len(out) > 0 { continue }
+                if now() > end - 0.3 { fail "RuntimeError: That window does not answer. Try again, or take a screenshot." }
+                sleep(0.1)
+                again = true                                // busy: once more
+                break
+            }
+            if !found.all { full = false }
+            let box = ui_rect(root)
+            for el in found.els {
+                if now() > end {
+                    full = false
+                    break
+                }
+                let e = ui_read(el, root, box, term) catch { continue }         // vanished while reading
+                if e == nil { continue }
+                if e.kind == "scrollbar" {
+                    push(bars, e.rect)
+                    continue
+                }
+                let x = float(e.rect.left + e.rect.right) / 2.0
+                let y = float(e.rect.top + e.rect.bottom) / 2.0
+                let key = "{e.kind} {e.rect} {e.name}"
+                if has(seen, key) { continue }
+                if e.kind == "button" && len(filter(bars, fn(b: Area) -> bool { ui_in(b, x, y) })) > 0 { continue }             // arrows of a scroll bar
+                if (e.kind == "text" || e.kind == "image") && len(filter(out[max(0, len(out) - 60)..], fn(o: &UiEl) -> bool { strings.contains(o.name, e.name) && ui_in(o.rect, x, y) })) > 0 { continue }     // label of the button around it
+                if len(out) > 0 {
+                    let row = out[len(out) - 1]
+                    if e.kind == "edit" && row.kind == "listitem" && ui_in(row.rect, x, y) {
+                        let part = el.cached(UI_CLASS) catch { continue }
+                        if part.text == "UIProperty" {                          // Explorer columns: one line per file
+                            if e.value != "" && e.value != row.name { row.value = if row.value != "" && row.value != row.name { row.value + ", " + e.value } else { e.value } }
+                            continue
+                        }
+                    }
+                    if row.name != "" && row.name == e.name && (row.kind == "text" || e.kind == "text") && row.hwnd == root {   // a label beside its own field
+                        if e.kind == "text" { continue }
+                        pop(out)
+                    }
+                }
+                seen[key] = true
+                e.win = h
+                push(out, e)
+            }
+        }
+        if again { continue }
+        // A page that is still loading has no document yet; Chrome and Electron fill theirs only after somebody asked for it.
+        let mut doc = -1
+        for i, o in out { if doc < 0 && o.kind == "document" { doc = i } }
+        if !web || now() > end - 1.0 || doc >= 0 && (has(ui_woken, h) || doc + 1 < len(out)) {
+            ui_woken[h] = true
+            if !term && !web && ui_bare(out, ui_info(h).title) { for e in ui_ocr(h, out) { push(out, e) } }
+            return UiScan{els: out, all: full, no_page: web && doc < 0}
+        }
+        sleep(0.15)
+    }
+    fail "RuntimeError: That window does not answer. Try again, or take a screenshot."
+}
+
+fn ui_quote(s: str, k: int) -> str { "\"" + strings.replaceAll(strings.replaceAll(strings.replaceAll(ui_clip(s, k), "\"", "'"), "\r", ""), "\n", `\n`) + "\"" }
+fn ui_line(n: int, e: &UiEl) -> str {
+    let mut s = "{n} {e.kind}"
+    if e.name != "" { s += " " + ui_quote(e.name, 160) }
+    if e.value != "" && e.value != e.name { s += " = " + ui_quote(e.value, ui_long(e.kind)) }
+    if len(e.state) > 0 { s += " (" + strings.join(e.state, ", ") + ")" }
+    s
+}
+fn ui_long(kind: str) -> int { if kind == "document" || kind == "text" { 1500 } else { 300 } }
+
+// h 0: the window in front. find: "send|verzenden" is one of the two.
+fn ui_real_look(h: int, find: str, limit: int) -> str! {
+    let w: Win = if h != 0 { ui_info(h) } else { ui_active()? }
+    let scan = ui_scan(w.h)?
+    let numbers = ui_number(scan.els)
+    ui_looked = w.h
+    ui_page(w, scan, numbers, find, limit)
+}
+let mut ui_look = fn(h: int, find: str, limit: int) -> str! { ui_real_look(h, find, limit)? }
+
+fn ui_page(w: Win, scan: UiScan, numbers: [int], find: str, limit: int) -> str {
+    let words = filter(map(strings.split(strings.toLower(find), "|"), fn(x: str) -> [str] { strings.fields(x) }), fn(x: [str]) -> bool { len(x) > 0 })
+    let mut hits: [int] = []
+    for i, e in scan.els {
+        let all = strings.toLower("{e.kind} {e.name} {e.value}")
+        if len(words) == 0 || len(filter(words, fn(ws: [str]) -> bool { len(filter(ws, fn(x: str) -> bool { !strings.contains(all, x) })) == 0 })) > 0 { push(hits, i) }
+    }
+    let mut show = copy(hits)
+    if len(hits) > limit {          // too much: the controls stay, text and lists give way
+        let filler = fn(i: int) -> bool { contains(UI_FILLER, scan.els[i].kind) }
+        show = filter(hits, fn(i: int) -> bool { !filler(i) })
+        for i in hits { if filler(i) { push(show, i) } }
+        show = sort(show[..limit])
+    }
+    let mut out = ["{w.exe} | {ui_clip(ui_squash(w.title), 120)}"]
+    for i in show { push(out, ui_line(numbers[i], scan.els[i])) }
+    if len(hits) > limit { push(out, "({len(hits) - limit} more left out, use find)") }
+    if len(hits) == 0 { push(out, if_empty(ui_nothing(find, len(words), len(scan.els)), "(no readable elements, take a screenshot)")) }
+    if scan.no_page { push(out, "(the page itself cannot be read yet: wait, or take a screenshot)") }
+    else if !scan.all { push(out, "(slow window, not everything was read)") }
+    strings.join(out, "\n")
+}
+fn ui_nothing(find: str, words: int, others: int) -> str { if words > 0 && others > 0 { "(nothing matches \"{find}\", {others} other elements)" } else { "" } }
+
+let UI_NOT = shell_re(`\b(?:don.?t|not|never|niet|geen|nooit)\b`)
+let UI_WORD = shell_re(`\w+`)
+let UI_LETTER = shell_re(`\w`)
+// x is in s at the start of a word.
+fn ui_word_at(x: str, s: str) -> bool {
+    let mut from = 0
+    while from <= len(s) {
+        let i = strings.index(s[from..], x)
+        if i < 0 { return false }
+        let mut before = ""
+        for c in chars(s[max(0, from + i - 4)..from + i]) { before = c }
+        if before == "" || !UI_LETTER.is(before) { return true }
+        from += i + 1
+    }
+    false
+}
+// ---------- windows that tell nothing, such as games ----------
+// Their text is read from the picture with the OCR of Windows, on this PC. Such an element has no el: only a place.
+let UI_FRAME = shell_re(`(?i)^(?:system|systeem|minimi[sz]e|minimali[sz]eren|maximi[sz]e|maximali[sz]eren|restore|herstellen|vorig formaat|close|sluiten|application|toepassing)$`)
+// Next to its frame the window has less than three things with a name.
+fn ui_bare(els: [&UiEl], title: str) -> bool { len(filter(els, fn(e: &UiEl) -> bool { e.name != "" && ui_squash(e.name) != ui_squash(title) && !UI_FRAME.has(e.name) })) < 3 }
+fn ui_ocr(h: int, known: [&UiEl]) -> [&UiEl] {
+    let none: [&UiEl] = []
+    let p = ui_grab_window(h) catch { return none }
+    let b = dll.bytes(16)
+    dll.of("dwmapi.dll").call("DwmGetWindowAttribute", h, 9, b, 16)
+    let f = pc_rect(b, 0)
+    let lines = redact_ocr(p) catch e {
+        print("ocr:", e)
+        return none
+    }
+    let mut out: [&UiEl] = []
+    for l in ui_apart(lines) {
+        let t = ui_squash(l.text)
+        if len(chars(t)) < 2 || len(filter(known, fn(e: &UiEl) -> bool { strings.toLower(e.name) == strings.toLower(t) })) > 0 { continue }
+        let r = Area{left: f.left + int(l.left), top: f.top + int(l.top), right: f.left + int(l.right), bottom: f.top + int(l.bottom)}
+        push(out, &UiEl{kind: "text", name: t, raw: t, value: "", state: [], rect: r, el: nil, hwnd: h, win: h, id: "ocr {r.left / 40} {r.top / 40}", used: 0})
+    }
+    out
+}
+// Buttons beside each other are read as one line: a wide gap between two words makes two texts.
+fn ui_apart(lines: [RedactLine]) -> [RedactLine] {
+    let mut out: [RedactLine] = []
+    for l in lines {
+        if len(l.words) == 0 { push(out, l) }
+        let mut one: RedactLine = RedactLine{text: "", left: 0.0, top: l.top, right: 0.0, bottom: l.bottom, words: []}
+        for w in l.words {
+            if one.text != "" && w.left - one.right > (l.bottom - l.top) * 1.2 {
+                push(out, copy(one))
+                one.text = ""
+            }
+            if one.text == "" { one.left = w.left }
+            one.text = strings.trimSpace(one.text + " " + w.text)
+            one.right = w.right
+        }
+        if one.text != "" { push(out, one) }
+    }
+    out
+}
+let UI_DIGIT = regex.new(`[0-9]`)
+// One letter read wrong in a picture. Not for numbers, and "Install" stays another word than "Uninstall".
+fn ui_misread(q: str, n: str) -> bool {
+    let a = chars(q)
+    let b = chars(n)
+    len(a) >= 5 && len(b) >= 5 && abs(len(a) - len(b)) <= 1 && a[0] == b[0] && !UI_DIGIT.has(q + n) && UI_NOT.has(q) == UI_NOT.has(n) && alike(q, n) >= 0.8
+}
+// The element was read from a picture and says this, with at most two words more: "Rewards 3".
+let mut ui_reads = fn(ref: str, name: str) -> bool {
+    let hit = ui_find(ref, false) catch { return false }
+    if hit.e.el != nil { return false }
+    let words = fn(t: str) -> [str] { map(UI_WORD.all(strings.toLower(t)), fn(m: &regex.Match) -> str { m.text }) }
+    let q = words(name)
+    let n = words(hit.e.name)
+    if len(q) == 0 || UI_NOT.has(name) != UI_NOT.has(hit.e.name) { return false }
+    if ui_misread(strings.join(q, " "), strings.join(n, " ")) { return true }
+    len(n) <= len(q) + 2 && strings.contains(" " + strings.join(n, " ") + " ", " " + strings.join(q, " ") + " ")
+}
+// Is that text still there? A game changes all the time.
+fn ui_ocr_there(e: &UiEl) -> bool {
+    let r = Area{left: e.rect.left - 30, top: e.rect.top - 20, right: e.rect.right + 30, bottom: e.rect.bottom + 20}
+    let p = ui_grab(0, r) catch { return false }
+    let lines = redact_ocr(redact_wide(p)) catch { return false }
+    len(filter(lines, fn(l: RedactLine) -> bool { strings.contains(strings.toLower(l.text), strings.toLower(e.raw)) || alike(strings.toLower(ui_squash(l.text)), strings.toLower(e.raw)) >= 0.7 })) > 0
+}
+fn ui_ocr_click(e: &UiEl, double: bool, right: bool) -> str! {
+    ui_alive(e.hwnd)?
+    if ui_front() != e.win { ui_need_front(e.win)? }
+    if !ui_ocr_there(e) { fail "LookupError: \"{e.name}\" is no longer there. Look again." }
+    ui_hit(e.win, e.hwnd, pc_half(e.rect.left + e.rect.right), pc_half(e.rect.top + e.rect.bottom), nil, false)?
+    sleep(0.05)                                                                 // a game looks at the mouse once per picture
+    let mut evs = ui_press(right)
+    if double { for x in ui_press(right) { push(evs, x) } }
+    ui_send(evs)?
+    let how: str = if double { "double-clicked" } else if right { "right-clicked" } else { "clicked" }
+    "{how} the text \"{ui_clip(e.name, 80)}\""
+}
+
+// From .74 the words really match. Below that it only looks alike, and "Install" looks like "Uninstall".
+fn ui_score(ref: str, e: &UiEl, edit: bool) -> float {
+    let n = strings.toLower(e.name)
+    let q = ui_squash(strings.toLower(ref))
+    if n == "" { return 0.0 }
+    let words = map(UI_WORD.all(q), fn(m: &regex.Match) -> str { m.text })
+    let mut s = 1.0
+    if n != q {
+        let whole = ui_word_at(q, n)
+        let each = len(words) > 0 && len(filter(words, fn(x: str) -> bool { !ui_word_at(x, "{n} {e.kind}") })) == 0
+        if e.el == nil && ui_misread(q, n) { return 0.76 }
+        if UI_NOT.has(n) != UI_NOT.has(q) || !whole && !each { return alike(q, n) * 0.7 }
+        s = if strings.hasPrefix(n, q) { 0.9 } else if whole { 0.85 } else { 0.8 }
+    }
+    if edit && contains(["edit", "document", "combobox"], e.kind) { s += 0.3 }
+    if contains(UI_PASSIVE, e.kind) || !contains(UI_SHOWN, e.kind) { s -= 0.04 }
+    if contains(e.state, "disabled") { s -= 0.02 }
+    s
+}
+
+struct UiHit { n: int, e: &UiEl }
+let UI_NUMBER = regex.new(`[0-9]+`)
+// The element for a number of the last look, or for a visible text.
+fn ui_find(ref: str, edit: bool) -> UiHit! {
+    if UI_NUMBER.is(ref) {
+        let n = parse_int(ref) catch { 0 }
+        if !has(ui_refs, n) { fail "LookupError: There is no element {ref}. Look at the window again and use a number from that list." }
+        return UiHit{n: n, e: ui_refs[n]}
+    }
+    if ui_squash(ref) == "" { fail "LookupError: Give a number from look() or a visible text." }
+    let mut any_of = filter(strings.split(ref, "|"), fn(x: str) -> bool { ui_squash(x) != "" })         // "Send|Verzenden": the language of the app is not known beforehand
+    if len(any_of) == 0 { any_of = [ref] }
+    let whole = ui_squash(strings.toLower(ref))
+    let mut near: [&UiEl] = []
+    let mut near_scores: [float] = []
+    let front = ui_active()?.h
+    for h in [front, ui_looked] {
+        if h == 0 || !ui_yes("IsWindow", h) || ui_yes("IsIconic", h) { continue }
+        let els = ui_scan(h)?.els
+        let mut best = 0.0
+        let mut scores: [float] = []
+        for e in els {
+            let mut s = 0.0
+            if strings.contains(ref, "|") && strings.toLower(e.name) == whole { s = 2.0 }
+            else {
+                s = ui_score(any_of[0], e, edit)
+                for x in any_of[1..] { s = max(s, ui_score(x, e, edit)) }
+            }
+            push(scores, s)
+            best = max(best, s)
+        }
+        let least: float = if best < 0.74 { 0.4 } else { best }
+        let mut fits: [&UiEl] = []
+        for i, e in els {
+            if best < 0.74 && scores[i] > least {
+                push(near, e)
+                push(near_scores, scores[i])
+            }
+            if best >= 0.74 && scores[i] == best { push(fits, e) }
+        }
+        if len(fits) > 0 {
+            let ns = ui_number(fits)
+            if len(fits) == 1 { return UiHit{n: ns[0], e: fits[0]} }
+            let mut lines = "LookupError: \"{ref}\" fits {len(fits)} elements, use a number:"
+            for i, e in fits[..min(10, len(fits))] { lines += "\n{ui_line(ns[i], e)} at ({e.rect.left}, {e.rect.top})" }
+            fail lines
+        }
+        if h == ui_looked { break }
+    }
+    let order = sort_by(ui_range(len(near)), fn(i: int) -> float { -near_scores[i] })
+    let three = map(order[..min(3, len(order))], fn(i: int) -> &UiEl { near[i] })
+    let ns = ui_number(three)
+    let mut text: [str] = []
+    for i, e in three { push(text, ui_line(ns[i], e)) }
+    fail "LookupError: Nothing on screen is called \"{ref}\". " + (if_empty(ui_closest(text), "Look at the window to see what is there."))
+}
+fn ui_closest(lines: [str]) -> str { if len(lines) > 0 { "Closest, by number: " + strings.join(lines, "; ") } else { "" } }
+fn ui_range(n: int) -> [int] {
+    let mut out: [int] = []
+    for i in 0..n { push(out, i) }
+    out
+}
+
+// Where input would land. ref is the number of the element, "" for what has the keyboard.
+struct UiTarget { ref: str, name: str, kind: str, exe: str, title: str, hwnd: int, password: bool }
+fn ui_describe(ref: str, e: &UiEl) -> UiTarget {
+    let w = ui_info(e.win)
+    UiTarget{ref: ref, name: e.name, kind: e.kind, exe: w.exe, title: w.title, hwnd: w.h, password: contains(e.state, "password")}
+}
+let mut ui_target = fn(ref: str, edit: bool) -> UiTarget! {
+    let hit = ui_find(ref, edit)?
+    ui_describe(str(hit.n), hit.e)
+}
+// The same for whatever has the keyboard now: where typed text and keys would land.
+let mut ui_focused = fn() -> UiTarget! { ui_describe("", ui_keyboard()?) }
+
+// The handle of the control with the keyboard.
+fn ui_control(h: int) -> int {
+    let b = dll.bytes(72)               // GUITHREADINFO: size 0, flags 4, active 8, focus 16
+    dll.put32(b, 0, 72)
+    ui_user("GetGUIThreadInfo", [ui_user("GetWindowThreadProcessId", [h, nil]), b])
+    if dll.get64(b, 16) != 0 { dll.get64(b, 16) } else { h }
+}
+// el is nil when it cannot be read.
+let mut ui_keyboard = fn() -> &UiEl! {
+    let h = ui_active()?.h
+    let e = ui_keyboard_el() catch { &UiEl{kind: "unknown", name: "", raw: "", value: "", state: [], rect: Area{left: 0, top: 0, right: 0, bottom: 0}, el: nil, hwnd: h, win: h, id: "", used: 0} }
+    e.win = h
+    e
+}
+fn ui_keyboard_el() -> &UiEl! {
+    let c = ui_com()?
+    let el = c.a.get(12, [c.cache.p])?
+    if el == nil { fail "COMError: nothing has the keyboard" }
+    let mut state: [str] = []
+    if el.cached(UI_PASSWORD)?.num != 0 { push(state, "password") }
+    &UiEl{kind: ui_kind(el.num(53)?), name: ui_squash(el.text(55, [])?), raw: "", value: "", state: state, rect: Area{left: 0, top: 0, right: 0, bottom: 0}, el: el, hwnd: 0, win: 0, id: "", used: 0}
+}
+
+// ---------- input ----------
+let UI_MOD_ORDER = ["ctrl", "alt", "shift", "win"]
+let UI_MODS = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B}
+let UI_KEYS = ui_all_keys()
+fn ui_all_keys() -> {str: int} {
+    let mut k = {"enter": 0x0D, "esc": 0x1B, "tab": 9, "space": 0x20, "backspace": 8, "delete": 0x2E, "insert": 0x2D, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+        "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "menu": 0x5D, "printscreen": 0x2C, "pause": 0x13, "capslock": 0x14, "plus": 0xBB, "minus": 0xBD,
+        "mute": 0xAD, "volumedown": 0xAE, "volumeup": 0xAF, "next": 0xB0, "previous": 0xB1, "stop": 0xB2, "playpause": 0xB3}
+    for i in 1..25 { k["f{i}"] = 0x6F + i }
+    k
+}
+let UI_SAME = {"return": "enter", "escape": "esc", "control": "ctrl", "windows": "win", "cmd": "win", "super": "win", "del": "delete", "ins": "insert", "pgup": "pageup", "pgdn": "pagedown",
+    "page_up": "pageup", "page_down": "pagedown", "spacebar": "space", "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down", "prtsc": "printscreen", "apps": "menu"}
+let UI_EXTENDED = [0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28, 0x5B, 0x5D, 0x2C, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3]      // without the flag shift+arrow is a digit of the numeric pad
+
+// INPUT is 40 bytes: type 0; mouse: dx 8, dy 12, data 16, flags 20, time 24, extra 32; key: vk 8 (16 bits), scan 10 (16 bits), flags 12, time 16, extra 24.
+fn ui_mouse(flags: int, data: int) -> [byte] {
+    let b = dll.bytes(40)
+    dll.put32(b, 16, data)
+    dll.put32(b, 20, flags)
+    b
+}
+fn ui_press(right: bool) -> [[byte]] {
+    if right != ui_yes("GetSystemMetrics", 23) { [ui_mouse(8, 0), ui_mouse(16, 0)] } else { [ui_mouse(2, 0), ui_mouse(4, 0)] }      // 23: mouse buttons swapped
+}
+fn ui_event(vk: int, scan: int, flags: int) -> [byte] {
+    let b = dll.bytes(40)
+    dll.put32(b, 0, 1)
+    dll.put16(b, 8, vk)
+    dll.put16(b, 10, scan)
+    dll.put32(b, 12, flags)
+    b
+}
+// up: 0 down, 2 up. layout 0: the one of Nova herself.
+fn ui_key(vk: int, up: int, layout: int) -> [byte] {
+    let far: int = if contains(UI_EXTENDED, vk) { 1 } else { 0 }
+    ui_event(vk, ui_user("MapVirtualKeyExW", [vk, 0, layout]), up | far)
+}
+
+// Everything that goes to the keyboard and mouse goes through this. It gives how many events Windows took.
+let mut ui_input = fn(all: [byte], n: int) -> int { dll.i32(ui_user("SendInput", [n, all, 40])) }
+fn ui_send(evs: [[byte]]) -> ! {
+    let mut all: [byte] = []
+    for e in evs { for b in e { push(all, b) } }
+    if ui_input(all, len(evs)) != len(evs) { fail "RuntimeError: Windows blocked the input (locked screen or an administrator window)." }
+}
+let mut ui_held = fn() -> bool { len(filter([0x10, 0x11, 0x12, 0x5B, 0x5C], fn(v: int) -> bool { ui_user("GetAsyncKeyState", [v]) & 0x8000 != 0 })) > 0 }
+// A modifier that he holds would turn letters into shortcuts: wait for its release.
+fn ui_free() -> ! {
+    if !ui_wait(fn() -> bool { !ui_held() }, 1.5, 0.01) { fail "RuntimeError: The user is holding Ctrl, Alt, Shift or Windows. Try again." }
+}
+// Input to a window with more rights disappears silently.
+let mut ui_ready = fn(h: int) -> ! {
+    let p = dll.of("kernel32.dll").call("OpenProcess", 0x0400, false, pc_pid(h))
+    if p == 0 { fail "RuntimeError: That window runs as administrator, Windows does not let Nova control it." }
+    dll.of("kernel32.dll").call("CloseHandle", p)
+    ui_answers(h, 3000)?
+    ui_free()?
+}
+
+// The numbers are a snapshot: never act on an element that meanwhile became something else.
+fn ui_live(e: &UiEl) -> ! {
+    ui_answers(ui_alive(e.hwnd)?, 1000)?
+    let name, gone = e.el.text(23, [])
+    let on, gone2 = e.el.num(28)
+    if gone != nil || gone2 != nil { fail "LookupError: \"{e.name}\" is no longer there. Look again." }
+    if name != e.raw { fail "LookupError: That element changed from \"{e.name}\" to \"{ui_clip(ui_squash(name), 80)}\". Look again." }
+    if on == 0 { fail "RuntimeError: \"{e.name}\" is disabled." }
+}
+
+// What is at that pixel: 2 the element or a part of it, 1 only something around it (or unknown), 0 something else.
+fn ui_over(el: &UiRef, x: int, y: int) -> int { ui_over_it(el, x, y) catch { 1 } }
+fn ui_over_it(el: &UiRef, x: int, y: int) -> int! {
+    let c = ui_com()?
+    let at = c.a.get(7, [ui_point(x, y)])?
+    if at == nil { return 1 }
+    if c.inside(c.raw, at, el, 60)? { return 2 }
+    if c.inside(c.raw, el, at, 60)? { return 1 }
+    0
+}
+
+// Puts the mouse there, when that is the right place. el nil: anything in that window is fine.
+fn ui_hit(win: int, root: int, x: int, y: int, el: &UiRef, option: bool) -> ! {
+    let front = ui_front()
+    if front != win && front != root { ui_need_front(win)? }
+    ui_ready(win)?
+    let top = ui_top(x, y)
+    // A dropdown floats in a window of its own, yet its options can be listed under the main window.
+    let over: int = if el != nil { ui_over(el, x, y) } else { 1 }
+    if over < 2 && top != root && !(option && contains(ui_popups(win), top)) { fail "RuntimeError: Another window covers that spot." }
+    if over == 0 { fail "RuntimeError: Something else in that window covers it. Scroll or close that first." }
+    pc_act("SetCursorPos", [x, y])
+}
+
+// An option of an open dropdown. Selecting it through UIA would leave the list open, so it gets a real click.
+fn ui_option(e: &UiEl) -> bool! {
+    if e.kind != "listitem" { return false }
+    let c = ui_com()?
+    let mut up = e.el
+    for i in 0..3 {
+        if up != nil { up = c.parent(c.control, up)? }
+        if up != nil {
+            if ui_kind(up.num(21)?) == "combobox" { return true }
+        }
+    }
+    e.hwnd != e.win
+}
+
+fn ui_ways(kind: str) -> [str] {
+    match kind {
+        "checkbox" => ["toggle", "invoke"],
+        "radio" | "tab" | "listitem" | "dataitem" => ["select", "invoke"],
+        "treeitem" => ["select", "expand"],
+        "combobox" => ["expand"],
+        "edit" | "document" | "text" => [],
+        "image" => ["invoke"],
+        _ => ["invoke", "toggle", "select", "expand"],
+    }
+}
+fn ui_do_way(el: &UiRef, way: str) -> bool! {
+    let p: &UiRef = match way {
+        "invoke" => ui_pattern_of(el, 10000, `{FB377FBE-8EA6-46D5-9C73-6499642D3059}`)?,
+        "toggle" => ui_pattern_of(el, 10015, `{94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70}`)?,
+        "select" => ui_pattern_of(el, 10010, `{A8EFA66A-0FDA-421A-9194-38021F3578EA}`)?,
+        _ => ui_pattern_of(el, 10005, `{619BE086-1F4E-4EE4-BAFA-210128738730}`)?,
+    }
+    if p == nil { return false }
+    let mut n = 3
+    if way == "expand" {
+        if p.num(5)? == 1 { n = 4 }         // open now: close it
+    }
+    p.call(n, [])?
+    true
+}
+// Does it without the mouse. True when it worked.
+fn ui_without_mouse(e: &UiEl) -> bool! {
+    if contains(["button", "splitbutton", "menuitem", "link"], e.kind) {
+        if e.el.text(40, [])? == "WinForm" { return false }         // its Invoke runs the handler inside our call: a dialog would block all reading of that app
+    }
+    for way in ui_ways(e.kind) {
+        let ok = ui_do_way(e.el, way) catch err {
+            if "{err}" == UI_TIMEOUT { return true }                // it arrived, the app is busy: typically a dialog that opened
+            continue
+        }
+        if ok { return true }
+    }
+    false
+}
+
+fn ui_into_view(el: &UiRef) -> ! {
+    if el.num(38)? == 0 { return }
+    let p = ui_pattern_of(el, 10017, `{B488300F-D015-4F19-9C29-BB595E3645EF}`)?
+    if p != nil { p.call(3, [])? }
+}
+
+struct UiSpot { x: int, y: int }
+let mut ui_click = fn(ref: str, double: bool, right: bool) -> str! {
+    let e = ui_find(ref, false)?.e
+    if e.el == nil { return ui_ocr_click(e, double, right)? }
+    ui_live(e)?
+    if ui_yes("IsIconic", e.win) { ui_need_front(e.win)? }
+    if !ui_yes("IsWindowEnabled", e.hwnd) {
+        ui_need_front(e.hwnd)?
+        fail "RuntimeError: A dialog blocks that window. Look at the dialog first."
+    }
+    let option = ui_option(e)?
+    let mut done = false
+    if !double && !right && !option { done = ui_without_mouse(e)? }
+    if !done {
+        ui_into_view(e.el) catch { }
+        let front = ui_front()
+        if front != e.win && front != e.hwnd { ui_need_front(e.win)? }
+        let r = e.el.area(43)?
+        if r.right <= r.left { fail "RuntimeError: \"{e.name}\" is not visible now. Look again." }
+        let mut at = UiSpot{x: pc_half(r.left + r.right), y: pc_half(r.top + r.bottom)}         // the middle, or where a partly hidden element does show
+        for p in [at, UiSpot{x: at.x, y: r.top + 8}, UiSpot{x: r.left + 8, y: at.y}, UiSpot{x: at.x, y: r.bottom - 8}, UiSpot{x: r.right - 8, y: at.y}] {
+            if ui_over(e.el, p.x, p.y) == 2 {
+                at = p
+                break
+            }
+        }
+        ui_hit(e.win, e.hwnd, at.x, at.y, e.el, option)?
+        let mut evs = ui_press(right)
+        if double { for x in ui_press(right) { push(evs, x) } }
+        ui_send(evs)?
+    }
+    let how: str = if double { "double-clicked" } else if right { "right-clicked" } else { "clicked" }
+    "{how} {e.kind} \"{ui_clip(e.name, 80)}\""
+}
+
+// The keyboard is in this element or in a part of it.
+fn ui_has_keyboard(e: &UiEl) -> bool {
+    let f = ui_keyboard() catch { return false }
+    if f.el == nil || e.el == nil { return false }
+    let c = ui_com() catch { return false }
+    c.inside(c.control, f.el, e.el, 1000) catch { false }
+}
+
+let UI_BLANK = shell_re(`\s`)
+// What a text field holds, without white space. "" when it cannot be read.
+fn ui_content(e: &UiEl) -> str {
+    if e.el == nil || contains(e.state, "password") { return "" }
+    let now = e.el.prop(10, UI_VALUE) catch { return "" }
+    UI_BLANK.sub(if_empty(now.text, ui_body(e.el, true)), "")
+}
+fn ui_editable(e: &UiEl) -> bool { contains(["edit", "document", "combobox", "spinner"], e.kind) }
+
+let UI_CONTROL_MARKS = regex.new(`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]`)
+fn ui_typable(text: str) -> str { UI_CONTROL_MARKS.sub(strings.replaceAll(strings.replaceAll(text, "\r\n", "\n"), "\r", "\n"), "") }
+
+// The events that type these characters. soft: a new line is Shift+Enter, because Enter alone would send the message.
+fn ui_typing(cs: [str], soft: bool) -> [[byte]] {
+    let mut out: [[byte]] = []
+    for c in cs {
+        if c == "\n" {
+            if soft { push(out, ui_key(0x10, 0, 0)) }
+            push(out, ui_key(0x0D, 0, 0))
+            push(out, ui_key(0x0D, 2, 0))
+            if soft { push(out, ui_key(0x10, 2, 0)) }
+        } else if c == "\t" {
+            push(out, ui_key(9, 0, 0))
+            push(out, ui_key(9, 2, 0))
+        } else {
+            let w = dll.wide(c)
+            for j in 0..len(w) / 2 - 1 {
+                push(out, ui_event(0, dll.get16(w, 2 * j), 4))              // KEYEVENTF_UNICODE
+                push(out, ui_event(0, dll.get16(w, 2 * j), 6))
+            }
+        }
+    }
+    out
+}
+
+// ref "": where the keyboard is now.
+let mut ui_type_text = fn(raw: str, ref: str, clear: bool, soft: bool) -> str! {
+    if ref != "" {
+        let hit = ui_find(ref, true)?
+        if hit.e.el == nil { fail "RuntimeError: \"{hit.e.name}\" is only text in the picture. Click there first, then type without on." }
+        ui_live(hit.e)?
+        ui_need_front(hit.e.win)?
+        hit.e.el.call(3, []) catch { }
+        let there = fn() -> bool { ui_has_keyboard(hit.e) }
+        if !ui_wait(there, 0.3, 0.01) {
+            ui_click(str(hit.n), false, false)?
+            if !ui_wait(there, 0.5, 0.01) { fail "RuntimeError: Could not put the cursor in \"{hit.e.name}\", nothing typed." }
+        }
+    }
+    let h = ui_active()?.h
+    ui_ready(h)?
+    let into = ui_keyboard()?
+    if clear {
+        if !ui_editable(into) { fail "RuntimeError: The focus is on {into.kind} \"{into.name}\", not on a text field: nothing cleared or typed." }      // in Explorer the same keys select and delete files
+        ui_press_keys("ctrl+home ctrl+shift+end delete", into)?                 // ctrl+a does nothing in old multi-line fields
+        ui_wait(fn() -> bool { ui_content(into) == "" }, 0.4, 0.01)
+    }
+    let text = chars(ui_typable(raw))
+    let flat = UI_BLANK.sub(strings.join(text, ""), "")
+    let fc = chars(flat)
+    let tail = strings.join(fc[max(0, len(fc) - 20)..], "")
+    let had: int = if tail != "" { strings.count(ui_content(into), tail) } else { 0 }
+    let field = ui_control(h)
+    let direct = ui_class(field) == "RichEditD2DPT"         // Windows 11 Notepad reads fast keystrokes too late and repeats the last one, so it gets the text itself (one undo step, no clipboard)
+    let mut touched = false
+    let mut i = 0
+    while i < len(text) {
+        let so_far = "Stopped after {i} of {len(text)} characters: "
+        if ui_held() { touched = true }
+        ui_free() catch err { fail "RuntimeError: " + so_far + strings.trimPrefix("{err}", "RuntimeError: ") }
+        if ui_front() != h { fail "RuntimeError: " + so_far + "the user switched to another window." }
+        let part = text[i..min(i + 50, len(text))]
+        i += 50
+        if direct {
+            if ui_user("SendMessageTimeoutW", [field, 0xC2, 1, strings.replaceAll(strings.join(part, ""), "\n", "\r"), 2, 3000, nil]) == 0 { fail "RuntimeError: " + so_far + "the program does not respond." }        // EM_REPLACESEL
+            continue
+        }
+        ui_send(ui_typing(part, soft))?
+        sleep(0.01)
+    }
+    // Browsers need up to 2 ms per character and work the queue off later. Done = it is there, or nothing moves any more (sent, or no readable field).
+    let odd = " (the field shows something else, check it)"
+    let mut late = ""
+    let mut seen = "\0"
+    let mut since = now()
+    while tail != "" {
+        let there = ui_content(into)
+        if strings.count(there, tail) >= had + strings.count(flat, tail) { break }
+        let most: float = if there != "" || had > 0 { 0.3 + float(len(text)) / 1500.0 } else { 0.1 }
+        if there != seen {
+            seen = there
+            since = now()
+        } else if now() - since > most {
+            if !(len(text) > 0 && text[len(text) - 1] == "\n") && there != "" { late = odd }
+            break
+        }
+        sleep(0.03)
+    }
+    let mut whole = ""
+    if into.el != nil && late == "" && !contains(into.state, "password") {
+        let v = into.el.prop(10, UI_VALUE) catch { UiValue{text: "", num: 0} }
+        whole = UI_BLANK.sub(v.text, "")
+    }
+    if whole != "" && !strings.contains(whole, flat) { late = odd }             // the end is there, something before it is not
+    else if touched && whole == "" && late == "" { late = " (the user pressed Ctrl, Alt, Shift or Windows meanwhile, check it)" }       // what the app had not read yet can be lost
+    let mut said = "typed {len(text)} characters in {into.kind}"
+    if into.name != "" { said += " \"{ui_clip(into.name, 80)}\"" }
+    if !ui_editable(into) && !contains(["pane", "custom", "unknown", "window"], into.kind) { said += " (that is not a text field, check it)" }
+    said + late
+}
+
+// "Ctrl+S Return" gives [["ctrl", "s"], ["enter"]]: checked, one spelling per key, modifiers first.
+let UI_PLUS = regex.new(`(?<=.)\+(?=.)`)
+fn ui_combos(text: str) -> [[str]]! {
+    let mut out: [[str]] = []
+    for combo in strings.fields(strings.toLower(text)) {
+        let ks = map(UI_PLUS.split(combo), fn(k: str) -> str { get(UI_SAME, k, k) })
+        for k in ks { if !has(UI_MODS, k) && !has(UI_KEYS, k) && len(chars(k)) != 1 { fail "ValueError: Unknown key \"{k}\". Use names like ctrl+s, alt+f4, enter, esc, tab, pagedown, win+d." } }
+        let main = filter(ks, fn(k: str) -> bool { !has(UI_MODS, k) })
+        if len(main) > 1 { fail "ValueError: \"{combo}\" has more than one normal key. Separate combinations with spaces." }
+        let mut one = filter(UI_MOD_ORDER, fn(m: str) -> bool { contains(ks, m) })
+        for k in main { push(one, k) }
+        push(out, one)
+    }
+    if len(out) == 0 { fail "ValueError: No keys given." }
+    out
+}
+
+// The events of one combination, for a layout of the keyboard.
+let UI_PLAIN = regex.new(`[A-Za-z0-9]`)
+fn ui_chord(ks: [str], layout: int) -> [[byte]]! {
+    let mut vks: [int] = []
+    for k in ks { if has(UI_MODS, k) { push(vks, UI_MODS[k]) } }
+    for k in ks {
+        if has(UI_MODS, k) { continue }
+        if has(UI_KEYS, k) {
+            push(vks, UI_KEYS[k])
+            continue
+        }
+        if len(vks) > 0 && UI_PLAIN.is(k) {                 // ctrl+1 is the 1 key, also on AZERTY where typing a 1 needs shift
+            push(vks, int(strings.toUpper(k)[0]))
+            continue
+        }
+        let w = dll.wide(k)
+        let s: int = if len(w) == 4 { ui_scan_key(w, layout) } else { -1 }
+        if s == -1 { fail "ValueError: \"{k}\" is not on this keyboard. Use typing for text." }
+        let mut all: [int] = []
+        if s & 256 != 0 && !contains(vks, 0x10) { push(all, 0x10) }
+        if s & 512 != 0 && !contains(vks, 0x11) { push(all, 0x11) }
+        if s & 1024 != 0 && !contains(vks, 0x12) { push(all, 0x12) }
+        for v in vks { push(all, v) }
+        push(all, s & 0xFF)
+        vks = all
+    }
+    let mut out = map(vks, fn(v: int) -> [byte] { ui_key(v, 0, layout) })
+    for i in 0..len(vks) { push(out, ui_key(vks[len(vks) - 1 - i], 2, layout)) }
+    out
+}
+fn ui_scan_key(w: [byte], layout: int) -> int {
+    let r = ui_user("VkKeyScanExW", [dll.get16(w, 0) & 0xFFFF, layout]) & 0xFFFF
+    if r == 0xFFFF { -1 } else { r }
+}
+
+// field (from ui_keyboard) or nil. With field: every combination only while that text field still has the keyboard.
+fn ui_press_keys(text: str, field: &UiEl) -> str! {
+    let todo = ui_combos(text)?
+    let h = ui_active()?.h
+    ui_ready(h)?
+    let pid = pc_pid(h)
+    let layout = ui_user("GetKeyboardLayout", [ui_user("GetWindowThreadProcessId", [h, nil])])
+    let mut plan: [[[byte]]] = []
+    for ks in todo { push(plan, ui_chord(ks, layout)?) }
+    for i, evs in plan {
+        if i > 0 {              // one combination may change what the next one lands on
+            sleep(ui_pause(contains(todo[i - 1], "alt") || contains(todo[i - 1], "win")))
+            ui_free()?
+            ui_wait(fn() -> bool { ui_front() != 0 }, 0.5, 0.01)
+            if pc_pid(ui_front()) != pid { fail "RuntimeError: Stopped after {i} of {len(plan)} combinations: another program came to the front. Look at it first." }
+        }
+        if field != nil {
+            let now = ui_keyboard()?
+            if ui_front() != field.win || !ui_editable(now) || !ui_has_keyboard(field) { fail "RuntimeError: Stopped: the text field lost the keyboard." }
+        }
+        ui_send(evs)?
+    }
+    "pressed " + strings.join(map(todo, fn(ks: [str]) -> str { strings.join(ks, "+") }), " ")
+}
+fn ui_pause(slow: bool) -> float { if slow { 0.25 } else { 0.03 } }
+let mut ui_keys = fn(text: str) -> str! { ui_press_keys(text, nil)? }
+
+let mut ui_scroll = fn(direction: str, amount: int) -> str! {
+    if !contains(["up", "down", "left", "right"], direction) { fail "ValueError: Scroll up, down, left or right." }
+    let h = ui_active()?.h
+    let r = ui_rect(h)
+    ui_hit(h, h, pc_half(r.left + r.right), pc_half(r.top + r.bottom), nil, false)?
+    let n = max(1, min(amount, 50))
+    let flags: int = if direction == "up" || direction == "down" { 0x800 } else { 0x1000 }
+    let step: int = if direction == "up" || direction == "right" { 120 } else { -120 }
+    let mut evs: [[byte]] = []
+    for i in 0..n { push(evs, ui_mouse(flags, step)) }
+    ui_send(evs)?
+    "scrolled {direction} {n}"
+}
+
+// ---------- pictures ----------
+// h 0: that part of the screens. Else the window itself, also when something covers it: PrintWindow with PW_RENDERFULLCONTENT, without it terminals, browsers and UWP come out blank.
+fn ui_grab(h: int, a: Area) -> &camera.Picture! {
+    let w = a.right - a.left
+    let t = a.bottom - a.top
+    if w < 1 || t < 1 || w * t > 100000000 { fail "RuntimeError: There is nothing to take a picture of." }
+    let g = dll.of("gdi32.dll")
+    let dc = ui_user("GetDC", [0])
+    let mem = g.call("CreateCompatibleDC", dc)
+    let bmp = g.call("CreateCompatibleBitmap", dc, w, t)
+    let old = g.call("SelectObject", mem, bmp)
+    let head = dll.bytes(40)                // BITMAPINFOHEADER: size 0, width 4, height 8 (negative: from the top), planes 12, bits 14
+    dll.put32(head, 0, 40)
+    dll.put32(head, 4, w)
+    dll.put32(head, 8, -t)
+    dll.put16(head, 12, 1)
+    dll.put16(head, 14, 32)
+    let raw = dll.bytes(w * t * 4)
+    let mut ok = 0
+    if h != 0 { ok = dll.i32(ui_user("PrintWindow", [h, mem, 2])) }
+    else { ok = dll.i32(g.call("BitBlt", mem, 0, 0, w, t, dc, a.left, a.top, 0x40CC0020)) }         // SRCCOPY | CAPTUREBLT
+    g.call("SelectObject", mem, old)
+    if ok != 0 { ok = dll.i32(g.call("GetDIBits", mem, bmp, 0, t, raw, head, 0)) }
+    g.call("DeleteObject", bmp)
+    g.call("DeleteDC", mem)
+    ui_user("ReleaseDC", [0, dc])
+    if ok == 0 { fail "RuntimeError: Windows gave no picture." }
+    let mut pix = dll.bytes(w * t * 3)
+    for i in 0..w * t {
+        pix[3 * i] = raw[4 * i + 2]
+        pix[3 * i + 1] = raw[4 * i + 1]
+        pix[3 * i + 2] = raw[4 * i]
+    }
+    &camera.Picture{W: w, H: t, Pix: pix}
+}
+fn ui_one_colour(p: &camera.Picture) -> bool {
+    for i, b in p.Pix { if b != p.Pix[i % 3] { return false } }
+    true
+}
+fn ui_grab_window(h: int) -> &camera.Picture! {
+    ui_answers(h, 1000)?
+    let r = ui_rect(h)
+    let b = dll.bytes(16)
+    dll.of("dwmapi.dll").call("DwmGetWindowAttribute", h, 9, b, 16)             // the frame that shows, without the border of the shadow
+    let f = pc_rect(b, 0)
+    let p, err = ui_grab(h, r)
+    if err == nil {
+        let x = max(f.left - r.left, 0)
+        let y = max(f.top - r.top, 0)
+        let c = p.cut(x, y, min(f.right, r.right) - r.left - x, min(f.bottom, r.bottom) - r.top - y)
+        if c.W > 0 && !ui_one_colour(c) { return c }
+    }
+    if ui_front() != h { fail "RuntimeError: That window cannot be captured in the background. Focus it first." }
+    ui_grab(0, f)?
+}
+
+// Everything that leaves goes through redact_picture; any error there: no picture. A jpg of at most 1280 points.
+let mut ui_filter = fn(p: &camera.Picture) -> &camera.Picture! { redact_picture(p)? }
+fn ui_send_picture(raw: &camera.Picture) -> [byte]! {
+    let mut p = ui_filter(raw)?
+    if p.W > 1280 || p.H > 1280 { p = if p.W >= p.H { p.size(1280, 0) } else { p.size(0, 1280) } }
+    if p.W < 1 || p.H < 1 { fail "RuntimeError: There is nothing to take a picture of." }
+    let m = image.newRGBA(image.rect(0, 0, p.W, p.H))
+    let mut to = m.pix
+    for i in 0..p.W * p.H {
+        to[4 * i] = p.Pix[3 * i]
+        to[4 * i + 1] = p.Pix[3 * i + 1]
+        to[4 * i + 2] = p.Pix[3 * i + 2]
+        to[4 * i + 3] = 255
+    }
+    let b = &bytes.Buffer{}
+    jpeg.encode(b, m, &jpeg.Options{Quality: 75})?
+    b.bytes()
+}
+// h 0: the window in front. role 0: a window, else that whole screen.
+let mut ui_screenshot = fn(h: int, role: int, whole: bool) -> [byte]! {
+    if whole {
+        let mons = pc_monitors()
+        if !has(mons, role) { fail ui_known_screen(mons, role) + "." }
+        return ui_send_picture(ui_grab(0, mons[role])?)?
+    }
+    let w: int = if h != 0 { h } else { ui_active()?.h }
+    ui_alive(w)?
+    if ui_yes("IsIconic", w) { fail "RuntimeError: That window is minimised. Focus it first." }
+    ui_send_picture(ui_grab_window(w)?)?
+}
+
+// ---------- tests ----------
+// A small window of this test, that is never activated. Gives its handle.
+struct UiTestPart { cls: str, text: str, style: int, x: int, y: int, w: int, h: int }
+fn ui_test_window(title: str, parts: [UiTestPart]) -> int {
+    let none: [int] = []
+    let q = task.newQueue(none)
+    task.start(fn() {
+        runtime.lockOSThread()
+        let u = dll.of("user32.dll")
+        let h = u.call("CreateWindowExW", 0x08000080, "#32770", title, 0x00CF0000, 40, 40, 640, 480, nil, nil, nil, nil)       // NOACTIVATE | TOOLWINDOW; OVERLAPPEDWINDOW
+        for i, p in parts {
+            let c = u.call("CreateWindowExW", 0, p.cls, p.text, 0x50000000 | p.style, p.x, p.y, p.w, p.h, h, 100 + i, nil, nil)
+            if p.cls == "COMBOBOX" { for t in ["Rood", "Groen"] { u.call("SendMessageW", c, 0x143, 0, t) } }
+            if p.cls == "COMBOBOX" { u.call("SendMessageW", c, 0x14E, 1, 0) }
+            if p.cls == "LISTBOX" { for t in ["appel", "peer", "Verzenden"] { u.call("SendMessageW", c, 0x180, 0, t) } }
+        }
+        u.call("ShowWindow", h, 4)              // SHOWNOACTIVATE
+        u.call("SetWindowPos", h, 1, 0, 0, 0, 0, 0x13)      // at the bottom
+        q.put(h)
+        let m = dll.bytes(48)
+        while dll.i32(u.call("GetMessageW", m, nil, 0, 0)) > 0 {
+            if dll.get32(m, 8) == 0x8001 { break }
+            u.call("TranslateMessage", m)
+            u.call("DispatchMessageW", m)
+        }
+        u.call("DestroyWindow", h)
+        runtime.unlockOSThread()
+    })
+    q.get()
+}
+fn ui_test_close(h: int) { dll.of("user32.dll").call("PostMessageW", h, 0x8001, 0, 0) }
+let UI_TEST_PARTS = [
+    UiTestPart{cls: "BUTTON", text: "&Opslaan", style: 0, x: 10, y: 10, w: 100, h: 30},
+    UiTestPart{cls: "BUTTON", text: "Uit", style: 0x08000000, x: 120, y: 10, w: 100, h: 30},
+    UiTestPart{cls: "BUTTON", text: "Onthouden", style: 3, x: 230, y: 10, w: 120, h: 30},
+    UiTestPart{cls: "BUTTON", text: "Keuze \"een\"", style: 9, x: 360, y: 10, w: 120, h: 30},
+    UiTestPart{cls: "STATIC", text: "Naam:", style: 0, x: 10, y: 50, w: 100, h: 24},
+    UiTestPart{cls: "EDIT", text: "Zeb é 😀", style: 0x00810000, x: 120, y: 50, w: 200, h: 24},
+    UiTestPart{cls: "EDIT", text: "geheim", style: 0x00810020, x: 330, y: 50, w: 200, h: 24},
+    UiTestPart{cls: "EDIT", text: "regel 1\r\nregel 2 van de tekst", style: 0x00A10004, x: 10, y: 90, w: 300, h: 100},
+    UiTestPart{cls: "COMBOBOX", text: "", style: 0x00210003, x: 330, y: 90, w: 200, h: 200},
+    UiTestPart{cls: "LISTBOX", text: "", style: 0x00A10000, x: 330, y: 130, w: 200, h: 90},
+    UiTestPart{cls: "BUTTON", text: "Verzenden", style: 0, x: 10, y: 200, w: 100, h: 30},
+    UiTestPart{cls: "STATIC", text: "mail zeb@example.com", style: 0, x: 10, y: 300, w: 300, h: 40},
+]
+
+fn ui_fake_el(name: str) -> &UiEl { &UiEl{kind: "button", name: name, raw: name, value: "", state: [], rect: Area{left: 0, top: 0, right: 9, bottom: 9}, el: nil, hwnd: 0, win: 0, id: name, used: 0} }
+
+fn ui_test_invoke(o: int) -> ! { ui_ref(o).call(3, [])? }
+let mut ui_test_object: [[byte]] = []        // stays: the object is let go later than the test
+test "ui: an object stays until its method is done" {
+    let gone = task.newFlag()
+    let mut early = false
+    let table = dll.bytes(32)               // Release is 2; 3 is such as Invoke, and lets the memory be cleaned up
+    dll.put64(table, 16, dll.callback(1, fn(p: [int]) -> int { gone.set(); 0 }))
+    dll.put64(table, 24, dll.callback(1, fn(p: [int]) -> int {
+        for i in 0..4 {
+            runtime.GC()
+            sleep(0.02)
+        }
+        early = gone.isSet()
+        0
+    }))
+    let object = dll.bytes(8)
+    dll.put64(object, 0, dll.address(table))
+    ui_test_object = [table, object]
+    ui_test_invoke(dll.address(object))?
+    assert !early
+}
+
+test "ui: keys" {
+    assert equal(ui_combos("Ctrl+S Return ctrl++ shift+?")?, [["ctrl", "s"], ["enter"], ["ctrl", "+"], ["shift", "?"]])
+    for bad in ["ctrl+foo", "a+b", " "] {
+        let _, err = ui_combos(bad)
+        assert ui_is(err, "ValueError: ")
+    }
+}
+
+test "ui: names that fit" {
+    let s = fn(q: str, n: str) -> float { ui_score(q, ui_fake_el(n), false) }
+    for x in [["save", "Save as"], ["volume up", "Turn up volume"], ["save button", "Save"], ["don't save", "Don’t save"]] { assert s(x[0], x[1]) >= 0.74 }
+    for x in [["install", "Uninstall"], ["uninstall", "Install"], ["mute", "Unmute"], ["decrease volume", "Increase volume"], ["save", "Don’t save"], ["opslaan", "Niet opslaan"]] { assert s(x[0], x[1]) < 0.74 }
+}
+
+test "ui: a number the model has seen never becomes something else" {
+    let el = fn(id: str, raw: str) -> &UiEl {
+        let e = ui_fake_el(raw)
+        e.id = id
+        e
+    }
+    let a = ui_number([el("1", "A"), el("2", "Play")])
+    let b = ui_number([el("3", "New"), el("1", "A"), el("2", "Pause")])
+    assert b[1] == a[0] && !contains(a, b[0]) && !contains(a, b[2]) && b[0] != b[2]
+    for i in 0..3 { ui_number(map(ui_range(900), fn(k: int) -> &UiEl { el("x{i}.{k}", "x") })) }
+    assert len(ui_refs) == 1000 && len(ui_ids) <= 3000
+    ui_refs = {}
+    ui_ids = {}
+}
+
+// Reads, types in and takes a picture of a window of this test. The keyboard and mouse are fakes: what would be typed goes to the edit control as WM_CHAR.
+test "ui: text in a picture" {
+    let frame = [ui_fake_el("Sluiten"), ui_fake_el("Minimaliseren"), ui_fake_el("Mijn spel")]
+    assert ui_bare(frame, "Mijn spel") && !ui_bare(slices.concat(frame, [ui_fake_el("Spelen"), ui_fake_el("Opties"), ui_fake_el("Stoppen")]), "Mijn spel")
+    let h = ui_test_window("Nova spel", [UiTestPart{cls: "STATIC", text: "Start het spel", style: 0, x: 40, y: 60, w: 300, h: 30}, UiTestPart{cls: "STATIC", text: "Instellingen", style: 0, x: 40, y: 160, w: 300, h: 30}])
+    let mut els: [&UiEl] = []
+    let mut t0 = now()
+    for i in 0..10 {                        // a busy PC paints the window later
+        sleep(0.3)
+        t0 = now()
+        els = ui_ocr(h, [ui_fake_el("instellingen")])
+        if len(els) >= 2 { break }
+    }
+    print("ocr: {now() - t0:.2} s")
+    let hit = filter(els, fn(e: &UiEl) -> bool { strings.contains(strings.toLower(e.name), "start het spel") })
+    assert len(hit) == 1 && hit[0].rect.top > 90 && hit[0].rect.top < 220 && len(filter(els, fn(e: &UiEl) -> bool { e.name == "Instellingen" })) == 0      // that one is known already
+    ui_test_close(h)
+}
+
+test "ui: buttons in a game" {
+    let w = fn(t: str, l: float, r: float) -> RedactWord { RedactWord{text: t, left: l, right: r} }
+    let parts = ui_apart([RedactLine{text: "Daily Rewards Shop", left: 0.0, top: 0.0, right: 300.0, bottom: 20.0, words: [w("Daily", 0.0, 50.0), w("Rewards", 58.0, 130.0), w("Shop", 250.0, 300.0)]}])
+    assert len(parts) == 2 && parts[0].text == "Daily Rewards" && parts[0].right == 130.0 && parts[1].text == "Shop" && parts[1].left == 250.0
+    assert ui_misread("rewards", "rewarcs") && !ui_misread("install", "uninstall") && !ui_misread("buy 100", "buy 700") && !ui_misread("accept", "except")
+    let kept = ui_refs
+    let put = fn(name: str) { ui_refs = {1: &UiEl{kind: "text", name: name, raw: name, value: "", state: [], rect: Area{left: 0, top: 0, right: 9, bottom: 9}, el: nil, hwnd: 0, win: 0, id: "ocr", used: 0}} }
+    for x in ["REWARDS!", "Rewards 3", "Rewarcs"] {
+        put(x)
+        assert ui_reads("1", "rewards")
+    }
+    for x in ["Get all your rewards here", "Shop"] {
+        put(x)
+        assert !ui_reads("1", "rewards")
+    }
+    put("Afmelden")
+    assert !ui_reads("1", "af")
+    ui_refs = kept
+}
+
+test "ui: a real window" {
+    let h = ui_test_window("Nova proef é", UI_TEST_PARTS)
+    let page = ui_real_look(h, "", 150)?
+    for x in ["button \"Opslaan\"", "button \"Uit\" (disabled)", "edit \"Naam:\" = \"Zeb é 😀\"", "edit (password)", "= \"regel 1\\nregel 2 van de tekst\"", "listitem \"Verzenden\"", "text \"mail zeb@example.com\""] {
+        if !strings.contains(page, x) { print("not there:", x) }
+        assert strings.contains(page, x)
+    }
+    assert !strings.contains(page, "geheim")
+
+    let c = ui_com()?
+    let whole = ui_elements(h, now() + 2.5)?
+    let level = ui_all(c, c.a.get(6, [h])?, 2)?
+    assert whole.all && len(whole.els) > len(level) && len(level) > 8
+
+    let was_active = ui_active
+    let was_front = ui_front
+    let was_input = ui_input
+    let was_held = ui_held
+    let was_keyboard = ui_keyboard
+    ui_active = fn() -> Win! { ui_info(h) }
+    ui_front = fn() -> int { h }
+    ui_held = fn() -> bool { false }
+    let field = ui_find("naam", true)?.e
+    ui_keyboard = fn() -> &UiEl! { field }
+    let edit = ui_user("GetDlgItem", [h, 105])
+    let keys_seen = &UiTestKeys{all: []}
+    ui_input = fn(all: [byte], n: int) -> int {
+        for i in 0..n {
+            let e = all[40 * i..40 * (i + 1)]
+            let up = dll.get32(e, 12) & 2 != 0
+            if up { continue }
+            if dll.get16(e, 8) == 0 { ui_user("SendMessageW", [edit, 0x102, dll.get16(e, 10) & 0xFFFF, 0]) }
+            else { push(keys_seen.all, dll.get16(e, 8)) }
+            if dll.get16(e, 8) == 0x2E { ui_user("SendMessageW", [edit, 0x0C, 0, ""]) }
+        }
+        n
+    }
+    let said = ui_type_text("Hallo é 😀 €5", "", true, false)?
+    assert said == "typed 12 characters in edit \"Naam:\""
+    assert ui_content(field) == "Halloé😀€5" && equal(keys_seen.all, [0x11, 0x24, 0x11, 0x10, 0x23, 0x2E])
+    assert ui_press_keys("ctrl+s", nil)? == "pressed ctrl+s"
+    let hit = ui_find("onthouden|bestaatniet", false)?
+    assert hit.e.kind == "checkbox"
+    let _, two = ui_find("verzenden", false)
+    assert ui_is(two, "LookupError: \"verzenden\" fits 2 elements, use a number:\n")
+    ui_front = fn() -> int { 0 }
+    let _, other = ui_type_text("x", "", false, false)
+    assert "{other}" == "RuntimeError: Stopped after 0 of 1 characters: the user switched to another window."
+    ui_active = was_active
+    ui_front = was_front
+    ui_input = was_input
+    ui_held = was_held
+    ui_keyboard = was_keyboard
+
+    let mut raw = ui_grab_window(h)?
+    let until = now() + 5
+    while !strings.contains(redact_words(raw)?, "example.com") && now() < until { raw = ui_grab_window(h)? }      // a new window is still being drawn
+    assert strings.contains(redact_words(raw)?, "example.com")
+    let sent = camera.decode(ui_send_picture(raw)?)?
+    let seen = redact_words(sent)?
+    assert strings.contains(seen, "Opslaan") && !strings.contains(seen, "example")
+    let keep = ui_filter
+    ui_filter = fn(p: &camera.Picture) -> &camera.Picture! { fail "no OCR" }
+    let _, none = ui_send_picture(raw)
+    ui_filter = keep
+    assert none != nil                      // without the filter no picture
+    ui_test_close(h)
+    ui_wait(fn() -> bool { !ui_yes("IsWindow", h) }, 2.0, 0.01)
+    let _, closed = ui_real_look(h, "", 9)
+    assert "{closed}" == "LookupError: That window is closed."
+}
+struct UiTestKeys { all: [int] }

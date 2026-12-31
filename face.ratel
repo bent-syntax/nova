@@ -1,0 +1,888 @@
+// The face on the phone (data\face): tells it what Nova is doing, and hears which button was tapped. The messages are described in the README.md there.
+// Pair once: long press on the face, "Koppel laptop", then on this PC: nova face pair <address> <code>. By hand: nova face busy "Spotify openen"
+// From Nova: face_follow (below) turns the status box and the voice into states. face_show() never stops Nova: without a paired phone nothing happens.
+// The phone is also the eyes, and can be the ears and voice: face_senses, face_look, FaceVoice; face_picture and face_sound are called with what comes in.
+use "./base.ratel"
+use "bufio"
+use "crypto/rand"
+use "crypto/sha1"
+use "dll"
+use "encoding/base64"
+use "encoding/binary"
+use "io"
+use "json"
+use "net"
+use "os"
+use "os/exec"
+use "path/filepath"
+use "regex"
+use "strconv"
+use "strings"
+use "sync"
+use "task"
+use "time"
+
+let FACE_FILE = "face_phone.json"       // address and key of the phone: never share it
+let FACE_PORT = 18771
+let FACE_MODEL = "23053RN02Y"           // the desk phone, a Redmi 12. Only this one is touched over the cable: other phones can be on USB too
+let FACE_STATES = strings.fields("idle waking listening thinking busy talking done unclear asking error happy notify music gaming sleepy sleeping battery scrolling offline")
+
+struct Senses { camera: bool, mic: bool, known: bool }              // what is really on; known: the phone told it
+let mut face_has = &Senses{camera: false, mic: false, known: false}
+let mut face_heard = fn(m: &json.Value) { }                         // a tap or an answer: {"answer": "yes" | "no", "id": "..."}, {"menu": ...} or {"tap": true}, from another task
+let mut face_watched = fn(m: &json.Value) { }                       // what the page on the little phone says about its videos (reel.ratel)
+let mut face_picture = fn(t: float, turns: int, jpeg: [byte]) { }   // t as now(); turns: quarter turns clockwise to put it upright
+let mut face_sound = fn(t: float, pcm: [byte]) { }                  // t: when it ended; 16 kHz, 16 bits, mono
+let mut face_film = fn(turns: int, h264: [byte]) { }                // the webcam (webcam.ratel); only on a connection that asked for it
+
+fn face_seconds(s: float) -> time.Duration { time.Duration(int(s * 1000000000.0)) }
+
+// ---------- JSON to the byte as Python wrote it ----------
+
+fn face_quote(text: str) -> str {
+    let mut b: [byte] = bytes("\"")
+    let w = dll.wide(text)
+    for i in 0..len(w) / 2 - 1 {
+        let c = dll.get16(w, 2 * i) & 0xffff
+        if c >= 32 && c < 127 {
+            if c == 34 || c == 92 { push(b, 92) }
+            push(b, byte(c))
+        }
+        else {
+            let short: str = if c == 10 { `\n` } else if c == 13 { `\r` } else if c == 9 { `\t` } else if c == 8 { `\b` } else if c == 12 { `\f` } else { `\u` + strconv.formatInt(i64(c + 65536), 16)[1..] }
+            for x in bytes(short) { push(b, x) }
+        }
+    }
+    str(b) + "\""
+}
+
+// A float as Python's round() and json write it.
+fn face_num(x: float, places: int) -> str {
+    let r = strconv.parseFloat(strconv.formatFloat(x, 102, places, 64), 64) catch { 0.0 }
+    let s = strconv.formatFloat(r, 102, -1, 64)
+    if strings.contains(s, ".") { s } else { s + ".0" }
+}
+
+// The keys in the order in which the Python version sent them.
+let FACE_ORDER = ["state", "text", "id", "seconds", "then", "bpm", "url", "js"]
+fn face_json(v: &json.Value) -> str {
+    match v.kind() {
+        "str" => face_quote(v.str()),
+        "list" => "[" + strings.join(map(v.items(), face_json), ", ") + "]",
+        "object" => {
+            let mut out: [str] = []
+            for k in FACE_ORDER { if v.has(k) { push(out, face_quote(k) + ": " + face_json(v.at(k))) } }
+            for k in v.keys() { if !contains(FACE_ORDER, k) { push(out, face_quote(k) + ": " + face_json(v.at(k))) } }
+            "\{" + strings.join(out, ", ") + "\}"
+        },
+        _ => v.text(),
+    }
+}
+
+// ---------- the connection ----------
+
+fn face_random(n: int) -> [byte] {
+    let b = dll.bytes(n)
+    rand.read(b) catch e { print("face: no random numbers:", e); exit(1) }
+    b
+}
+
+// The few parts of a WebSocket client that are needed here.
+struct FaceLink { lock: &sync.Mutex, conn: net.Conn, file: &bufio.Reader, wait: float }
+
+let FACE_REFUSED = "the phone refuses this PC: pair again"
+
+fn face_connect(host: str, port: int, token: str, stay: bool, film: bool) -> &FaceLink! {
+    if host == "" || port <= 0 { fail "the phone is not paired" }
+    let conn = net.dialTimeout("tcp", net.joinHostPort(host, "{port}"), face_seconds(5.0))?
+    let s = &FaceLink{lock: &sync.Mutex{}, conn: conn, file: bufio.newReader(conn), wait: 35.0}      // the phone sends a ping every 10 s
+    s.hello("{host}:{port}", token, stay, film) catch e {
+        s.close()
+        fail e
+    }
+    s
+}
+
+impl FaceLink {
+    fn hello(self, host: str, token: str, stay: bool, film: bool) -> ! {
+        let key = base64.stdEncoding.encodeToString(face_random(16))
+        self.conn.setDeadline(time.now().add(face_seconds(5.0)))?
+        self.conn.write(bytes("GET / HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\nX-Token: {token}\r\nX-Stay: {face_bit(stay)}\r\nX-Film: {face_bit(film)}\r\n\r\n"))?
+        let sum = sha1.sum(bytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+        let want = base64.stdEncoding.encodeToString(sum[..])
+        if !strings.contains(self.line(200)?, " 101 ") { fail FACE_REFUSED }
+        let mut right = false
+        while true {
+            let x = strings.trimSpace(self.line(500)?)
+            if x == "" { break }
+            let at = strings.index(x, ":")
+            if at > 0 && strings.toLower(x[..at]) == "sec-websocket-accept" && strings.trimSpace(x[at + 1..]) == want { right = true }
+        }
+        if !right { fail "not the face" }
+        self.conn.setDeadline(time.time{})?
+    }
+
+    // One line, or the first so many bytes of it.
+    fn line(self, most: int) -> str! {
+        let mut b: [byte] = []
+        while len(b) < most {
+            let c, err = self.file.readByte()
+            if err == io.EOF { break }
+            if err != nil { fail err }
+            push(b, c)
+            if c == 10 { break }
+        }
+        str(b)
+    }
+
+    fn close(self) { self.conn.close() catch { } }
+
+    fn frame(self, kind: int, data: [byte]) -> ! {
+        let n = len(data)
+        if n > 65535 { fail "too long for the phone" }
+        let m = face_random(4)
+        let mut b: [byte] = if n < 126 { [byte(0x80 | kind), byte(0x80 | n)] } else { [byte(0x80 | kind), 0xFE, byte(n >> 8), byte(n & 255)] }
+        for x in m { push(b, x) }
+        for i, x in data { push(b, x ^ m[i & 3]) }
+        self.lock.lock()
+        face_locked(self.lock, fn() -> ! {
+            self.conn.setWriteDeadline(time.now().add(face_seconds(self.wait)))?
+            self.conn.write(b)?
+        })?
+    }
+
+    fn send(self, message: str) -> ! { self.frame(1, bytes(message))? }
+
+    // The next message. An error when the phone is gone.
+    fn read(self) -> &json.Value! {
+        while true {
+            let h = self.all(2)?
+            let mut n = int(h[1]) & 127
+            if n == 126 { n = int(binary.bigEndian.uint16(self.all(2)?)) }
+            else if n == 127 { n = int(binary.bigEndian.uint64(self.all(8)?)) }
+            if n < 0 || n > 1 << 20 { fail "too long" }
+            let data = self.all(n)?
+            match int(h[0]) & 15 {
+                8 => { fail "closed" },
+                9 => self.frame(10, data)?,
+                1 => { return json.parse(str(data))? },
+                2 => face_sense(data),
+                _ => { },
+            }
+        }
+        nil
+    }
+
+    fn all(self, n: int) -> [byte]! {
+        let b = dll.bytes(n)
+        self.conn.setReadDeadline(time.now().add(face_seconds(self.wait)))?
+        io.readFull(self.file, b)?
+        b
+    }
+}
+
+fn face_bit(on: bool) -> int { if on { 1 } else { 0 } }
+
+// Does f and lets go of the lock, also when f fails.
+fn face_locked(lock: &sync.Mutex, f: fn() -> !) -> ! {
+    f() catch e {
+        lock.unlock()
+        fail e
+    }
+    lock.unlock()
+}
+
+struct FaceAhead { lock: &sync.Mutex, known: bool, by: float }
+let face_ahead = &FaceAhead{lock: &sync.Mutex{}, known: false, by: 0.0}     // how much later than on the clock of the phone it is here, at the least
+
+// A picture or sound of the phone.
+fn face_sense(data: [byte]) {
+    if len(data) < 11 { return }
+    let sent = float(int(binary.bigEndian.uint64(data[1..9]))) / 1000.0
+    let a = face_ahead
+    a.lock.lock()
+    let by = now() - sent
+    a.by = if !a.known || abs(by - a.by) > 30.0 { by } else { min(a.by + 0.00001, by) }
+    a.known = true
+    let t = sent + a.by
+    a.lock.unlock()
+    task.try(fn() {
+        match int(data[0]) {
+            1 => face_picture(t, int(data[9]) & 3, data[10..]),
+            2 => face_sound(t, data[9..]),
+            3 => face_film(int(data[9]) & 3, data[10..]),
+            _ => { },
+        }
+    }) catch e { print("face:", e) }
+}
+
+// ---------- pairing ----------
+
+// nil: not paired.
+fn face_paired() -> &json.Value {
+    let text = read_file(home(FACE_FILE)) catch { return nil }
+    let p = json.parse(text) catch { return nil }
+    if p.kind() == "object" { p } else { nil }
+}
+
+fn face_pair(host: str, code: str, port: int) -> bool! {
+    let c = net.dialTimeout("tcp", net.joinHostPort(host, "{port}"), face_seconds(5.0))?
+    let all, err = face_ask_pair(c, host, code)
+    c.close() catch { }
+    if err != nil { fail err }
+    let at = strings.index(all, "\r\n\r\n")
+    if at < 0 || !strings.contains(strings.split(all, "\r\n")[0] + " ", " 200 ") { return false }
+    write_file(home(FACE_FILE), "\{\"host\": {face_quote(host)}, \"port\": {port}, \"token\": {face_quote(all[at + 4..])}\}")?
+    true
+}
+fn face_ask_pair(c: net.Conn, host: str, code: str) -> str! {
+    c.setDeadline(time.now().add(face_seconds(10.0)))?
+    c.write(bytes("GET /pair HTTP/1.1\r\nHost: {host}\r\nX-Code: {code}\r\n\r\n"))?
+    str(io.readAll(io.limitReader(c, 65536))?)
+}
+
+// ---------- the connection that stays ----------
+
+struct FaceNow { lock: &sync.Mutex, link: &FaceLink, last: str, want: str, running: bool }     // the open connection, the last state, the last wish for camera and microphone; one task only
+let face_now = &FaceNow{lock: &sync.Mutex{}, link: nil, last: "", want: "", running: false}
+
+impl FaceNow {
+    fn open(mut self) -> &FaceLink {       // mut: self is not a copy then
+        self.lock.lock()
+        let c = self.link
+        self.lock.unlock()
+        c
+    }
+    fn put(mut self, c: &FaceLink) -> [str] {       // gives what the phone must hear again
+        self.lock.lock()
+        self.link = c
+        let again = [self.want, self.last]
+        self.lock.unlock()
+        again
+    }
+}
+
+// Keeps the connection. After a break the phone hears the last state again.
+fn face_stay() {
+    while true {
+        let p = face_paired()
+        if p != nil { face_talk(p) catch { } }      // switched off, out of reach or not paired any more: again in a moment
+        let c = face_now.open()
+        if c != nil {
+            c.close()
+            face_now.put(nil)
+        }
+        face_has.camera = false
+        face_has.mic = false
+        face_has.known = false
+        sleep(2.0)
+        if p != nil && p.at("host").str() == "127.0.0.1" && p.at("port").int() == FACE_PORT { face_cable(FACE_PORT) }      // another port is a test
+    }
+}
+fn face_talk(p: &json.Value) -> ! {
+    let c = face_reach(p, true, false)?
+    for m in face_now.put(c) { if m != "" { c.send(m)? } }
+    while true {
+        let m = c.read()?
+        if m.has("seen") { task.try(fn() { face_watched(m.at("seen")) }) catch e { print("face:", e) } }
+        else if m.has("senses") {
+            face_has.camera = m.at("senses").at("camera").bool()
+            face_has.mic = m.at("senses").at("mic").bool()
+            face_has.known = true
+        } else { task.try(fn() { face_heard(m) }) catch e { print("face:", e) } }
+    }
+}
+
+// Starts a program and gives what it writes, whatever its code is. An error when it does not start or takes too long.
+let mut face_run = fn(seconds: float, program: str, words: [str]) -> str! {
+    let mut c = exec.command(program, words...)
+    hide(mut c)
+    c.waitDelay = face_seconds(2.0)         // the server that adb leaves behind keeps the pipe open
+    let late = task.newFlag()
+    let timer = time.afterFunc(face_seconds(seconds), fn() {
+        late.set()
+        if c.process != nil { c.process.kill() catch { } }
+    })
+    let out, err = c.output()
+    timer.stop()
+    if late.isSet() || c.processState == nil { fail "{program}: {err}" }
+    str(out)
+}
+
+let FACE_TAILSCALE = `C:\Program Files\Tailscale\tailscale.exe`
+let FACE_NAME = regex.new("(?i)redmi|" + FACE_MODEL)
+
+// The address of the desk phone in Tailscale, or "": the way in when the cable is out or stuck.
+fn face_wifi() -> str {
+    let peers = json.parse(face_run(10.0, FACE_TAILSCALE, ["status", "--json"]) catch { return "" }) catch { return "" }
+    for k in peers.at("Peer").keys() {
+        let x = peers.at("Peer").at(k)
+        if x.at("Online").bool() && x.at("OS").str() == "android" && FACE_NAME.has(x.at("HostName").str() + x.at("DNSName").str()) && x.at("TailscaleIPs").at(0).str() != "" { return x.at("TailscaleIPs").at(0).str() }
+    }
+    ""
+}
+
+// The cable first, then Wi-Fi. The same key works on both.
+fn face_reach(p: &json.Value, stay: bool, film: bool) -> &FaceLink! {
+    let host = p.at("host").str()
+    let port = p.at("port").int()
+    let token = p.at("token").str()
+    let c, err = face_connect(host, port, token, stay, film)
+    if err == nil { return c }
+    let at: str = if host == "127.0.0.1" && port == FACE_PORT { face_wifi() } else { "" }
+    if at == "" { fail err }
+    let w = face_connect(at, FACE_PORT, token, stay, film)?
+    print("face: connected without the cable")
+    w
+}
+
+// Windows sees a Xiaomi phone on USB.
+let mut face_plugged = face_plugged_real
+fn face_plugged_real() -> bool {
+    let c = dll.of("cfgmgr32.dll")
+    let n = dll.bytes(4)
+    let how = 0x101                         // the USB devices that are here now
+    if c.call("CM_Get_Device_ID_List_SizeW", n, "USB", how) != 0 { return false }
+    let b = dll.bytes(2 * dll.get32(n, 0) + 2)
+    if c.call("CM_Get_Device_ID_ListW", "USB", b, dll.get32(n, 0) + 1, how) != 0 { return false }
+    strings.contains(strings.toUpper(strings.replaceAll(str(b), "\0", "")), "VID_2717")
+}
+
+struct FaceCable { asked: bool, bad: int, tries: int }
+let mut face_usb = &FaceCable{asked: false, bad: 0, tries: 0}
+let mut face_adb = fn() -> str { exec.lookPath("adb") catch { "" } }
+let FACE_ROW = regex.new(`^\S+\s+(?:device|unauthorized|offline|recovery|sideload|no permissions|authorizing|connecting)\b`)
+
+// Paired through the USB cable: that road is gone each time the cable was out. When the phone is back, open the road again and put the face on its screen.
+fn face_cable(port: int) { face_cable_try(port) catch { } }
+fn face_cable_try(port: int) -> ! {
+    let u = face_usb
+    let adb = face_adb()
+    let mut rows: [str] = []
+    if adb != "" { for x in strings.split(face_run(15.0, adb, ["devices", "-l"])?, "\n") { if FACE_ROW.has(x) { push(rows, x) } } }
+    let mut ask = false
+    let mut lost = adb != ""
+    for x in rows {
+        let what = strings.fields(x)[1]
+        ask = ask || what == "unauthorized"
+        lost = lost && what == "offline"
+    }
+    if ask && !u.asked { print("face: the phone asks to allow USB debugging: tick 'always allow' there") }
+    u.asked = ask
+    if lost && face_plugged() { u.bad += 1 } else {     // for a moment that is normal, right after plugging in
+        u.bad = 0
+        u.tries = 0
+    }
+    // adb now and then loses a phone while it is plugged in, or leaves it "offline", and never looks again (seen on 2026-12-26 and 27). Only when no other phone works on it.
+    // Three times: when that does not help the phone itself hangs, and only pulling the cable out and in does.
+    if u.bad >= 4 && u.tries < 3 {
+        u.bad = 0
+        u.tries += 1
+        let what: str = if u.tries < 3 { "face: adb lost the phone, starting it again" } else { "face: the USB side of the phone hangs: pull the cable out and in, or turn Tailscale on there" }
+        print(what)
+        face_run(15.0, adb, ["kill-server"])?
+        return
+    }
+    for x in rows {
+        let me = strings.fields(x)[0]
+        if !strings.contains(x + " ", "model:{FACE_MODEL} ") || strings.fields(x)[1] != "device" { continue }
+        let there = strings.contains(face_run(15.0, adb, ["forward", "--list"])?, "{me} tcp:{port} tcp:{FACE_PORT}")
+        if there {
+            let runs = face_run(15.0, adb, ["-s", me, "shell", "pidof", "be.nova.face"])?
+            if strings.trimSpace(runs) != "" { continue }       // only the app is slow
+        }
+        face_run(15.0, adb, ["-s", me, "forward", "tcp:{port}", "tcp:{FACE_PORT}"])?
+        face_run(15.0, adb, ["-s", me, "shell", "input keyevent KEYCODE_WAKEUP; am start -n be.nova.face/.MainActivity"])?
+        print("face: the phone is back on the cable")
+    }
+}
+
+// ---------- what the rest of Nova uses ----------
+
+// Connects, when a phone is paired. Everything that is shown does this too.
+fn face_start() {
+    if face_paired() == nil { return }
+    face_now.lock.lock()
+    let first = !face_now.running
+    face_now.running = true
+    face_now.lock.unlock()
+    if first { task.start(face_stay) }
+}
+
+fn face_send(m: str) {
+    let c = face_now.open()
+    if c == nil { return }
+    c.send(m) catch e {
+        if len(m) > 65535 { print("face:", e) } else { c.close() }
+    }
+}
+
+// The motorised stand under the phone (stand\stand.py nova) hears the same states and the same place of the user as the phone. It may be off: then nobody hears it.
+let FACE_STAND = "127.0.0.1:18772"
+let mut face_stand = fn(line: str) {
+    if env("NOVA_DATA") != "" { return }        // a test must not move the real one
+    let c = net.dial("udp", FACE_STAND) catch { return }
+    c.write(bytes(line)) catch { }
+    c.close() catch { }
+}
+
+// more: id (comes back with the answer), seconds (how long), then (the state after one that goes away by itself), bpm (music). nil: nothing more.
+fn face_show(state: str, text: str, more: &json.Value) {
+    if !contains(FACE_STATES, state) { print("face: there is no state", state); return }
+    if face_paired() == nil { return }
+    let m = json.object().set("state", state).set("text", text)
+    for k in more.keys() { m.set(k, more.at(k)) }
+    if face_follow.calm == "gaming" { m.set("mode", "gaming") }      // listening, thinking and the others look tough too
+    let line = face_json(m)
+    face_now.lock.lock()
+    if !contains(["waking", "done", "unclear", "error", "happy", "notify"], state) { face_now.last = line }
+    else if state != "notify" { face_now.last = "\{\"state\": {face_quote(if_empty(more.at("then").str(), "idle"))}\}" }
+    face_now.lock.unlock()
+    face_start()
+    face_send(line)
+    face_stand(line)
+}
+
+// How loud the voice is right now, 0 to 1, about 20 times a second: the mouth follows.
+fn face_level(v: float) { face_send("\{\"level\": {face_num(v, 2)}\}") }
+
+fn face_ready() -> bool { face_now.open() != nil }
+
+// What the phone may use now. It shows an icon for each, and the user can switch them off there: face_has tells what is really on.
+fn face_senses(camera: bool, mic: bool) {
+    let m = "\{\"senses\": \{\"camera\": {camera}, \"mic\": {mic}\}\}"
+    if face_paired() == nil { return }
+    face_now.lock.lock()
+    let same = m == face_now.want
+    face_now.want = m
+    face_now.lock.unlock()
+    if same { return }
+    face_start()
+    face_send(m)
+}
+
+// Where the face of the user is, seen from the screen: x -1 left to 1 right, y -1 up to 1 down, near 0 to 1, tilt degrees that the head leans, clockwise. The head of the body can follow the same numbers later.
+fn face_look(x: float, y: float, near: float, tilt: float) {
+    let line = "\{\"look\": [{face_num(x, 3)}, {face_num(y, 3)}, {face_num(near, 3)}, {face_num(tilt, 1)}]\}"
+    face_send(line)
+    face_stand(line)
+}
+fn face_look_away() { face_send(`{"look": null}`) }      // out of sight
+
+// The little phone in Nova's hand (reel.ratel): page = {"url", "js"}, swipe = true, laugh = seconds. It is in view while the state is "scrolling".
+fn face_reel(m: &json.Value) { face_send(face_json(m)) }
+
+// The loudspeaker of the phone: write() takes about as long as the sound. An error when the phone is gone.
+let FACE_LEAD = 0.3     // seconds that are sent ahead: a hiccup of the network is not heard
+struct FaceVoice { rate: int, link: &FaceLink, end: float, cut: bool }
+fn face_voice(rate: int) -> &FaceVoice! {
+    let v = &FaceVoice{rate: rate, link: face_now.open(), end: 0.0, cut: false}
+    v.send(1, bytes("\{\"voice\": {rate}\}"))?
+    v
+}
+impl FaceVoice {
+    fn send(self, kind: int, b: [byte]) -> ! {
+        if self.link == nil || self.link != face_now.open() { fail "the phone is gone" }
+        self.link.frame(kind, b)?
+    }
+    fn write(mut self, a: [i16]) -> ! {
+        let b = dll.bytes(2 * len(a))
+        for i, x in a { dll.put16(b, 2 * i, int(x)) }
+        self.end = max(self.end, now()) + float(len(a)) / float(self.rate)
+        self.send(2, b)?
+        sleep(max(0.0, self.end - now() - FACE_LEAD))
+    }
+    fn abort(mut self) -> ! {
+        self.cut = true
+        self.send(1, bytes(`{"hush": true}`))?
+    }
+    fn close(self) -> ! {       // at the end, not after an error
+        if self.cut { return }
+        sleep(max(0.0, self.end - now()) + 0.1)
+        self.send(1, bytes(`{"voice": 0}`))?
+    }
+}
+
+// ---------- what the face shows ----------
+
+let FACE_FAILED = regex.new(`(?i)niet gelukt|ging iets mis|duurde te lang|lukt(?:e)? niet|niet (?:bereik|vinden|vond)|^ik vond .* niet`)
+let FACE_UNCLEAR = regex.new(`(?i)(?:begrijp|begreep|versta|verstond|snap) (?:ik )?(?:je |het |dat |dit )*niet|wat (?:bedoel je|je bedoelt)|te kort, zeg het`)
+let mut face_out = face_show        // a test looks here
+
+// From what Nova does: the status box, the voice, sleep. Called from several tasks.
+struct Follow {
+    calm: str,          // when nothing happens: idle, gaming, sleeping or scrolling
+    glad: bool,         // the user greeted or thanked
+    lock: &sync.Mutex,
+    under: str,         // the state below the voice, and its text
+    text: str,
+    open: bool,         // a question waits for an answer
+    talking: bool,
+    end: str,           // what is shown for a moment after talking, or ""
+    why: str,
+    boxed: bool,
+}
+fn new_follow() -> &Follow { &Follow{calm: "idle", glad: false, lock: &sync.Mutex{}, under: "idle", text: "", open: false, talking: false, end: "", why: "", boxed: false} }
+let mut face_follow = new_follow()
+
+fn face_then(state: str) -> &json.Value { json.object().set("then", state) }
+
+impl Follow {
+    // The status box of the PC changed: listen, think, act, done or error. "hide" = it is gone.
+    fn box(mut self, state: str, text: str) {
+        self.lock.lock()
+        self.boxes(state, text)
+        self.lock.unlock()
+    }
+    fn boxes(mut self, state: str, text: str) {
+        if self.open && (state == "listen" || state == "error") { return }     // the buttons stay
+        let mut under = ""
+        match state {
+            "listen" => { under = "listening" },
+            "think" => { under = "thinking" },
+            "act" => { under = "busy" },
+            "done" | "error" | "hide" => { },
+            _ => { print("face: there is no box", state); return },
+        }
+        self.open = false
+        self.boxed = state == "done"
+        self.under = if_empty(under, self.calm)
+        self.text = if under == "" || strings.hasPrefix(text, "Ik luister") { "" } else { text }
+        if state == "error" { face_out("unclear", text, face_then(self.calm)) }
+        else if !self.talking {
+            if state == "done" { face_out("done", "", face_then(self.calm)) } else { face_out(self.under, self.text, nil) }
+        }
+    }
+    fn ask(mut self, text: str, id: str) {
+        self.lock.lock()
+        self.open = true
+        face_out("asking", text, json.object().set("id", id))
+        self.lock.unlock()
+    }
+    fn answered(mut self) {
+        self.lock.lock()
+        if self.open { self.boxes("think", "") }
+        self.lock.unlock()
+    }
+    fn speak(mut self, text: str) {
+        self.lock.lock()
+        self.end = ""
+        self.why = ""
+        if FACE_FAILED.has(text) {
+            self.end = "error"
+            if len(chars(text)) < 90 { self.why = text }
+        } else if FACE_UNCLEAR.has(text) { self.end = "unclear" }
+        else if self.glad { self.end = "happy" }
+        else if self.boxed && !strings.hasSuffix(strings.trimSpace(text), "?") { self.end = "done" }
+        self.boxed = false
+        self.glad = false
+        self.talking = true
+        if !self.open { face_out("talking", "", nil) }
+        self.lock.unlock()
+    }
+    fn spoken(mut self) {
+        self.lock.lock()
+        let was = self.talking
+        self.talking = false
+        if was && !self.open {
+            if self.end != "" { face_out(self.end, self.why, face_then(self.under)) } else { face_out(self.under, self.text, nil) }
+        }
+        self.lock.unlock()
+    }
+    // What it looks like when nothing happens: idle, gaming, scrolling or sleeping.
+    fn rest(mut self, calm: str) {
+        self.lock.lock()
+        let woke = self.calm == "sleeping" && calm != "sleeping"
+        self.calm = calm
+        self.under = calm
+        self.text = ""
+        self.open = false
+        if !self.talking || calm == "sleeping" {
+            if woke { face_out("waking", "", face_then(calm)) } else { face_out(calm, "", nil) }
+        }
+        self.lock.unlock()
+    }
+}
+
+// ---------- by hand ----------
+
+fn face_main(words: [str]) -> ! {
+    if len(words) == 3 && words[0] == "pair" {
+        let ok = face_pair(words[1], words[2], FACE_PORT)?
+        let say: str = if ok { "Gekoppeld." } else { "Dat is niet de juiste code, of hij is verlopen. Maak een nieuwe op de telefoon." }
+        print(say)
+        return
+    }
+    if len(words) == 0 || !contains(FACE_STATES, words[0]) {
+        print("nova face pair <adres> <code>, or nova face <state> <text>. States:", strings.join(FACE_STATES, " "))
+        return
+    }
+    let p = face_paired()
+    if p == nil { fail "Nog niet gekoppeld: nova face pair <adres> <code>" }
+    let s = face_connect(p.at("host").str(), p.at("port").int(), p.at("token").str(), false, false) catch e {
+        if "{e}" == FACE_REFUSED { fail "De telefoon weigert deze pc. Koppel opnieuw." }
+        fail "De telefoon is niet bereikbaar. Staat de app open, en Tailscale aan?"
+    }
+    s.send(face_json(json.object().set("state", words[0]).set("text", strings.join(words[1..], " "))))?
+    s.frame(8, [])?
+    s.close()
+}
+
+// ---------- tests ----------
+
+test "face: the stand hears where the user is" {
+    let real = face_stand
+    let mut heard: [str] = []
+    face_stand = fn(line: str) { push(heard, line) }
+    face_look(-0.5, 0.25, 0.2, 3.0)
+    face_stand = real
+    assert equal(heard, [`{"look": [-0.5, 0.25, 0.2, 3.0]}`]) || equal(heard, [`{"look": [-0.500, 0.250, 0.200, 3.0]}`])
+}
+
+test "face: what it shows" {
+    let mut out: [str] = []
+    let real = face_out
+    face_out = fn(state: str, text: str, more: &json.Value) { push(out, strings.join(strings.fields(state + " " + text + " " + more.at("then").str()), " ")) }
+    let did = fn(want: [str]) {
+        assert equal(out, want)
+        out = []
+    }
+    let f = new_follow()
+    f.box("listen", "Ik luister…")
+    f.box("think", "open spotify")
+    f.box("act", "Spotify openen")
+    did(["listening", "thinking open spotify", "busy Spotify openen"])
+    f.speak("Momentje.")
+    f.box("act", "Klikken")
+    f.spoken()
+    did(["talking", "busy Klikken"])                        // in between it says something: back to work
+    f.box("done", "Klaar.")
+    f.speak("Spotify staat open.")
+    f.spoken()
+    did(["done idle", "talking", "done idle"])
+    f.box("done", "x")
+    f.speak("Welke bedoel je?")
+    f.spoken()
+    did(["done idle", "talking", "idle"])                   // a question is not a job done
+    f.box("done", "x")
+    f.speak("Dat is niet gelukt.")
+    f.spoken()
+    did(["done idle", "talking", "error Dat is niet gelukt. idle"])
+    f.box("done", "x")
+    f.speak("Ik weet niet goed wat je bedoelt.")
+    f.spoken()
+    did(["done idle", "talking", "unclear idle"])
+    f.glad = true
+    f.box("done", "x")
+    f.speak("Graag gedaan.")
+    f.spoken()
+    did(["done idle", "talking", "happy idle"])
+    f.box("listen", "Mag ik?")
+    f.ask("Mag ik?", "1")
+    f.speak("Mag ik?")
+    f.box("listen", "Ja of nee?")
+    f.spoken()
+    f.box("error", "stem")
+    did(["listening Mag ik?", "asking Mag ik?"])            // the buttons stay until there is an answer
+    f.answered()
+    f.answered()
+    did(["thinking"])
+    f.box("error", "Ik herken je stem niet")
+    did(["unclear Ik herken je stem niet idle"])
+    f.rest("gaming")
+    f.box("listen", "")
+    f.box("hide", "")
+    did(["gaming", "listening", "gaming"])
+    f.rest("sleeping")
+    f.rest("idle")
+    did(["sleeping", "waking idle"])
+    face_out = real
+}
+
+// The road comes back with the phone, once, and only for the right one.
+test "face: the cable" {
+    face_plugged_real()
+    let real_run = face_run
+    let real_adb = face_adb
+    let mut out: [str] = []
+    let mut road = ""
+    let mut alive = "1"
+    let mut lost = ""
+    face_adb = fn() -> str { "adb" }
+    face_run = fn(seconds: float, program: str, words: [str]) -> str! {
+        push(out, strings.join(words, " "))
+        if words[0] == "devices" { return if_empty(lost, "List\nR9 device model:23053RN02Y device:heat\nX1 device model:CPH2719 device:x\n") }
+        if words[len(words) - 1] == "--list" { return road }
+        if contains(words, "pidof") { alive } else { "" }
+    }
+    let has = fn(x: str) -> bool { strings.contains(strings.join(out, "\n"), x) }
+    let go = fn(n: int) -> int {
+        out = []
+        for i in 0..n { face_cable(FACE_PORT) }
+        strings.count(strings.join(out, "\n"), "kill-server")
+    }
+    face_usb = &FaceCable{asked: false, bad: 0, tries: 0}
+    go(1)
+    assert has("R9 forward") && has("am start") && !has("X1")
+    road = "R9 tcp:18771 tcp:18771\n"
+    go(1)
+    assert !has("am start")                                 // still there: leave it alone
+    alive = ""
+    go(1)
+    assert has("am start")                                  // the app was closed
+    lost = "List\n"
+    face_plugged = fn() -> bool { false }
+    assert go(9) == 0                                       // really unplugged
+    face_plugged = fn() -> bool { true }
+    assert go(3) == 0 && go(1) == 1 && go(3) == 0           // stuck, not just slow; then it gets the time to start
+    assert go(40) == 2 && go(40) == 0                       // three times at most, until the cable was out
+    face_plugged = fn() -> bool { false }
+    go(1)
+    face_plugged = fn() -> bool { true }
+    assert go(4) == 1
+    lost = "List\nR9 offline usb:1\n"
+    face_usb = &FaceCable{asked: false, bad: 0, tries: 0}
+    assert go(4) == 1
+    lost = "List\nR9 offline usb:1\nX1 device model:CPH2719\n"
+    face_usb = &FaceCable{asked: false, bad: 0, tries: 0}
+    assert go(9) == 0                                       // another phone is at work: do not disturb it
+    face_run = real_run
+    face_adb = real_adb
+    face_plugged = face_plugged_real
+}
+
+test "face: the way without the cable" {
+    let real = face_run
+    let peer = fn(change: str, to: any) -> &json.Value {
+        let p = json.parse(`{"Online": true, "OS": "android", "HostName": "Redmi 12", "DNSName": "redmi-12.x.ts.net.", "TailscaleIPs": ["100.64.0.9"]}`) catch { nil }
+        p.set(change, to)
+    }
+    let at = fn(ps: [&json.Value]) -> str {
+        let all = json.object()
+        for i, p in ps { all.set("{i}", p) }
+        face_run = fn(seconds: float, program: str, words: [str]) -> str! { json.object().set("Peer", all).text() }
+        face_wifi()
+    }
+    assert at([peer("HostName", "S25").set("DNSName", "s25.x"), peer("x", 1)]) == "100.64.0.9"
+    assert at([peer("HostName", "localhost").set("DNSName", "23053rn02y.x")]) != ""
+    assert at([peer("Online", false)]) == "" && at([peer("OS", "windows")]) == "" && at([]) == ""
+    face_run = real
+}
+
+test "face: JSON as Python" {
+    assert face_quote("é\"\\\n😀" + str([byte(127), 1])) == `"\u00e9\"\\\n\ud83d\ude00\u007f\u0001"`
+    assert face_num(1.0, 2) == "1.0" && face_num(-0.51234, 3) == "-0.512" && face_num(9.96, 1) == "10.0" && face_num(0.125, 2) == "0.12"
+    assert face_json(json.object().set("page", json.object().set("js", "a").set("url", "b"))) == `{"page": {"url": "b", "js": "a"}}`
+}
+
+// The real server of the phone (Link.java), on this PC. Needs java; without it this test does nothing.
+struct FaceCheck { put: io.WriteCloser, get: &bufio.Reader }
+impl FaceCheck {
+    fn ask(self, x: str) -> str {
+        if x != "" { self.put.write(bytes(x + "\n")) catch { } }
+        strings.trimSpace(self.get.readString(10) catch { "" })
+    }
+}
+fn face_until(ok: fn() -> bool) -> bool {
+    let end = now() + 5.0
+    while !ok() && now() < end { sleep(0.02) }
+    ok()
+}
+
+test "face: the server of the phone" {
+    let javac = exec.lookPath("javac") catch { return }
+    let dir = os.mkdirTemp("", "nova-face")?
+    let was = os.getenv("NOVA_DATA")
+    os.setenv("NOVA_DATA", dir)?
+    let src = env("USERPROFILE") + `\nova\data\face\`
+    run(javac, "-encoding", "UTF-8", "-d", dir, src + `app\java\be\nova\face\Face.java`, src + `app\java\be\nova\face\Mood.java`, src + `app\java\be\nova\face\Link.java`, src + `test\Check.java`)?
+    let mut c = exec.command("java", "-cp", dir, "be.nova.face.Check")
+    hide(mut c)
+    let j = FaceCheck{put: c.stdinPipe()?, get: bufio.newReader(c.stdoutPipe()?)}
+    c.start()?
+    assert j.ask("") == "face ok"
+    let port = parse_int(j.ask(""))?
+    face_show("busy", "", nil)
+    assert !face_now.running                                                // not paired: nothing happens
+    let bad = fn(code: str) -> str {
+        let n = parse_int(strings.trimLeft(code, "0")) catch { 0 }
+        "{(n + 1) % 1000000 + 1000000}"[1..]
+    }
+    let mut code = j.ask("pair")
+    let pair = fn(code: str) -> bool { face_pair("127.0.0.1", code, port) catch { false } }
+    assert !pair(bad(code)) && face_paired() == nil
+    assert pair(code) && !pair(code)
+    code = j.ask("pair")
+    for i in 0..5 { assert !pair(bad(code)) }
+    assert !pair(code)                             // too many guesses
+    let token = face_paired().at("token").str()
+    assert len(token) == 43
+    for t in ["", "x", token[..42]] {
+        let s, err = face_connect("127.0.0.1", port, t, false, false)
+        assert "{err}" == FACE_REFUSED
+    }
+    let got = task.newQueue([""])
+    got.clear()
+    face_heard = fn(m: &json.Value) { got.put(m.text()) }
+    face_show("asking", "Mag ik dit? é" + strings.repeat("x", 150), json.object().set("id", "7"))
+    assert j.ask("wait") == "stays true"
+    let m = json.parse(j.ask("wait"))?
+    assert m.at("state").str() == "asking" && strings.hasPrefix(m.at("text").str(), "Mag ik dit? é") && m.at("id").str() == "7"
+    j.ask("say")
+    assert got.wait(3.0)? == `{"answer":"yes","id":"7"}`
+    assert face_until(face_ready)
+    face_level(0.5)
+    assert j.ask("wait") == `{"level": 0.5}`
+    face_senses(true, true)
+    assert j.ask("wait") == `{"senses": {"camera": true, "mic": true}}`
+    face_senses(true, true)
+    face_look(-0.51234, 0.1, 0.2, 9.96)
+    assert j.ask("wait") == `{"look": [-0.512, 0.1, 0.2, 10.0]}`
+    face_look_away()
+    assert j.ask("wait") == `{"look": null}`
+    let mut pics = 0
+    let mut sounds = 0
+    face_picture = fn(t: float, turns: int, b: [byte]) { if turns == 3 && len(b) == 100000 && b[0] == 5 && abs(t - now()) < 3.0 { pics += 1 } }      // longer than 65535 too
+    face_sound = fn(t: float, b: [byte]) { if len(b) == 2560 && b[0] == 7 { sounds += 1 } }
+    j.ask("sense")
+    assert face_until(fn() -> bool { pics == 1 && sounds == 1 && face_has.mic })
+    assert !face_has.camera && face_has.known
+    let still: [i16] = []
+    let mut block = still
+    for i in 0..2205 { push(block, 0) }
+    let t0 = now()
+    let v = face_voice(22050)?
+    v.write(block)?
+    v.write(block)?
+    v.close()?
+    assert now() - t0 > 0.25 && now() - t0 < 0.8
+    for want in [`{"voice": 22050}`, "sound 4410", "sound 4410", `{"voice": 0}`] { assert j.ask("wait") == want }
+    let w = face_voice(22050)?
+    w.abort()?
+    w.close()?
+    for want in [`{"voice": 22050}`, `{"hush": true}`] { assert j.ask("wait") == want }
+    face_main(["done"])?                                                    // by hand, beside the fixed connection
+    assert j.ask("wait") == `{"state": "done", "text": ""}`
+    let mut clips = 0
+    face_film = fn(turns: int, b: [byte]) { if turns == 2 && len(b) == 70000 { clips += 1 } }
+    let s = face_connect("127.0.0.1", port, token, false, true)?            // the webcam: only its own pictures, and only there
+    assert j.ask("wait") == "films true"
+    j.ask("film")
+    task.start(fn() { s.read() catch { } })
+    assert face_until(fn() -> bool { clips == 1 })
+    s.close()
+    assert j.ask("wait") == "films false" && pics == 1
+    let u = face_connect("127.0.0.1", port, token, false, false)?
+    u.conn.write([byte(129), 5, 104, 101, 108, 108, 111])?                                   // a frame without a mask: thrown out
+    let none, err = u.read()
+    assert err != nil
+    u.close()
+    face_now.open().close()
+    assert j.ask("wait") == "stays false" && j.ask("wait") == "stays true" && strings.contains(j.ask("wait"), "senses")
+    assert strings.contains(j.ask("wait"), "asking")                        // comes back by itself with the last state
+    os.remove(home(FACE_FILE))?                                             // the task that stays finds nothing any more
+    c.process.kill() catch { }
+    c.wait() catch { }
+    os.setenv("NOVA_DATA", was)?
+    os.removeAll(dir) catch { }
+}

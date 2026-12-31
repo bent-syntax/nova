@@ -1,0 +1,6 @@
+use "./risk.ratel"
+// STUB. Group "rules" replaces this. shell_classify: "ok", "go", "confirm" or "deny", and why. shell_run: "ok", "error", "timeout", "confirm" or "deny", and the output.
+struct Verdict { what: str, why: str }
+fn shell_warm() { }
+fn shell_classify(script: str) -> Verdict { Verdict{what: "deny", why: "stub"} }
+fn shell_run(script: str, timeout: float, approved: bool) -> Verdict { Verdict{what: "deny", why: "stub"} }

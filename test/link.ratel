@@ -1,0 +1,11 @@
+use "./log.ratel"
+use "./base.ratel"
+use "task"
+let LINK_NONE: [&Msg] = []
+// STUB. Group "talk" replaces this.
+let link_inbox = task.newQueue(LINK_NONE)
+fn link_start() { }
+fn link_done(m: &Msg, text: str, confirm: bool) { note("link {m.id}|{text}|{confirm}") }
+fn link_notify(text: str) -> bool { false }
+fn notify_send(text: str) { note("notify " + text) }                     // notify.py
+fn hermes_warm(prompt: str, model: str, seconds: float) -> str! { fail "stub" }

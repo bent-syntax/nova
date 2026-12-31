@@ -1,0 +1,635 @@
+// Window control for Nova: list and match windows, close them, move them between monitors, navigation by voice, and pausing programs for the false sleep.
+use "./base.ratel"
+use "dll"
+use "json"
+use "math"
+use "net/url"
+use "os"
+use "os/exec"
+use "path/filepath"
+use "regex"
+use "runtime"
+use "strings"
+use "sync"
+
+let PC_DPI = dll.of("shcore.dll").call("SetProcessDpiAwareness", 2)     // real pixels, otherwise moves land in the wrong place
+let PC_ALIAS = {"rekenmachine": "calculator", "kladblok": "notepad", "verkenner": "explorer", "bestandsverkenner": "explorer",
+                "instellingen": "settings", "taakbeheer": "task manager"}
+let PC_PRONOUNS = ["it", "dit", "dat", "het", "this", "that"]
+
+// Functions of user32 that do something go through this, so that a test can look at them and nothing happens.
+let mut back_fix: fn() -> ! = nil           // how the last fixed command is taken back, when it is about more than windows (back.ratel)
+fn back_keys(keys: [int], times: int) { back_fix = fn() -> ! { for i in 0..times { pc_key(keys) } } }
+let mut pc_act = fn(name: str, words: [int]) -> int {
+    let mut xs: [any] = []
+    for x in words { push(xs, x) }
+    dll.of("user32.dll").call(name, xs...)
+}
+// Opens a folder, file or address as a double click does (os.startfile).
+let mut pc_start = fn(target: str) -> ! {
+    runtime.lockOSThread()
+    let com = dll.i32(dll.of("ole32.dll").call("CoInitializeEx", nil, 6))       // some programs start through COM; APARTMENTTHREADED | DISABLE_OLE1DDE
+    let r = dll.of("shell32.dll").call("ShellExecuteW", nil, nil, target, nil, nil, 1)
+    if com >= 0 { dll.of("ole32.dll").call("CoUninitialize") }
+    runtime.unlockOSThread()
+    if r <= 32 { fail "cannot open this, error {r}" }
+}
+let mut pc_look = fn() -> [Win] { pc_real_windows() }
+
+// ---------- windows and monitors ----------
+let mut pc_found: [int] = []
+let mut pc_lock = sync.Mutex{}
+let PC_WINDOW = dll.callback(2, fn(p: [int]) -> int { pc_add(p[0]) })
+let PC_MONITOR = dll.callback(4, fn(p: [int]) -> int { pc_add(p[0]) })
+fn pc_add(h: int) -> int {
+    push(pc_found, h)
+    1
+}
+fn pc_all(monitors: bool) -> [int] {
+    pc_lock.lock()
+    pc_found = []
+    if monitors { dll.of("user32.dll").call("EnumDisplayMonitors", nil, nil, PC_MONITOR, 0) }
+    else { dll.of("user32.dll").call("EnumWindows", PC_WINDOW, 0) }
+    let out = pc_found
+    pc_found = []
+    pc_lock.unlock()
+    out
+}
+
+fn pc_rect(b: [byte], at: int) -> Area { Area{left: dll.get32(b, at), top: dll.get32(b, at + 4), right: dll.get32(b, at + 8), bottom: dll.get32(b, at + 12)} }
+
+// Work areas (without the task bar) by role: 1 laptop, 2 side, 3 main. Windows renumbers external DISPLAYn when one is plugged in again, so go by the primary flag.
+fn pc_monitors() -> {int: Area} {
+    let mut out: {int: Area} = {}
+    for h in pc_all(true) {
+        let b = dll.bytes(104)              // MONITORINFOEXW: size 0, monitor 4, work 20, flags 36, name 40 (32 characters)
+        dll.put32(b, 0, 104)
+        dll.of("user32.dll").call("GetMonitorInfoW", h, b)
+        out[pc_role(dll.text(b[40..]), dll.get32(b, 36))] = pc_rect(b, 20)
+    }
+    out
+}
+// DISPLAY1 is the built-in panel; the primary one is the main monitor.
+fn pc_role(name: str, flags: int) -> int {
+    let n = parse_int(regex.new(`\D`).sub(name, "")) catch { 0 }
+    if n == 1 { 1 } else if flags & 1 != 0 { 3 } else { 2 }
+}
+
+// The program of a process: small letters, without folder and .exe. "" when it cannot be asked.
+fn pc_exe(pid: int) -> str {
+    let k = dll.of("kernel32.dll")
+    let h = k.call("OpenProcess", 0x1000, false, pid)       // PROCESS_QUERY_LIMITED_INFORMATION
+    if h == 0 { return "" }
+    let b = dll.bytes(1040)
+    let n = dll.bytes(4)
+    dll.put32(n, 0, 520)
+    k.call("QueryFullProcessImageNameW", h, 0, b, n)
+    k.call("CloseHandle", h)
+    pc_bare(dll.text(b))
+}
+fn pc_bare(path: str) -> str {
+    if path == "" { return "" }
+    let f = filepath.base(path)
+    strings.toLower(strings.trimSuffix(f, filepath.ext(f)))
+}
+fn pc_pid(h: int) -> int {
+    let b = dll.bytes(4)
+    dll.of("user32.dll").call("GetWindowThreadProcessId", h, b)
+    dll.u32(dll.get32(b, 0))
+}
+
+// The windows of programs that he can see.
+fn pc_windows() -> [Win] { pc_look() }
+fn pc_real_windows() -> [Win] {
+    let u = dll.of("user32.dll")
+    let mut out: [Win] = []
+    for h in pc_all(false) {
+        if dll.i32(u.call("IsWindowVisible", h)) == 0 { continue }
+        let b = dll.bytes(512)
+        u.call("GetWindowTextW", h, b, 256)
+        let title = dll.text(b)
+        let cloaked = dll.bytes(4)
+        dll.of("dwmapi.dll").call("DwmGetWindowAttribute", h, 14, cloaked, 4)
+        if title == "" || dll.get32(cloaked, 0) != 0 || u.call("GetWindowLongW", h, -20) & 0x80 != 0 { continue }     // untitled, hidden UWP, tool window
+        let exe = pc_exe(pc_pid(h))
+        if !(exe == "explorer" && title == "Program Manager") { push(out, Win{h: h, title: title, exe: exe}) }        // the desktop itself: closing it opens the shutdown dialog
+    }
+    out
+}
+
+fn pc_score(q: str, w: Win) -> float {
+    let long = len(chars(q)) >= 3
+    if long && contains_text(w.exe, q) || q == w.exe || w.exe != "" && regex.new(`\b` + regex.quote(w.exe) + `\b`).has(q) { return 1.0 }
+    let title = strings.toLower(w.title)
+    if long && contains_text(title, q) { return 0.9 }       // below the program itself: "spotify" is not a browser tab about Spotify
+    let mut best = 0.0
+    if w.exe != "" { best = alike(q, w.exe) }
+    for x in strings.fields(title) { best = max(best, alike(q, x)) }
+    best
+}
+fn contains_text(s: str, part: str) -> bool { strings.contains(s, part) }
+
+// Windows of the program that fits a spoken name best: a part of the name first, then what sounds like it.
+fn pc_match(q: str) -> [Win] { pc_match_in(q, pc_windows()) }
+fn pc_match_in(spoken: str, ws: [Win]) -> [Win] {
+    let low = strings.toLower(strings.trimSpace(spoken))
+    let q = get(PC_ALIAS, low, low)
+    let mut out: [Win] = []
+    if contains(PC_PRONOUNS, q) { return out }              // "sluit het" must not close a random program
+    let mut best = 0.0
+    let mut exe = ""
+    let mut scores: [float] = []
+    for w in ws {
+        let s = pc_score(q, w)
+        push(scores, s)
+        if s > best {
+            best = s
+            exe = w.exe
+        }
+    }
+    if best < 0.75 { return out }
+    for i, w in ws { if scores[i] >= min(best, 0.9) && w.exe == exe { push(out, w) } }
+    out
+}
+
+// Asks the program to close, like the X button. True when there was one; still open afterwards means that it asks to save.
+fn pc_close(q: str) -> bool {
+    let ws = pc_match(q)
+    if len(ws) == 0 { return false }
+    for w in ws { pc_act("PostMessageW", [w.h, 0x10, 0, 0]) }           // WM_CLOSE
+    let end = now() + 2.0
+    while now() < end && len(filter(ws, fn(w: Win) -> bool { dll.i32(dll.of("user32.dll").call("IsWindow", w.h)) != 0 })) > 0 { sleep(0.05) }
+    if pc_throw_away(pc_windows(), ws[0].exe) { run_hidden(10.0, "taskkill", ["/IM", ws[0].exe + ".exe", "/F"]) catch { } }
+    true
+}
+// Nova's own plate for the slicer: nothing in it is worth a question about saving.
+fn pc_throw_away(ws: [Win], exe: str) -> bool {
+    let mut own = false
+    for w in ws {
+        if w.exe != exe { continue }
+        if contains_text(w.title, "nova_batch") { own = true }
+        else if w.title != "OrcaSlicer" { return false }
+    }
+    own
+}
+
+// ---------- the lock ----------
+
+// True while the lock screen is up: then a voice command could come from anyone.
+fn pc_locked() -> bool {
+    let u = dll.of("user32.dll")
+    let h = u.call("OpenInputDesktop", 0, false, 0x100)     // DESKTOP_SWITCHDESKTOP; fails on the secure desktop
+    if h != 0 { u.call("CloseDesktop", h) }
+    let front = pc_exe(pc_pid(u.call("GetForegroundWindow")))
+    h == 0 || front == "lockapp" || front == "logonui" || pc_session_locked()
+}
+// What Windows itself says: between the clock and the sign-in screen no window is in front.
+fn pc_session_locked() -> bool {
+    let p = dll.bytes(8)
+    let n = dll.bytes(4)
+    let wts = dll.of("wtsapi32.dll")
+    if dll.i32(wts.call("WTSQuerySessionInformationW", nil, -1, 25, p, n)) == 0 || dll.get64(p, 0) == 0 { return true }     // WTSSessionInfoEx; no answer counts as locked
+    let info = dll.peek(dll.get64(p, 0), 20)                // Level 0, SessionId 8, SessionState 12, SessionFlags 16: 1 is unlocked
+    wts.call("WTSFreeMemory", dll.get64(p, 0))
+    dll.get32(info, 16) != 1
+}
+// Clears the clock in front of the sign-in screen, with a key. Nothing happens when anything else is in front.
+fn pc_curtain() { if pc_exe(pc_pid(dll.of("user32.dll").call("GetForegroundWindow"))) == "lockapp" { pc_key([0x20]) } }
+
+// Moves the windows of a program to a screen (1 laptop, 2 side, 3 main), with the same size and still maximized.
+// In front of the other windows. Windows only allows that to who had the last key: an empty tap on Alt.
+fn pc_raise(h: int) {
+    if pc_act("GetForegroundWindow", []) == h { return }
+    pc_key([0x12])
+    pc_act("SetForegroundWindow", [h])
+}
+fn pc_move(q: str, display: int) -> bool {
+    let mons = pc_monitors()
+    if !has(mons, display) { return false }
+    let ws = pc_match(q)
+    let u = dll.of("user32.dll")
+    for w in ws {
+        let zoomed = dll.i32(u.call("IsZoomed", w.h)) != 0
+        if zoomed { pc_act("ShowWindow", [w.h, 9]) }        // SW_RESTORE
+        let b = dll.bytes(16)
+        u.call("GetWindowRect", w.h, b)
+        let to = pc_middle(pc_rect(b, 0), mons[display])
+        pc_act("SetWindowPos", [w.h, 0, to.left, to.top, to.right - to.left, to.bottom - to.top, 0x0004 | 0x0010])     // NOZORDER | NOACTIVATE
+        if zoomed { pc_act("ShowWindow", [w.h, 3]) }        // SW_MAXIMIZE
+    }
+    if len(ws) > 0 { pc_raise(ws[0].h) }
+    len(ws) > 0
+}
+// Python's //: always down, also below 0.
+fn pc_half(n: int) -> int { n >> 1 }
+fn pc_middle(r: Area, m: Area) -> Area {
+    let ww = min(r.right - r.left, m.right - m.left)
+    let wh = min(r.bottom - r.top, m.bottom - m.top)
+    let x = m.left + pc_half(m.right - m.left - ww)
+    let y = m.top + pc_half(m.bottom - m.top - wh)
+    Area{left: x, top: y, right: x + ww, bottom: y + wh}
+}
+
+// ---------- navigation ----------
+let PC_FOLDERS = {"downloads": "Downloads", "download": "Downloads", "documenten": "Documents", "documents": "Documents",
+                  "bureaublad": "Desktop", "desktop": "Desktop", "afbeeldingen": "Pictures", "foto's": "Pictures", "fotos": "Pictures",
+                  "pictures": "Pictures", "muziek": "Music", "music": "Music", "video's": "Videos", "videos": "Videos"}
+let PC_F11 = ["firefox", "chrome", "msedge", "brave", "opera", "vlc", "mpv"]
+
+// Opening one of these can run code.
+let PC_RUNS = [".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msi", ".msix", ".appx", ".appinstaller",
+               ".scr", ".cpl", ".msc", ".reg", ".lnk", ".url", ".pif", ".jar", ".py", ".pyw", ".pyc", ".pyz", ".pyzw", ".sh", ".chm", ".application", ".msp", ".diagcab",
+               ".psm1", ".psd1", ".ps1xml", ".inf", ".settingcontent-ms", ".library-ms", ".search-ms", ".appref-ms", ".xll", ".docm", ".xlsm", ".pptm", ".iso", ".img", ".vhd", ".vhdx"]
+// These open without a question.
+let PC_OPENS = [".pdf", ".txt", ".md", ".csv", ".log", ".json", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".rtf", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".heic",
+                ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".mp4", ".mkv", ".mov", ".avi", ".webm", ".stl", ".3mf", ".obj", ".step", ".gcode", ".zip", ".7z", ".rar"]
+
+// Presses the keys together.
+fn pc_key(keys: [int]) {
+    for k in keys { pc_act("keybd_event", [k, 0, 0, 0]) }
+    for i in 0..len(keys) { pc_act("keybd_event", [keys[len(keys) - 1 - i], 0, 2, 0]) }
+}
+fn pc_keys(keys: [int]) -> Reply {
+    pc_key(keys)
+    Say("Oké.")
+}
+// When it does not open, the main loop of Python said this.
+fn pc_opened(target: str, said: str) -> Reply {
+    pc_start(target) catch err {
+        print("open:", err)
+        return Say("Er ging iets mis.")
+    }
+    Say(said)
+}
+// urllib.parse.quote
+fn pc_quote(s: str) -> str { strings.replaceAll(strings.replaceAll(url.queryEscape(s), "+", "%20"), "%2F", "/") }
+
+let PC_NAV_DESKTOP = regex.new(`\b(toon|laat|show|ga naar|go to)\b.*\b(bureaublad|desktop)\b|\bminimali[sz]eer alles\b|\bminimize all\b`)
+let PC_NAV_FULL = regex.new(`(?:(maak|zet|make|put|set|ga|go)\s+)?(?:(?:de |het |mijn |the |my )?(.+?)\s+)?(?:(?:op |in |to |on )?(full ?screen|volledig scherm|volledig$|schermvullend))|\b(verlaat|exit|leave)\s+(?:full ?screen|volledig scherm)`)
+let PC_NAV_LEAVE = regex.new(`(verlaat|exit|leave)\b`)
+let PC_NAV_FOLDER = regex.new(`(?:open|toon|laat zien|show|ga naar|go to)\s+(?:de |het |mijn |my |the )?(?:map |folder )?(.+?)(?: map| folder)?$`)
+let PC_NAV_TO = regex.new(`(?:ga naar|schakel naar|switch to|focus|toon|show)\s+(?:de |het |mijn |the |my )?(.+)$`)
+let PC_NAV_SIZE = regex.new(`(minimali[sz]eer|minimize|maximali[sz]eer|maximize|herstel|restore)\s+(?:de |het |mijn |the |my )?(.+)$`)
+let PC_NAV_LOUDER = regex.new(`\b(volume|geluid)\b.*\b(omhoog|harder|up|hoger|louder)\b|\bharder\b|\blouder\b`)
+let PC_NAV_SOFTER = regex.new(`\b(volume|geluid)\b.*\b(omlaag|zachter|down|lager|softer)\b|\bzachter\b|\bquieter\b`)
+let PC_NAV_MUTE = regex.new(`\b(mute|demp|dempen)\b`)
+let PC_NAV_NEXT = regex.new(`\b(volgende|next)\s+(nummer|song|track)\b`)
+let PC_NAV_PLAY = regex.new(`\b(pauzeer|pause|speel|play|hervat|resume)\b.*\b(muziek|music)\b|\b(muziek|music)\b.*\b(pauze|pause|play|speel)\b`)
+let PC_NAV_SITE = regex.new(`(?:open|ga naar|go to)\s+(\S+\.(?:com|be|nl|org|net|io|tv|gg))\b`)
+let PC_NAV_YOUTUBE = regex.new(`(?:zoek op youtube|youtube|search youtube for)\s+(?:naar |for )?(.+)$`)
+let PC_NAV_GOOGLE = regex.new(`(?:zoek op google|google|search google for)\s+(?:naar |for )?(.+)$`)
+let PC_NAV_LOCK = regex.new(`\b(vergrendel|lock)\b.*\b(pc|computer|scherm|screen)\b`)
+let PC_NAV_SCROLL = regex.new(`scroll\s+(omlaag|naar beneden|down|omhoog|naar boven|up)`)
+let PC_NAV_SHOT = regex.new(`\b(screenshot|schermafdruk)\b`)
+
+// Navigation commands on normalized text. Unknown when it is not one.
+fn pc_nav(t: str) -> Reply {
+    if PC_NAV_DESKTOP.has(t) {
+        back_keys([0x5B, 0x44], 1)
+        return pc_keys([0x5B, 0x44])                                        // Win+D
+    }
+    let full = PC_NAV_FULL.first(t)
+    if full != nil && full.group(4) == "" && PC_NAV_LEAVE.start(t) == nil {
+        let name = full.group(2)
+        let named = name != "" && !contains(PC_PRONOUNS, name) && name != "something"
+        let mut ws: [Win] = []
+        if named { ws = pc_match(name) }
+        if len(ws) == 0 && named { return Say("{name} staat niet open.") }
+        if len(ws) == 0 {
+            let front = pc_act("GetForegroundWindow", [])
+            ws = filter(pc_windows(), fn(w: Win) -> bool { w.h == front })
+        }
+        if len(ws) == 0 { return Say("Ik zie geen venster.") }
+        pc_act("ShowWindow", [ws[0].h, 3])
+        if contains(PC_F11, ws[0].exe) {
+            pc_act("SetForegroundWindow", [ws[0].h])
+            sleep(0.3)
+            pc_key([0x7A])                                                  // F11: really the full screen in browsers and players
+        }
+        return Say("Oké.")
+    }
+    if full != nil {
+        let front = pc_act("GetForegroundWindow", [])
+        pc_act("ShowWindow", [front, 9])
+        if len(filter(pc_windows(), fn(w: Win) -> bool { w.h == front && contains(PC_F11, w.exe) })) > 0 { pc_key([0x7A]) }
+        return Say("Oké.")
+    }
+    let folder = PC_NAV_FOLDER.start(t)
+    if folder != nil && has(PC_FOLDERS, folder.group(1)) {
+        return pc_opened(filepath.join(env("USERPROFILE"), PC_FOLDERS[folder.group(1)]), "{folder.group(1)} geopend.")
+    }
+    let size = PC_NAV_SIZE.start(t)
+    if size != nil {
+        let ws = pc_match(size.group(2))
+        if len(ws) == 0 { return Say("{size.group(2)} staat niet open.") }
+        let how: int = if strings.hasPrefix(size.group(1), "mini") { 6 } else if strings.hasPrefix(size.group(1), "maxi") { 3 } else { 9 }
+        for w in ws { pc_act("ShowWindow", [w.h, how]) }
+        return Say("Oké.")
+    }
+    let to = PC_NAV_TO.start(t)
+    if to != nil {
+        let ws = pc_match(to.group(1))
+        if len(ws) > 0 {
+            if dll.i32(pc_act("IsIconic", [ws[0].h])) != 0 { pc_act("ShowWindow", [ws[0].h, 9]) }
+            pc_key([0x12])                                                  // a tap on Alt unlocks SetForegroundWindow
+            pc_act("SetForegroundWindow", [ws[0].h])
+            return Say("Oké.")
+        }
+    }
+    if PC_NAV_LOUDER.has(t) {
+        back_keys([0xAE], 3)
+        return pc_three(0xAF)
+    }
+    if PC_NAV_SOFTER.has(t) {
+        back_keys([0xAF], 3)
+        return pc_three(0xAE)
+    }
+    if PC_NAV_MUTE.has(t) {
+        back_keys([0xAD], 1)
+        return pc_keys([0xAD])
+    }
+    if PC_NAV_NEXT.has(t) || t == "volgende" || t == "next" {
+        back_keys([0xB1], 2)                                                // the first press only goes to the start of this one
+        return pc_keys([0xB0])
+    }
+    if PC_NAV_PLAY.has(t) {
+        back_keys([0xB3], 1)
+        return pc_keys([0xB3])
+    }
+    let site = PC_NAV_SITE.start(t)
+    if site != nil { return pc_opened("https://" + site.group(1), "{site.group(1)} geopend.") }
+    let tube = PC_NAV_YOUTUBE.start(t)                                      // before Google: "zoek op" matches there too
+    if tube != nil { return pc_opened("https://www.youtube.com/results?search_query=" + pc_quote(tube.group(1)), "Ik zoek op YouTube.") }
+    let google = PC_NAV_GOOGLE.start(t)
+    if google != nil { return pc_opened("https://www.google.com/search?q=" + pc_quote(google.group(1)), "Ik zoek het op.") }
+    if PC_NAV_LOCK.has(t) {
+        pc_act("LockWorkStation", [])
+        return Say("")
+    }
+    let roll = PC_NAV_SCROLL.start(t)
+    if roll != nil {
+        let far: int = if contains(["omlaag", "naar beneden", "down"], roll.group(1)) { -600 } else { 600 }
+        pc_act("mouse_event", [0x0800, 0, 0, dll.u32(far), 0])
+        return Say("")
+    }
+    if PC_NAV_SHOT.has(t) {
+        pc_key([0x5B, 0x10, 0x53])
+        return Say("Schermafdruk geopend.")
+    }
+    Unknown
+}
+fn pc_three(key: int) -> Reply {
+    for i in 0..3 { pc_key([key]) }
+    Say("Oké.")
+}
+
+// ---------- where the windows are ----------
+struct Placement { h: int, place: [byte], area: Area }      // place is a WINDOWPLACEMENT: size 0, flags 4, show 8, min 12, max 20, normal 28
+
+fn pc_where(h: int) -> Placement {
+    let p = dll.bytes(44)
+    let r = dll.bytes(16)
+    dll.put32(p, 0, 44)
+    dll.of("user32.dll").call("GetWindowPlacement", h, p)
+    dll.of("user32.dll").call("GetWindowRect", h, r)
+    Placement{h: h, place: p, area: pc_rect(r, 0)}
+}
+fn pc_placements() -> [Placement] { map(pc_windows(), fn(w: Win) -> Placement { pc_where(w.h) }) }
+
+// Puts windows that moved back where pc_placements saw them. Gives how many.
+fn pc_place(saved: [Placement]) -> int {
+    let u = dll.of("user32.dll")
+    let mut n = 0
+    for s in saved {
+        if dll.i32(u.call("IsWindow", s.h)) == 0 || pc_where(s.h).area == s.area || dll.i32(u.call("IsHungAppWindow", s.h)) != 0 { continue }
+        let show = dll.get32(s.place, 8)
+        if show == 3 {                                      // a maximized window only changes screen by way of its normal size
+            dll.put32(s.place, 8, 4)
+            u.call("SetWindowPlacement", s.h, s.place)
+            dll.put32(s.place, 8, 3)
+        }
+        u.call("SetWindowPlacement", s.h, s.place)
+        let a = s.area
+        if show == 1 { pc_act("SetWindowPos", [s.h, 0, a.left, a.top, a.right - a.left, a.bottom - a.top, 0x14]) }      // windows against a side; NOZORDER | NOACTIVATE
+        n += 1
+    }
+    n
+}
+
+// ---------- pausing programs for the false sleep ----------
+// Steam, torrents and the cloud keep their downloads going. frozen.json: [[process, start time in seconds]], the same as Python makes.
+let PC_KEEP = ["python", "pythonw", "nova", "ratel", "explorer", "claude", "node", "windowsterminal", "cmd", "powershell", "pwsh", "conhost", "openconsole", "ssh",
+               "tailscale", "tailscale-ipn", "textinputhost", "searchhost", "startmenuexperiencehost", "shellexperiencehost", "applicationframehost",
+               "taskmgr", "dwm", "steam", "steamwebhelper", "qbittorrent", "utorrent", "onedrive", "dropbox"]
+
+struct PcProc { pid: int, parent: int, name: str }
+
+fn pc_procs() -> [PcProc] {
+    let k = dll.of("kernel32.dll")
+    let mut out: [PcProc] = []
+    let h = k.call("CreateToolhelp32Snapshot", 2, 0)        // SNAPPROCESS
+    if h == -1 { return out }
+    let b = dll.bytes(568)                                  // PROCESSENTRY32W: size 0, process 8, parent 32, name 44 (260 characters)
+    dll.put32(b, 0, 568)
+    let mut more = dll.i32(k.call("Process32FirstW", h, b))
+    while more != 0 {
+        push(out, PcProc{pid: dll.u32(dll.get32(b, 8)), parent: dll.u32(dll.get32(b, 32)), name: strings.trimSuffix(strings.toLower(dll.text(b[44..564])), ".exe")})
+        more = dll.i32(k.call("Process32NextW", h, b))
+    }
+    k.call("CloseHandle", h)
+    sort_by(out, fn(p: PcProc) -> int { p.pid })
+}
+// When a process started, in seconds since 1970. 0 when it cannot be asked.
+fn pc_born(pid: int) -> float {
+    let k = dll.of("kernel32.dll")
+    let h = k.call("OpenProcess", 0x1000, false, pid)
+    if h == 0 { return 0.0 }
+    let b = dll.bytes(32)
+    let ok = dll.i32(k.call("GetProcessTimes", h, b, b[8..], b[16..], b[24..]))
+    k.call("CloseHandle", h)
+    if ok == 0 { return 0.0 }
+    float(dll.get64(b, 0) - 116444736000000000) / 10000000.0
+}
+// This program and what it was started from: the terminal that runs Nova.
+fn pc_family(procs: [PcProc]) -> [str] {
+    let mut by: {int: PcProc} = {}
+    for p in procs { by[p.pid] = p }
+    let mut out: [str] = []
+    let mut pid = os.getpid()
+    let mut born = pc_born(pid)
+    while has(by, pid) && len(out) < 100 {
+        push(out, by[pid].name)
+        pid = by[pid].parent
+        let b = pc_born(pid)
+        if b == 0.0 || b > born { break }                   // the number of a parent that is gone, used again by another process
+        born = b
+    }
+    out
+}
+fn pc_to_pause(ws: [Win], procs: [PcProc], family: [str]) -> [PcProc] {
+    let exes = map(ws, fn(w: Win) -> str { w.exe })
+    filter(procs, fn(p: PcProc) -> bool { p.name != "" && contains(exes, p.name) && !contains(PC_KEEP, p.name) && !contains(family, p.name) })
+}
+
+// Pauses every program that has a window (all its processes) and moves its memory to the disk. pc_thaw undoes it.
+fn pc_freeze_apps() -> int {
+    let procs = pc_procs()
+    pc_freeze(pc_to_pause(pc_windows(), procs, pc_family(procs)))
+}
+fn pc_freeze(procs: [PcProc]) -> int {
+    pc_thaw()                                                               // what is paused already would be paused twice and go on once: frozen for ever
+    let k = dll.of("kernel32.dll")
+    let done = json.list()
+    write_file(home("frozen.json"), done.text()) catch e { print("frozen.json:", e) }       // also without a program to pause: after a crash it tells that the processor is still slow
+    let mut n = 0
+    for p in procs {
+        let born = pc_born(p.pid)
+        if born == 0.0 || pc_exe(p.pid) != p.name { continue }              // gone, or not ours to pause
+        done.add([float(p.pid), born])
+        n += 1
+        let file = home("frozen.json")
+        write_file(file + ".tmp", done.text()) catch { continue }           // listed before pausing, replaced at once: a crash halfway can still be undone
+        os.rename(file + ".tmp", file) catch { continue }
+        if !pc_pause(p.pid, true) { continue }
+        let h = k.call("OpenProcess", 0x0100 | 0x0400, false, p.pid)        // SET_QUOTA | QUERY_INFORMATION
+        if h != 0 {
+            dll.of("psapi.dll").call("EmptyWorkingSet", h)
+            k.call("CloseHandle", h)
+        }
+    }
+    n
+}
+fn pc_pause(pid: int, on: bool) -> bool {
+    let k = dll.of("kernel32.dll")
+    let h = k.call("OpenProcess", 0x0800, false, pid)       // SUSPEND_RESUME
+    if h == 0 { return false }
+    let what: str = if on { "NtSuspendProcess" } else { "NtResumeProcess" }
+    let r = dll.i32(dll.of("ntdll.dll").call(what, h))
+    k.call("CloseHandle", h)
+    r >= 0
+}
+fn pc_was_frozen() -> bool { exists(home("frozen.json")) }
+
+// Lets everything go on that pc_freeze_apps paused: process and start time must still fit. Also at the start of Nova, after a crash.
+fn pc_thaw() -> int {
+    let n = pc_resume()
+    if n < 0 { return 0 }
+    os.remove(home("frozen.json")) catch err { print("frozen.json:", err) }
+    n
+}
+// The same, but the list stays. -1: there is no list. For cover.ratel: when Nova is gone, her next start must still see that she slept. Twice does no harm.
+fn pc_resume() -> int {
+    let text = read_file(home("frozen.json")) catch { return -1 }
+    let list = json.parse(text) catch { return -1 }
+    let mut n = 0
+    for p in list.items() {
+        let born = pc_born(p.at(0).int())
+        if born != 0.0 && math.abs(born - p.at(1).float()) < 1.0 && pc_pause(p.at(0).int(), false) { n += 1 }
+    }
+    n
+}
+
+// ---------- tests ----------
+fn pc_test_said(r: Reply) -> str {
+    match r {
+        Unknown => "?",
+        Say(t) => t,
+        Later(_) => "later",
+    }
+}
+
+test "pc: names and windows" {
+    let ws = [Win{h: 1, title: "Editor - notes", exe: "notepad"}, Win{h: 2, title: "Git", exe: "git"}, Win{h: 3, title: "Spotify - Mozilla Firefox", exe: "firefox"}, Win{h: 4, title: "Song", exe: "spotify"}]
+    assert len(pc_match_in("it", ws)) == 0 && len(pc_match_in("het", ws)) == 0
+    assert equal(pc_match_in("notepad", ws), [ws[0]]) && equal(pc_match_in("Kladblok ", ws), [ws[0]])
+    assert equal(pc_match_in("spotify", ws), [ws[3]])
+    assert len(pc_match_in("rekenmachine", ws)) == 0
+    assert pc_role(`\\.\DISPLAY1`, 1) == 1 && pc_role(`\\.\DISPLAY12`, 1) == 3 && pc_role(`\\.\DISPLAY3`, 0) == 2
+    assert pc_bare(`C:\a b\Foo.Bar.EXE`) == "foo.bar" && pc_bare("") == ""
+    assert equal(pc_middle(Area{left: 0, top: 0, right: 301, bottom: 5000}, Area{left: -1000, top: 0, right: 0, bottom: 1000}), Area{left: -651, top: 0, right: -350, bottom: 1000})
+    let plate = Win{h: 5, title: "*nova_batch - OrcaSlicer", exe: "orca-slicer"}
+    let orca = Win{h: 6, title: "OrcaSlicer", exe: "orca-slicer"}
+    let mine = Win{h: 7, title: "huis - OrcaSlicer", exe: "orca-slicer"}
+    assert pc_throw_away([plate, orca, ws[0]], "orca-slicer") && !pc_throw_away([plate, mine], "orca-slicer") && !pc_throw_away([orca], "orca-slicer")
+}
+
+test "pc: navigation" {
+    let act = pc_act
+    let start = pc_start
+    let look = pc_look
+    let mut sent: [str] = []
+    pc_act = fn(name: str, words: [int]) -> int {
+        if name == "keybd_event" && words[2] == 0 { push(sent, "key {words[0]}") }
+        0
+    }
+    pc_start = fn(target: str) -> ! { push(sent, target) }
+    pc_look = fn() -> [Win] { [] }
+    assert pc_test_said(pc_nav("verlaat fullscreen")) == "Oké." && pc_test_said(pc_nav("exit full screen")) == "Oké." && len(sent) == 0
+    assert pc_test_said(pc_nav("zoek op youtube katten")) == "Ik zoek op YouTube." && equal(sent, ["https://www.youtube.com/results?search_query=katten"])
+    assert pc_test_said(pc_nav("zoek op google naar pasta & kaas/ui")) == "Ik zoek het op." && sent[1] == "https://www.google.com/search?q=pasta%20%26%20kaas/ui"
+    sent = []
+    assert pc_test_said(pc_nav("next")) == "Oké." && equal(sent, ["key 176"])
+    sent = []
+    for t in ["volgende tabblad", "geef me een volledig overzicht", "typ winget uninstall steam", "druk op enter"] { assert pc_test_said(pc_nav(t)) == "?" }     // typing goes through the rules of the hands
+    assert len(sent) == 0
+    pc_look = fn() -> [Win] { [Win{h: 1, title: "Mozilla Firefox", exe: "firefox"}] }
+    assert pc_test_said(pc_nav("maak firefox full screen")) == "Oké." && equal(sent, ["key 122"])
+    pc_start = fn(target: str) -> ! { fail "no" }
+    assert pc_test_said(pc_nav("open downloads")) == "Er ging iets mis."
+    pc_act = act
+    pc_start = start
+    pc_look = look
+}
+
+test "pc: what may be paused" {
+    let ws = [Win{h: 1, title: "a", exe: "game"}, Win{h: 2, title: "b", exe: "nova"}, Win{h: 3, title: "c", exe: "steam"}, Win{h: 4, title: "d", exe: "shell"}, Win{h: 5, title: "e", exe: ""}]
+    let procs = [PcProc{pid: 1, parent: 0, name: "game"}, PcProc{pid: 2, parent: 0, name: "nova"}, PcProc{pid: 3, parent: 0, name: "steam"}, PcProc{pid: 4, parent: 0, name: "shell"},
+                 PcProc{pid: 5, parent: 0, name: ""}, PcProc{pid: 6, parent: 0, name: "other"}, PcProc{pid: 7, parent: 1, name: "game"}]
+    assert equal(map(pc_to_pause(ws, procs, ["shell"]), fn(p: PcProc) -> int { p.pid }), [1, 7])
+    assert len(pc_family(pc_procs())) >= 2 && abs(pc_born(os.getpid()) - now()) < 600.0
+}
+
+// How often the first thread of a process is paused.
+fn pc_test_paused(pid: int) -> int {
+    let k = dll.of("kernel32.dll")
+    let h = k.call("CreateToolhelp32Snapshot", 4, 0)        // SNAPTHREAD
+    let b = dll.bytes(28)                                   // THREADENTRY32: size 0, thread 8, process 12
+    dll.put32(b, 0, 28)
+    let mut id = 0
+    let mut more = dll.i32(k.call("Thread32First", h, b))
+    while more != 0 {
+        if id == 0 && dll.u32(dll.get32(b, 12)) == pid { id = dll.u32(dll.get32(b, 8)) }
+        more = dll.i32(k.call("Thread32Next", h, b))
+    }
+    k.call("CloseHandle", h)
+    let t = k.call("OpenThread", 2, false, id)              // SUSPEND_RESUME
+    let n = dll.i32(k.call("SuspendThread", t))
+    k.call("ResumeThread", t)
+    k.call("CloseHandle", t)
+    n
+}
+
+test "pc: pause and go on, with a program of this test" {
+    let folder = os.mkdirTemp("", "nova-pc")?
+    let data_was = env("NOVA_DATA")
+    os.setenv("NOVA_DATA", folder)?
+    let mut c = exec.command("ping", "-n", "30", "127.0.0.1")
+    hide(mut c)
+    c.start()?
+    let me = filter(pc_procs(), fn(p: PcProc) -> bool { p.pid == c.process.pid })
+    assert len(me) == 1 && me[0].name == "ping"
+    assert pc_freeze(me) == 1 && pc_was_frozen()
+    let j = json.parse(read_file(home("frozen.json"))?)?
+    assert j.at(0).at(0).int() == me[0].pid && abs(j.at(0).at(1).float() - now()) < 60.0
+    assert pc_freeze(me) == 1 && pc_test_paused(me[0].pid) == 1              // a second time: still paused once
+    assert pc_resume() == 1 && pc_was_frozen() && pc_test_paused(me[0].pid) == 0
+    assert pc_thaw() == 1 && !pc_was_frozen() && pc_thaw() == 0 && pc_resume() == -1 && pc_test_paused(me[0].pid) == 0
+    let none: [PcProc] = []
+    assert pc_freeze(none) == 0 && pc_was_frozen() && pc_thaw() == 0 && !pc_was_frozen()    // nothing to pause, but she sleeps
+    write_file(home("frozen.json"), "[[{me[0].pid}, 1000.5], [4, 0], [99999999, 1]]")?       // the number is used again by something else
+    assert pc_thaw() == 0 && !pc_was_frozen()
+    c.process.kill()?
+    c.wait() catch { }
+    os.removeAll(folder)?
+    os.setenv("NOVA_DATA", data_was)?          // the tests after this one need it
+}

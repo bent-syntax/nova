@@ -1,0 +1,10 @@
+use "./base.ratel"
+// STUB. Group "pc" replaces this.
+let mut fake_music = 0
+fn mics_hush() -> int! { fake_music }
+fn mics_aloud() -> fn() { fn() { } }
+fn mics_unhush() -> ! { }
+fn mics_mute() -> int! { 0 }
+fn mics_unmute() -> ! { }
+fn mics_are_muted() -> bool { false }             // muted.json is there
+fn mics_on_tap(callback: fn()) { }                // blocks

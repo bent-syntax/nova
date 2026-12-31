@@ -1,0 +1,114 @@
+// Taking the last action back. Windows: what was opened closes, what moved goes back, what was closed opens again. Lights, volume and media set back_fix, because only they know what was before.
+// What the model did inside a program (typing, clicking, files) it must take back itself: desk.ratel asks it with the list of steps.
+use "./base.ratel"
+use "./pc.ratel"
+use "dll"
+use "regex"
+use "strings"
+use "task"
+
+struct Back {
+    req: str,
+    at: float,
+    wins: [Win],                // before
+    was: [Placement],
+    after: [Placement],         // when it was done
+    fix: fn() -> !,             // nil: only windows
+    did: str,                   // the steps, for the model
+    deep: bool,                 // something inside a program or a file
+}
+
+let mut back_reopen = fn(exe: str) -> bool { false }        // set by desk.ratel to the list of programs
+let mut back_places = fn() -> [Placement] { pc_placements() }
+
+fn back_start(req: str) -> &Back {
+    back_fix = nil
+    &Back{req: req, at: now(), wins: pc_windows(), was: back_places(), after: [], fix: nil, did: "", deep: false}
+}
+impl Back {
+    // slow: a program that was just started needs time for its window.
+    fn done(mut self, slow: bool) {
+        self.at = now()
+        self.fix = back_fix
+        back_fix = nil
+        self.after = back_places()
+        if slow {
+            task.start(fn() {
+                sleep(8.0)
+                self.after = back_places()
+            })
+        }
+    }
+    // What to say, or "" when nothing changed that can be taken back here.
+    fn undo(mut self) -> str! {
+        if self.fix != nil {
+            (self.fix)()?
+            return "Teruggedraaid."
+        }
+        let had = map(self.was, fn(p: Placement) -> int { p.h })
+        let now_open = map(self.after, fn(p: Placement) -> int { p.h })
+        let mut n = 0
+        for p in self.after { if !contains(had, p.h) {
+            pc_act("PostMessageW", [p.h, 0x10, 0, 0])                   // WM_CLOSE: a program with unsaved work asks first
+            n += 1
+        } }
+        let mut gone: [str] = []
+        for w in self.wins { if !contains(now_open, w.h) && !contains(gone, w.exe) { push(gone, w.exe) } }
+        let mut lost: [str] = []
+        for x in gone { if back_reopen(x) { n += 1 } else { push(lost, x) } }
+        let mut moved: [Placement] = []
+        for p in self.was { for q in self.after { if q.h == p.h && (q.area != p.area || dll.get32(q.place, 8) != dll.get32(p.place, 8)) { push(moved, p) } } }
+        n += back_put(moved)
+        if len(lost) > 0 { return "{strings.join(lost, " en ")} kan ik niet zelf weer openen." }
+        if n == 0 { "" } else { "Teruggedraaid." }
+    }
+}
+let mut back_put = fn(moved: [Placement]) -> int { pc_place(moved) }
+
+// "Undo" alone can also be meant for what he typed himself: only right after an action of Nova is it about her.
+let BACK = regex.new(`(?:(?:maak|draai|zet|doe|haal) (?:dat|dit|het|die|alles) (?:weer |maar )?(?:ongedaan|terug)(?: zoals het was)?|terugdraaien|(?:undo|revert|reverse) (?:that|it|this|the last \w+|your last \w+)|put (?:it|that) back(?: (?:how|like|as) it was)?|(?:nee )?(?:dat|zo|het) (?:bedoelde|vroeg|wou|wilde) ik (?:helemaal )?niet|(?:nee )?dat was niet (?:de bedoeling|wat ik (?:bedoelde|vroeg|zei|wou))|(?:no )?that'?s? ?(?:is |was )?not what i (?:meant|asked|said|wanted))`)
+let BACK_SHORT = regex.new(`undo|ongedaan maken|maak ongedaan|terug`)
+let BACK_WINDOWS = ["open", "focus", "close", "minimize", "maximize", "move", "look", "wait", "scroll"]
+
+// ---------- tests ----------
+fn back_at(h: int, left: int) -> Placement { Placement{h: h, place: dll.bytes(44), area: Area{left: left, top: 0, right: left + 9, bottom: 9}} }
+
+test "back: windows and what knows itself" {
+    let act = pc_act
+    let look = pc_look
+    let places = back_places
+    let put = back_put
+    let mut did: [str] = []
+    let mut all = [back_at(1, 0), back_at(2, 0)]
+    pc_look = fn() -> [Win] { map(all, fn(p: Placement) -> Win { Win{h: p.h, title: "t", exe: "app{p.h}"} }) }
+    pc_act = fn(name: str, words: [int]) -> int {
+        push(did, "{name} {words[0]}")
+        1
+    }
+    back_places = fn() -> [Placement] { all }
+    back_put = fn(m: [Placement]) -> int {
+        for p in m { push(did, "put {p.h} {p.area.left}") }
+        len(m)
+    }
+    back_reopen = fn(exe: str) -> bool {
+        push(did, "open " + exe)
+        exe == "app2"
+    }
+    let b = back_start("x")
+    all = [back_at(1, 500), back_at(3, 0)]                      // 1 moved, 2 closed, 3 is new
+    b.done(false)
+    assert b.undo()? == "Teruggedraaid." && equal(did, ["PostMessageW 3", "open app2", "put 1 0"])
+    let c = back_start("y")
+    c.done(false)
+    assert c.undo()? == ""
+    let d = back_start("licht aan")
+    back_fix = fn() -> ! { push(did, "light off") }
+    d.done(false)
+    assert d.undo()? == "Teruggedraaid." && did[len(did) - 1] == "light off" && back_fix == nil
+    pc_act = act
+    pc_look = look
+    back_places = places
+    back_put = put
+    for t in ["maak dat ongedaan", "draai het terug", "undo that", "nee dat bedoelde ik niet", "that's not what i meant", "dat was niet de bedoeling", "zet het terug zoals het was"] { assert BACK.is(t) }
+    for t in ["zet het geluid terug", "ga terug", "maak dat groter", "undo"] { assert !BACK.is(t) }
+}

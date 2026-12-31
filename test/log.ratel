@@ -1,0 +1,7 @@
+// What the fakes saw.
+use "sync"
+let mut seen_log: [str] = []
+let seen_lock = &sync.Mutex{}
+fn note(x: str) { seen_lock.lock(); push(seen_log, x); seen_lock.unlock() }
+fn seen() -> [str] { seen_lock.lock(); let c = copy(seen_log); seen_lock.unlock(); c }
+fn forget() { seen_lock.lock(); seen_log = []; seen_lock.unlock() }

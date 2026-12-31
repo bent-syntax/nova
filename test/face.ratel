@@ -1,0 +1,29 @@
+use "regex"
+use "./base.ratel"
+use "json"
+// STUB. Group "phones" replaces this.
+struct Senses { camera: bool, mic: bool, known: bool }              // what is really on; known: the phone told it
+struct Follow { calm: str, glad: bool }                             // calm: idle, gaming, sleeping or scrolling
+let mut face_has = &Senses{camera: false, mic: false, known: false}
+let mut face_follow = &Follow{calm: "idle", glad: false}
+let mut face_heard = fn(m: &json.Value) { }                         // a tap or an answer on the phone
+let mut face_watched = fn(m: &json.Value) { }                       // what the page of the reels tells
+let mut face_picture = fn(t: float, turns: int, jpeg: [byte]) { }   // a picture of the camera; t as now()
+let mut face_sound = fn(t: float, pcm: [byte]) { }                  // sound of its microphone, 16 bits, 16000 a second
+fn face_start() { }
+fn face_ready() -> bool { false }
+fn face_level(v: float) { }
+fn face_senses(camera: bool, mic: bool) { }
+fn face_look(x: float, y: float, near: float, tilt: float) { }
+fn face_look_away() { }
+fn face_reel(m: &json.Value) { }
+impl Follow {
+    fn box(mut self, state: str, text: str) { }
+    fn ask(mut self, text: str, id: str) { }
+    fn answered(mut self) { }
+    fn speak(mut self, text: str) { }
+    fn spoken(mut self) { }
+    fn rest(mut self, calm: str) { self.calm = calm }
+}
+fn face_main(words: [str]) -> ! { }
+let FACE_FAILED = regex.new(`(?i)niet gelukt`)

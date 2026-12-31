@@ -1,0 +1,23 @@
+use "./log.ratel"
+use "./base.ratel"
+use "json"
+use "task"
+// STUB. Group "phones" replaces this.
+let PHONE_NONE: [&Msg] = []
+let phone_inbox = task.newQueue(PHONE_NONE)
+let mut phone_engaged = false
+let mut phone_loud = 0.0                                            // as now()
+let mut phone_speak = fn(text: str) -> [byte]! { fail "not set" }   // text to a wav file
+let mut phone_talking = fn() -> bool { false }
+fn phone_start() { }
+fn phone_pair() -> str { "" }
+fn phone_pairing() -> bool { false }
+fn phone_woke() -> bool { true }                                    // pc_woke
+fn phone_send(kind: str, text: str, heard: str) { note("phone " + kind + "|" + text) }
+fn phone_call(text: str) -> str { "" }
+fn phone_online() -> bool { fake_phone_there }
+let mut fake_phone_there = true
+let mut phone_course = fn(i: int, audio: [f32]) -> &json.Value { nil }
+fn phone_tell(kind: str, state: str, text: str) { }
+fn phone_do(act: &json.Value) -> &json.Value { json.object() }
+fn phone_remind(text: str) { note("remind " + text) }

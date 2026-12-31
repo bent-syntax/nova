@@ -1,0 +1,132 @@
+// Disconnects the screens in software and connects them again (like "Disconnect this display" in the settings of Windows).
+// One screen has to stay active, otherwise Windows goes into Modern Standby: that is the main monitor, which screens_power switches off
+// over its cable (DDC/CI) without Windows noticing. If it does not support that, the laptop panel stays active instead.
+// The change is not saved, so a restart also brings everything back.
+use "./base.ratel"
+use "dll"
+
+let SCREENS_PATH = 72       // size of DISPLAYCONFIG_PATH_INFO: mode of the source 12, target 20 (12 bytes: adapter and id), kind of output 36, there is a cable 60
+let SCREENS_MODE = 64       // size of DISPLAYCONFIG_MODE_INFO: position 28
+let SCREENS_INTERNAL = [0x80000000, 11, 13, 6]      // kind of output: internal, embedded DisplayPort, embedded UDI, LVDS
+
+struct Screens { paths: [[byte]], modes: [byte] }
+
+fn screens_query(flags: int) -> Screens {
+    let u = dll.of("user32.dll")
+    for i in 0..5 {
+        let n = dll.bytes(4)
+        let m = dll.bytes(4)
+        if dll.i32(u.call("GetDisplayConfigBufferSizes", flags, n, m)) != 0 { break }
+        let p = dll.bytes(SCREENS_PATH * dll.get32(n, 0))
+        let q = dll.bytes(SCREENS_MODE * dll.get32(m, 0))
+        let r = dll.i32(u.call("QueryDisplayConfig", flags, n, p, m, q, nil))
+        if r == 0 {
+            let mut paths: [[byte]] = []
+            for k in 0..dll.get32(n, 0) { push(paths, p[k * SCREENS_PATH..(k + 1) * SCREENS_PATH]) }
+            return Screens{paths: paths, modes: q[..dll.get32(m, 0) * SCREENS_MODE]}
+        }
+        if r != 122 { break }           // 122: a screen was added in between, ask again
+    }
+    Screens{paths: [], modes: []}
+}
+
+fn screens_active() -> Screens { screens_query(2) }     // QDC_ONLY_ACTIVE_PATHS
+fn screens_internal(p: [byte]) -> bool { contains(SCREENS_INTERNAL, dll.u32(dll.get32(p, 36))) }
+fn screens_panel() -> bool { len(filter(screens_active().paths, screens_internal)) > 0 }
+
+// Ids of all screens with a cable in them, also the ones that are disconnected in software.
+fn screens_connected() -> [str] {
+    let mut out: [str] = []
+    for p in screens_query(1).paths {                   // QDC_ALL_PATHS
+        let id = "{dll.get64(p, 20)} {dll.get32(p, 28)}"
+        if dll.get32(p, 60) != 0 && !contains(out, id) { push(out, id) }
+    }
+    out
+}
+
+// Main monitor: reads its power state (1 on, 5 off, 0 cannot tell), or sets it when want is not 0. Gives the state.
+fn screens_power(want: int) -> int {
+    let dx = dll.of("dxva2.dll")
+    let m = dll.of("user32.dll").call("MonitorFromPoint", 0, 1)
+    let n = dll.bytes(4)
+    if dll.i32(dx.call("GetNumberOfPhysicalMonitorsFromHMONITOR", m, n)) == 0 || dll.get32(n, 0) == 0 { return 0 }
+    let a = dll.bytes(264 * dll.get32(n, 0))            // PHYSICAL_MONITOR: handle 0, name 8 (128 characters)
+    dx.call("GetPhysicalMonitorsFromHMONITOR", m, dll.get32(n, 0), a)
+    let h = dll.get64(a, 0)
+    let mut state = 0
+    for i in 0..4 {                                     // a monitor that is just switching misses a command now and then
+        if want != 0 {
+            dx.call("SetVCPFeature", h, 0xD6, want)
+            sleep(1.0)
+        }
+        let t = dll.bytes(4)
+        let c = dll.bytes(4)
+        let x = dll.bytes(4)
+        if dll.i32(dx.call("GetVCPFeatureAndVCPFeatureReply", h, 0xD6, t, c, x)) != 0 { state = dll.get32(c, 0) }
+        if state != 0 && (want == 0 || want == state) { break }
+        sleep(0.3)
+    }
+    dx.call("DestroyPhysicalMonitors", dll.get32(n, 0), a)
+    state
+}
+
+// Where the position of this screen is in the list of modes.
+fn screens_at(p: [byte]) -> int { dll.u32(dll.get32(p, 12)) * SCREENS_MODE + 28 }
+
+// Which screen stays: the main one, or the panel of the laptop when the main one cannot be switched off over its cable.
+fn screens_keep(s: Screens, can_switch: fn() -> bool) -> int {
+    let mut panel = -1
+    let mut main = -1
+    for i, p in s.paths {
+        if panel < 0 && screens_internal(p) { panel = i }
+        if main < 0 && dll.get64(s.modes, screens_at(p)) == 0 { main = i }
+    }
+    if main < 0 { main = 0 }
+    if panel < 0 || can_switch() { main } else { panel }
+}
+
+// The path that stays, with its position in the modes at 0,0: the only screen sits there. The rest of both stays byte for byte what Windows gave.
+fn screens_only(s: Screens, can_switch: fn() -> bool) -> [byte] {
+    let keep = s.paths[screens_keep(s, can_switch)]
+    dll.put64(s.modes, screens_at(keep), 0)
+    keep
+}
+
+// Keeps only one screen. Gives the error code of Windows, 0 is done.
+fn screens_off() -> int {
+    let s = screens_active()
+    if len(s.paths) < 2 { return 0 }
+    let keep = screens_only(s, fn() -> bool { screens_power(0) != 0 })
+    dll.i32(dll.of("user32.dll").call("SetDisplayConfig", 1, keep, len(s.modes) / SCREENS_MODE, s.modes, 0x80 | 0x20 | 0x400))     // APPLY, SUPPLIED_CONFIG, ALLOW_CHANGES
+}
+
+// Back to the layout that Windows saved for the screens that are plugged in now; else simply extend to all of them.
+fn screens_on() {
+    let u = dll.of("user32.dll")
+    if dll.i32(u.call("SetDisplayConfig", 0, nil, 0, nil, 0x80 | 0x0F)) == 0 { return }
+    let code = dll.i32(u.call("SetDisplayConfig", 0, nil, 0, nil, 0x80 | 0x04))
+    if code != 0 { print("connect screens: error code", code) }
+}
+
+// ---------- tests ----------
+fn screens_fake(kinds: [int], at: [int]) -> Screens {
+    let mut paths: [[byte]] = []
+    let modes = dll.bytes(SCREENS_MODE * len(kinds))
+    for i, k in kinds {
+        let p = dll.bytes(SCREENS_PATH)
+        dll.put32(p, 12, i)
+        dll.put32(p, 36, k)
+        push(paths, p)
+        dll.put32(modes, screens_at(p), at[i])
+    }
+    Screens{paths: paths, modes: modes}
+}
+
+test "screens: which one stays" {
+    let yes = fn() -> bool { true }
+    let no = fn() -> bool { false }
+    let s = screens_fake([5, 0x80000000, 10], [-1920, 1920, 0])
+    assert screens_keep(s, yes) == 2 && screens_keep(s, no) == 1
+    assert screens_keep(screens_fake([5, 10], [-1920, 0]), no) == 1         // without a panel the main one, whatever it can
+    assert screens_keep(screens_fake([5, 10], [7, 8]), no) == 0
+}

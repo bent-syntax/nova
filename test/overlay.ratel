@@ -1,0 +1,10 @@
+use "./log.ratel"
+use "./pc.ratel"
+// STUB. Group "pc" replaces this. overlay_main is its own process: nova.exe overlay
+struct Overlay { on: bool }
+fn new_overlay() -> &Overlay { &Overlay{on: true} }
+impl Overlay {
+    fn show(mut self, state: str, text: str, aura: bool, screen: int, lock: bool) { note("show " + state + "|" + text) }    // screen: 0 is where the mouse is
+    fn hide(mut self) { note("hide") }
+}
+fn overlay_main() -> ! { }

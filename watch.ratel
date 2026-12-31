@@ -1,0 +1,199 @@
+// Nova tells things by herself: a 3D print that ended or fails, a download that is there, an appointment that comes. And she notes which program is in front on which screen.
+use "./base.ratel"
+use "./pc.ratel"
+use "./memory.ratel"
+use "./hands.ratel"
+use "json"
+use "os"
+use "path/filepath"
+use "regex"
+use "strings"
+use "task"
+use "time"
+
+// ---------- the 3D printer ----------
+// The camera phone keeps a list of the prints that ended ("prints", the newest last) and gives an alert when the display shows an error. Only reachable at home.
+let WATCH_PRINT = regex.new(`(?i)(?:[_ .-]*(?:\d+h)?\d+m(?:in)?\b.*)?\.+gcode$|\.+(?:stl|3mf)$`)
+fn watch_print_name(file: str) -> str { if_empty(strings.trimSpace(strings.replaceAll(WATCH_PRINT.sub(file, ""), "_", " ")), "zonder naam") }
+
+struct Printer { alert: str, bad: int }
+// What there is to tell, or "". t: now, in seconds.
+fn watch_printer(p: &Printer, s: &json.Value, t: float) -> str {
+    let all = s.at("prints").items()
+    let known = mem_get("printer_ended").float()
+    let mut out = ""
+    let mut newest = known
+    for x in all {
+        let end = x.at("ended_ms").float()
+        if end <= known { continue }
+        newest = max(newest, end)
+        if known == 0.0 || t - end / 1000.0 > 43200.0 { continue }         // the first time, or half a day ago
+        let name = watch_print_name(x.at("file").str())
+        out = if x.at("done").bool() { "Je 3D-print {name} is klaar." } else { "De 3D-print {name} is gestopt op {x.at("progress").int()} procent, hij is niet af." }
+    }
+    if newest > known { mem_set("printer_ended", newest) }
+    let alert = s.at("alert").str()
+    p.bad = if alert != "" { p.bad + 1 } else { 0 }
+    if alert == "" { p.alert = "" }
+    if p.bad >= 2 && alert != p.alert {                                     // twice: the display is read by a camera, once can be a mistake
+        p.alert = alert
+        out = strings.trimSpace(out + " Er is iets mis met de 3D-printer. Ga eens kijken.")
+    }
+    out
+}
+
+// ---------- downloads ----------
+let WATCH_HALF = [".crdownload", ".part", ".partial", ".download", ".opdownload"]
+struct File { name: str, size: int, at: float }
+struct Downloads { half: {str: float}, seen: {str: bool}, first: bool }     // half: since when a download runs; seen: files that were there
+fn watch_half(name: str) -> bool { contains(WATCH_HALF, strings.toLower(filepath.ext(name))) }
+
+// Only downloads that took a while: the user saw the short ones himself.
+let WATCH_LONG = 15.0
+fn watch_downloads(d: &Downloads, files: [File], t: float) -> str {
+    let mut there: {str: bool} = {}
+    for f in files { there[f.name] = true }
+    let mut long = false
+    for k in keys(d.half) { if !has(there, k) {
+        if t - d.half[k] >= WATCH_LONG { long = true }
+        delete(d.half, k)
+    } }
+    let mut done: [str] = []
+    for f in files {
+        if watch_half(f.name) {
+            if !has(d.half, f.name) { d.half[f.name] = t }
+        } else if f.size > 0 && !has(d.seen, f.name) {                      // Firefox makes the real name at once, empty
+            d.seen[f.name] = true
+            push(done, f.name)
+        }
+    }
+    let first = d.first
+    d.first = false
+    if first || !long || len(done) == 0 { return "" }                       // long without a new file: cancelled
+    if len(done) > 1 { "{len(done)} downloads zijn klaar." } else { "De download {short(strings.trimSuffix(done[0], filepath.ext(done[0])), 60)} is klaar." }
+}
+fn watch_files(dir: str) -> [File]! {
+    let mut out: [File] = []
+    for e in os.readDir(dir)? {
+        if e.isDir() { continue }
+        let i = e.info() catch { continue }
+        push(out, File{name: e.name(), size: int(i.size()), at: float(i.modTime().unix())})
+    }
+    out
+}
+
+// ---------- appointments ----------
+let WATCH_AGENDA = `Geef mijn afspraken van vandaag en morgen uit de agenda. Antwoord met alleen een JSON-lijst, zonder uitleg, met dubbele aanhalingstekens: [{"start": "2026-12-30T15:00", "title": "..."}]. Lokale tijd. Laat dingen die de hele dag duren weg. Geen afspraken: []. Verander niets.`
+// Puts the appointments in the list of later. false: that was no answer.
+fn watch_agenda(answer: str) -> bool {
+    let a = strings.index(answer, "[")
+    let b = strings.lastIndex(answer, "]")
+    if a < 0 || b < a { return false }
+    let all = json.parse(answer[a..b + 1]) catch { return false }
+    let t = later_clock()
+    later_drop(fn(l: Alarm) -> bool { l.act == "event" && later_when(l) > t })
+    let old = map(filter(later_all(), fn(l: Alarm) -> bool { l.act == "event" }), fn(l: Alarm) -> float { l.at })
+    let told = mem_get("told").float()                                      // the start of the last one that was announced
+    for x in all.items() {
+        let title = short(x.at("title").str(), 80)
+        let s = x.at("start").str()
+        if title == "" || len(s) < 16 { continue }
+        let at = time.parseInLocation("2006-01-02T15:04", s[..16], time.Local) catch { continue }
+        let when = float(at.unix())
+        if when > t && when > told && !contains(old, when) { later_add(when, "", "event", title) }
+    }
+    true
+}
+
+// ---------- all of it, in the background ----------
+// tell: says it when it is quiet. ask: a question for Hermes. awake: false in the sleep.
+fn watch_start(tell: fn(str), ask: fn(str) -> str, awake: fn() -> bool) {
+    let every = fn(seconds: float, what: str, work: fn() -> !) {
+        task.start(fn() {
+            let mut last = ""
+            while true {
+                task.try(fn() {
+                    work() catch e {
+                        if "{e}" != last { print("watch {what}:", e) }      // the printer is off for days: say it once
+                        last = "{e}"
+                        return
+                    }
+                    last = ""
+                }) catch e { print("watch {what}:", e) }
+                sleep(seconds)
+            }
+        })
+    }
+    let say = fn(t: str) { if t != "" { tell(t) } }
+    let p = &Printer{alert: "", bad: 0}
+    every(30.0, "printer", fn() -> ! { say(watch_printer(p, json.parse(str(hands_printer_get("/status")?))?, now())) })
+    let half: {str: float} = {}
+    let seen: {str: bool} = {}
+    let d = &Downloads{half: half, seen: seen, first: true}
+    let dir = filepath.join(env("USERPROFILE"), "Downloads")
+    every(3.0, "downloads", fn() -> ! { say(watch_downloads(d, watch_files(dir)?, now())) })
+    every(60.0, "screens", fn() -> ! {
+        if !awake() || pc_locked() { return }
+        let h = pc_act("GetForegroundWindow", [])
+        for w in pc_windows() { if w.h == h && w.exe != "nova" {
+            let a = pc_where(h).area
+            let m = pc_monitors()
+            for k in keys(m) { if m[k].left <= (a.left + a.right) / 2 && (a.left + a.right) / 2 < m[k].right && m[k].top <= (a.top + a.bottom) / 2 && (a.top + a.bottom) / 2 < m[k].bottom { mem_used(w.exe, k) } }
+        } }
+    })
+    every(5.0, "agenda", fn() -> ! {
+        if !awake() || now() < watch_next.at { return }
+        watch_next.at = now() + 600.0
+        if watch_agenda(ask(WATCH_AGENDA)) { if watch_next.at > now() { watch_next.at = now() + 1800.0 } } else { fail "Hermes gave no list" }
+    })
+}
+struct Next { at: float }
+let watch_next = &Next{at: 0.0}                                             // when Hermes is asked for the appointments again
+fn watch_again() { watch_next.at = 0.0 }                                    // something in the calendar changed
+
+// ---------- tests ----------
+test "watch: prints" {
+    mem_test()
+    let p = &Printer{alert: "", bad: 0}
+    let s = fn(prints: str, alert: str) -> &json.Value { json.parse(`{"alert": ` + alert + `, "prints": [` + prints + `]}`) catch { nil } }
+    let one = `{"done": true, "ended_ms": 1000000, "file": "base_6h44m novs..gcode", "progress": 100}`
+    assert watch_printer(p, s(one, "null"), 1010.0) == ""                   // was there already
+    let two = one + `, {"done": true, "ended_ms": 2000000, "file": "arm_nova 6h5m.gcode", "progress": 100}`
+    assert watch_printer(p, s(two, "null"), 2010.0) == "Je 3D-print arm nova is klaar." && watch_printer(p, s(two, "null"), 2040.0) == ""
+    let bad = two + `, {"done": false, "ended_ms": 3000000, "file": "phone_nova.gcode", "progress": 60}`
+    assert watch_printer(p, s(bad, "null"), 3010.0) == "De 3D-print phone nova is gestopt op 60 procent, hij is niet af."
+    assert watch_printer(p, s(bad, `"error"`), 3040.0) == "" && strings.contains(watch_printer(p, s(bad, `"error"`), 3070.0), "iets mis") && watch_printer(p, s(bad, `"error"`), 3100.0) == ""
+    assert watch_printer(p, s(bad + `, {"done": true, "ended_ms": 4000000, "file": "x.gcode"}`, "null"), 900000.0) == ""      // long ago
+    mem_test()
+}
+
+test "watch: downloads" {
+    let half: {str: float} = {}
+    let seen: {str: bool} = {}
+    let d = &Downloads{half: half, seen: seen, first: true}
+    let f = fn(names: [str]) -> [File] { map(names, fn(n: str) -> File { File{name: n, size: if_size(n), at: 0.0} }) }
+    assert watch_downloads(d, f(["old.txt"]), 0.0) == ""
+    assert watch_downloads(d, f(["old.txt", "empty game.zip", "aX.zip.part"]), 3.0) == ""
+    assert watch_downloads(d, f(["old.txt", "empty game.zip", "aX.zip.part"]), 30.0) == ""
+    d.seen["x"] = true
+    assert watch_downloads(d, f(["old.txt", "game.zip"]), 33.0) == "De download game is klaar."
+    watch_downloads(d, f(["old.txt", "game.zip", "b.crdownload"]), 40.0)
+    assert watch_downloads(d, f(["old.txt", "game.zip", "small.pdf"]), 43.0) == ""                       // took three seconds
+    watch_downloads(d, f(["old.txt", "game.zip", "small.pdf", "c.crdownload"]), 50.0)
+    assert watch_downloads(d, f(["old.txt", "game.zip", "small.pdf"]), 90.0) == ""                       // cancelled
+}
+fn if_size(n: str) -> int { if strings.hasPrefix(n, "empty") { 0 } else { 5 } }
+
+test "watch: appointments" {
+    mem_test()
+    let real = later_clock
+    let t = float(time.date(2026, 12, 29, 12, 0, 0, 0, time.Local).unix())
+    later_clock = fn() -> float { t }
+    assert !watch_agenda("Ik kan de agenda niet lezen.")
+    assert watch_agenda("Hier: " + `[{"start": "2026-12-29T15:00", "title": "Tandarts"}, {"start": "2026-12-29T09:00", "title": "voorbij"}, {"start": "x", "title": "y"}]`)
+    assert len(later_all()) == 1 && later_all()[0].text == "Tandarts" && later_when(later_all()[0]) == t + 3.0 * 3600.0 - 900.0
+    assert watch_agenda(`[{"start": "2026-12-29T16:00", "title": "Tandarts"}]`) && len(later_all()) == 1 && later_all()[0].at == t + 4.0 * 3600.0      // moved
+    assert watch_agenda("[]") && len(later_all()) == 0
+    later_clock = real
+    mem_test()
+}

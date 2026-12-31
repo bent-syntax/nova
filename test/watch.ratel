@@ -1,0 +1,3 @@
+// STUB: nothing is watched in a test.
+fn watch_start(tell: fn(str), ask: fn(str) -> str, awake: fn() -> bool) { }
+fn watch_again() { }

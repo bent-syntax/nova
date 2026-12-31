@@ -1,0 +1,1031 @@
+// What one camera picture says about a face: where it is, 478 points on it, whose it is, and signs of a photo or a screen. All on this PC, no picture is kept.
+// sight.ratel puts these measurements together over time and decides. The sums with pictures follow OpenCV 5.1 to the point: the limits in sight.ratel were measured with it.
+use "./base.ratel"
+use "bytes"
+use "camera"
+use "crypto/sha256"
+use "encoding/hex"
+use "image/jpeg"
+use "math"
+use "model"
+use "os"
+use "path/filepath"
+use "slices"
+use "sync"
+use "task"
+
+let LOOK_SHA = {
+    "face_detection_yunet_2023mar": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    "face_landmarks_detector": "3cdfb2d9d9b3cfea1420e399e4a580b020083f91440ca68d3682bd0f2626a2e3",
+    "face_recognition_sface_2021dec": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+    "minifasnet_v2": "d7b3cd9ba8a7ceb13baa8c4720902e27ca3112eff52f926c08804af6b6eecc7b",
+    "object_detection_nanodet_2022nov": "4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186",
+    "lr_asd_talkset": "1fe1311741cec888a5f3a84bfdd6973f611d1c45187214ffe632035605cfa17b",
+    "palm_detection_mediapipe_2023feb": "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c",
+    "handpose_estimation_mediapipe_2023feb": "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c",
+}
+
+struct Look { x: float, y: float, w: float, h: float, p: [float], score: float }     // a face; p: x, y of 5 points (eyes, nose, mouth corners)
+struct LookPoint { x: float, y: float, z: float }
+struct LookRow { yaw: float, pitch: float, u: float, v: float, eye: float, mouth: float, lean: float }
+struct LookThing { kind: int, score: float, x1: float, y1: float, x2: float, y2: float }
+
+let mut look_nets: {str: &model.Model} = {}
+let mut look_lock = &sync.Mutex{}
+
+// A model that somebody changed is not used: the program stops looking, and nobody is recognised by face.
+fn look_net(name: str) -> &model.Model! {
+    look_lock.lock()
+    let mut m = get(look_nets, name, nil)
+    let mut bad = ""
+    if m == nil {
+        task.try(fn() { m = look_open(name) catch err {
+            bad = "{err}"
+            nil
+        } }) catch err { bad = "{err}" }
+        if bad == "" { look_nets[name] = m }
+    }
+    look_lock.unlock()
+    if bad != "" { fail bad }
+    m
+}
+fn look_open(name: str) -> &model.Model! {
+    let mut data = os.readFile(home(filepath.join("models", "face", name + ".onnx")))?
+    let h = sha256.sum256(data)
+    if hex.encodeToString(h[..]) != LOOK_SHA[name] { fail "the model file {name} was changed" }
+    // YuNet says that a picture is 640 x 640, but it works for every size: change those two numbers into names.
+    if name == "face_detection_yunet_2023mar" { data = bytes.replace(data, look_raw([10, 3, 8, 128, 5, 10, 3, 8, 128, 5]), look_raw([10, 3, 18, 1, 104, 10, 3, 18, 1, 119]), 1) }
+    model.load(data, look_if(name == "lr_asd_talkset", 3, 1))?
+}
+fn look_raw(xs: [int]) -> [byte] { map(xs, fn(x: int) -> byte { byte(x) }) }
+fn look_if(a: bool, b: int, c: int) -> int { if a { b } else { c } }
+fn look_run(name: str, x: [f32], shape: [int]) -> [model.Tensor]! { look_net(name)?.run(model.floats(x, shape...))? }
+fn look_out(name: str, out: [model.Tensor], which: str) -> [f32]! {
+    let i = slices.index(look_net(name)?.outputs, which)
+    if i < 0 { fail "the model {name} has no {which}" }
+    out[i].f
+}
+
+// ---------- pictures as OpenCV makes them ----------
+
+fn look_byte(x: float) -> byte { byte(int(min(max(math.roundToEven(x), 0.0), 255.0))) }
+
+// A jpg exactly as libjpeg-turbo (OpenCV) reads it: its whole-number cosines, and the colours between two colour points mixed. The decoder of Go rounds a bit differently and takes the nearest colour;
+// that moved the numbers of look_skin and look_ripple over a limit in 3 of 1080 pictures. An error for what is no picture or bigger than 1920. Other kinds than the phone sends go to camera.decode.
+fn look_decode(jpg: [byte]) -> &camera.Picture! {
+    let size = jpeg.decodeConfig(bytes.newReader(jpg))?
+    if max(size.width, size.height) > 1920 || min(size.width, size.height) < 1 { fail "this picture is {size.width} x {size.height}" }
+    let p = look_jpeg(jpg)?
+    if p == nil { camera.decode(jpg)? } else { p }
+}
+
+let LOOK_ZIGZAG = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+struct LookCodes { first: [int], count: [int], at: [int], values: [byte] }       // for every length: the first code, how many, and where their values start
+struct LookBits { d: [byte], at: int, bits: int, have: int }
+impl LookBits {
+    fn bit(mut self) -> int {
+        if self.have == 0 {
+            let mut b = 0                                    // behind the end, or at a marker: zeros
+            if self.at < len(self.d) {
+                b = int(self.d[self.at])
+                if b != 255 { self.at += 1 } else if self.at + 1 < len(self.d) && self.d[self.at + 1] == byte(0) { self.at += 2 } else { b = 0 }
+            }
+            self.bits = b
+            self.have = 8
+        }
+        self.have -= 1
+        self.bits >> self.have & 1
+    }
+    fn number(mut self, n: int) -> int {                     // n bits: the lower half of the values is below 0
+        let mut v = 0
+        for i in 0..n { v = v * 2 + self.bit() }
+        if n > 0 && v < 1 << (n - 1) { v - (1 << n) + 1 } else { v }
+    }
+    fn symbol(mut self, c: LookCodes) -> int! {
+        let mut code = 0
+        for n in 1..17 {
+            code = code * 2 + self.bit()
+            if code - c.first[n] < c.count[n] { return int(c.values[c.at[n] + code - c.first[n]]) }
+        }
+        fail "this picture is damaged"
+    }
+}
+struct LookPlane { h: int, v: int, q: int, dc: int, ac: int, last: int, wide: int, high: int, px: [byte] }
+
+// nil: another kind of picture.
+fn look_jpeg(d: [byte]) -> &camera.Picture! {
+    let mut quant: {int: [int]} = {}
+    let mut codes: {int: LookCodes} = {}
+    let mut planes: [&LookPlane] = []
+    let mut ids: [int] = []
+    let mut w = 0
+    let mut h = 0
+    let mut again = 0
+    let mut at = 2
+    while true {
+        if at + 4 > len(d) || d[at] != byte(255) { return nil }
+        let kind = int(d[at + 1])
+        let end = at + 2 + int(d[at + 2]) * 256 + int(d[at + 3])
+        if end > len(d) { return nil }
+        let s = d[at + 4..end]
+        at = end
+        if kind == 0xDB {
+            let mut i = 0
+            while i + 65 <= len(s) {
+                if s[i] > byte(3) { return nil }
+                quant[int(s[i])] = map(s[i + 1..i + 65], fn(x: byte) -> int { int(x) })
+                i += 65
+            }
+        } else if kind == 0xC4 {
+            let mut i = 0
+            while i + 17 <= len(s) {
+                let mut c = LookCodes{first: look_ints(17), count: look_ints(17), at: look_ints(17), values: []}
+                let mut code = 0
+                let mut all = 0
+                for n in 1..17 {
+                    c.first[n] = code
+                    c.count[n] = int(s[i + n])
+                    c.at[n] = all
+                    all += c.count[n]
+                    code = (code + c.count[n]) * 2
+                }
+                if i + 17 + all > len(s) { return nil }
+                c.values = s[i + 17..i + 17 + all]
+                codes[int(s[i])] = c
+                i += 17 + all
+            }
+        } else if kind == 0xC0 {
+            if len(s) != 15 || s[0] != byte(8) || s[5] != byte(3) { return nil }
+            h = int(s[1]) * 256 + int(s[2])
+            w = int(s[3]) * 256 + int(s[4])
+            for i in 0..3 {
+                push(ids, int(s[6 + i * 3]))
+                push(planes, &LookPlane{h: int(s[7 + i * 3]) >> 4, v: int(s[7 + i * 3]) & 15, q: int(s[8 + i * 3]), dc: 0, ac: 0, last: 0, wide: 0, high: 0, px: []})
+            }
+        } else if kind == 0xDD && len(s) == 2 { again = int(s[0]) * 256 + int(s[1]) }
+        else if kind == 0xDA {
+            if len(planes) != 3 || len(s) != 10 || s[0] != byte(3) { return nil }
+            for i in 0..3 {
+                if int(s[1 + i * 2]) != ids[i] { return nil }
+                planes[i].dc = int(s[2 + i * 2]) >> 4
+                planes[i].ac = 16 + int(s[2 + i * 2]) & 15
+            }
+            break
+        } else if kind == 0xE1 || kind == 0xEE || kind < 0xE0 && kind != 0xDD { return nil }       // turned, other colours, or in steps
+    }
+    let big = planes[0]
+    if !(big.h == 1 && big.v == 1 || big.h == 2 && big.v <= 2 && big.v > 0) || w < 1 || h < 1 { return nil }
+    let across = (w + big.h * 8 - 1) / (big.h * 8)
+    let down = (h + big.v * 8 - 1) / (big.v * 8)
+    for i, p in planes {
+        if i > 0 && (p.h != 1 || p.v != 1) || !has(quant, p.q) || !has(codes, p.dc) || !has(codes, p.ac) { return nil }
+        p.wide = across * p.h * 8
+        p.high = down * p.v * 8
+        p.px = slices.repeat([byte(0)], p.wide * p.high)
+    }
+    let r = &LookBits{d: d, at: at, bits: 0, have: 0}
+    for n in 0..across * down {
+        if again > 0 && n > 0 && n % again == 0 {            // a new start: behind the marker
+            r.have = 0
+            while r.at + 1 < len(d) && !(d[r.at] == byte(255) && d[r.at + 1] >= byte(0xD0) && d[r.at + 1] <= byte(0xD7)) { r.at += 1 }
+            r.at += 2
+            for p in planes { p.last = 0 }
+        }
+        for p in planes {
+            let q = quant[p.q]
+            let dc = codes[p.dc]
+            let ac = codes[p.ac]
+            for j in 0..p.v { for i in 0..p.h {
+                let mut b = look_ints(64)
+                let n0 = r.symbol(dc)?
+                if n0 > 15 { fail "this picture is damaged" }
+                p.last += r.number(n0)
+                b[0] = p.last * q[0]
+                let mut k = 1
+                while k < 64 {
+                    let x = r.symbol(ac)?
+                    if x & 15 == 0 {
+                        if x != 0xF0 { break }
+                        k += 16
+                        continue
+                    }
+                    k += x >> 4
+                    if k > 63 { fail "this picture is damaged" }
+                    b[LOOK_ZIGZAG[k]] = r.number(x & 15) * q[k]
+                    k += 1
+                }
+                look_cosines(b, p, (n % across * p.h + i) * 8, (n / across * p.v + j) * 8)
+            } }
+        }
+    }
+    look_colours(w, h, planes)
+}
+// jidctint.c of libjpeg: 8 numbers, step apart, in their place.
+fn look_eight(b_: [int], at: int, step: int, down: int) {
+    let mut b = b_
+    let g = fn(i: int) -> int { b[at + i * step] }
+    let z1 = (g(2) + g(6)) * 4433
+    let t2 = z1 - g(6) * 15137
+    let t3 = z1 + g(2) * 6270
+    let t0 = (g(0) + g(4)) << 13
+    let t1 = (g(0) - g(4)) << 13
+    let even = [t0 + t3, t1 + t2, t1 - t2, t0 - t3]
+    let z5 = (g(7) + g(3) + g(5) + g(1)) * 9633
+    let y1 = (g(7) + g(1)) * -7373
+    let y2 = (g(5) + g(3)) * -20995
+    let y3 = (g(7) + g(3)) * -16069 + z5
+    let y4 = (g(5) + g(1)) * -3196 + z5
+    let odd = [g(1) * 12299 + y1 + y4, g(3) * 25172 + y2 + y3, g(5) * 16819 + y2 + y4, g(7) * 2446 + y1 + y3]
+    for i in 0..4 {
+        b[at + i * step] = (even[i] + odd[i] + (1 << (down - 1))) >> down
+        b[at + (7 - i) * step] = (even[i] - odd[i] + (1 << (down - 1))) >> down
+    }
+}
+fn look_cosines(b: [int], p: &LookPlane, x: int, y: int) {
+    for i in 0..8 { look_eight(b, i, 8, 11) }
+    for i in 0..8 { look_eight(b, i * 8, 1, 18) }
+    for j in 0..8 { for i in 0..8 { p.px[(y + j) * p.wide + x + i] = byte(min(max(b[j * 8 + i] + 128, 0), 255)) } }
+}
+fn look_colours(w: int, h: int, planes: [&LookPlane]) -> &camera.Picture {
+    let wide = planes[0].h == 2
+    let halved = planes[0].v == 2
+    let cw: int = if wide { (w + 1) / 2 } else { w }
+    let ch: int = if halved { (h + 1) / 2 } else { h }
+    let mut pix = slices.repeat([byte(0)], w * h * 3)
+    let line = [look_ints(w + 1), look_ints(w + 1)]
+    let mut sums = look_ints(cw)
+    for y in 0..h {
+        for k in 0..2 {
+            let c = planes[k + 1].px
+            let c_wide = planes[k + 1].wide
+            let mut out = line[k]
+            if !wide {
+                for x in 0..w { out[x] = int(c[y * c_wide + x]) }
+                continue
+            }
+            let row: int = if halved { y / 2 } else { y }
+            let near: int = if halved { min(max(row + look_if(y % 2 == 0, -1, 1), 0), ch - 1) } else { row }
+            for x in 0..cw { sums[x] = int(c[row * c_wide + x]) * 3 + int(c[near * c_wide + x]) }      // times 4
+            for x in 0..cw {
+                let a = sums[x] * 3
+                out[2 * x] = (a + sums[max(x - 1, 0)] + look_if(halved, 8, 4)) >> 4
+                if 2 * x + 1 < w { out[2 * x + 1] = (a + sums[min(x + 1, cw - 1)] + look_if(halved, 7, 8)) >> 4 }
+            }
+        }
+        for x in 0..w {
+            let l = int(planes[0].px[y * planes[0].wide + x])
+            let b = line[0][x] - 128
+            let r = line[1][x] - 128
+            let at = (y * w + x) * 3
+            pix[at] = byte(min(max(l + ((91881 * r + 32768) >> 16), 0), 255))
+            pix[at + 1] = byte(min(max(l + ((-22554 * b - 46802 * r + 32768) >> 16), 0), 255))
+            pix[at + 2] = byte(min(max(l + ((116130 * b + 32768) >> 16), 0), 255))
+        }
+    }
+    &camera.Picture{W: w, H: h, Pix: pix}
+}
+fn look_ints(n: int) -> [int] { slices.repeat([0], n) }
+fn look_floats(n: int) -> [float] { slices.repeat([0.0], n) }
+
+// The matrix goes from the new picture to the old one. n: bytes for each point.
+fn look_warp(pix: [byte], pw: int, ph: int, n: int, m: [float], w: int, h: int, edge: float) -> [byte] {
+    let mut out = slices.repeat([byte(0)], w * h * n)
+    for y in 0..h {
+        for x in 0..w {
+            let sx = m[0] * float(x) + m[1] * float(y) + m[2]
+            let sy = m[3] * float(x) + m[4] * float(y) + m[5]
+            let at = (y * w + x) * n
+            if !(sx > -1.0 && sy > -1.0 && sx < float(pw) && sy < float(ph)) {
+                for c in 0..n { out[at + c] = byte(int(edge)) }
+                continue
+            }
+            let l = int(math.floor(sx))
+            let t = int(math.floor(sy))
+            let a = sx - float(l)
+            let b = sy - float(t)
+            for c in 0..n {
+                let p = look_at(pix, pw, ph, n, l, t, c, edge)
+                let q = look_at(pix, pw, ph, n, l + 1, t, c, edge)
+                let r = look_at(pix, pw, ph, n, l, t + 1, c, edge)
+                let s = look_at(pix, pw, ph, n, l + 1, t + 1, c, edge)
+                let up = p + a * (q - p)
+                let low = r + a * (s - r)
+                out[at + c] = look_byte(up + b * (low - up))
+            }
+        }
+    }
+    out
+}
+fn look_at(pix: [byte], w: int, h: int, n: int, x: int, y: int, c: int, edge: float) -> float {
+    if x < 0 || y < 0 || x >= w || y >= h { edge } else { float(pix[(y * w + x) * n + c]) }
+}
+fn look_back(m: [float]) -> [float] {       // the other way
+    let d = 1.0 / (m[0] * m[4] - m[1] * m[3])
+    let a = m[4] * d
+    let b = -m[1] * d
+    let c = -m[3] * d
+    let e = m[0] * d
+    [a, b, -a * m[2] - b * m[5], c, e, -c * m[2] - e * m[5]]
+}
+
+struct LookMix { i: [int], a: [int], b: [int] }     // point i counts for a and the next one for b, of 2048
+// area: how INTER_AREA makes a picture bigger.
+fn look_mix(from: int, to: int, scale: float, area: bool) -> LookMix {
+    let mut out = LookMix{i: look_ints(to), a: look_ints(to), b: look_ints(to)}
+    for d in 0..to {
+        let mut f = (float(d) + 0.5) * scale - 0.5
+        let mut s = int(math.floor(f))
+        f -= float(s)
+        if area {
+            s = int(math.floor(float(d) * scale))
+            f = float(d + 1) - float(s + 1) / scale
+            f = if f <= 0.0 { 0.0 } else { f - math.floor(f) }
+        }
+        if s < 0 {
+            s = 0
+            f = 0.0
+        }
+        if s >= from - 1 {
+            s = from - 1
+            f = 0.0
+        }
+        out.i[d] = s
+        out.a[d] = int(math.roundToEven((1.0 - f) * 2048.0))
+        out.b[d] = int(math.roundToEven(f * 2048.0))
+    }
+    out
+}
+// INTER_LINEAR of OpenCV. sx, sy: how many old points in a new one.
+fn look_size(p: &camera.Picture, w: int, h: int, sx: float, sy: float, area: bool) -> &camera.Picture {
+    let mx = look_mix(p.w, w, sx, area)
+    let my = look_mix(p.h, h, sy, area)
+    let mut out = slices.repeat([byte(0)], w * h * 3)
+    let mut rows = [look_ints(w * 3), look_ints(w * 3)]
+    let mut have = [-1, -1]
+    for y in 0..h {
+        for k in 0..2 {
+            let j = min(my.i[y] + k, p.h - 1)
+            if have[k] == j { continue }
+            have[k] = j
+            let mut row = rows[k]
+            let old = p.pix[j * p.w * 3..(j + 1) * p.w * 3]
+            for x in 0..w {
+                let l = mx.i[x] * 3
+                let r = min(mx.i[x] + 1, p.w - 1) * 3
+                for c in 0..3 { row[x * 3 + c] = int(old[l + c]) * mx.a[x] + int(old[r + c]) * mx.b[x] }
+            }
+        }
+        let up = rows[0]
+        let low = rows[1]
+        for i in 0..w * 3 { out[y * w * 3 + i] = byte((((my.a[y] * (up[i] >> 4)) >> 16) + ((my.b[y] * (low[i] >> 4)) >> 16) + 2) >> 2) }
+    }
+    &camera.Picture{W: w, H: h, Pix: out}
+}
+struct LookPart { from: int, to: int, part: float }
+fn look_parts(old: int, new: int, scale: float) -> [[LookPart]] {
+    let mut out: [[LookPart]] = []
+    for d in 0..new {
+        let a = float(d) * scale
+        let b = a + scale
+        let cell = min(scale, float(old) - a)
+        let i = int(math.ceil(a))
+        let j = min(int(math.floor(b)), old - 1)
+        let k = min(i, j)
+        let mut one: [LookPart] = []
+        if float(k) - a > 0.001 { push(one, LookPart{from: k - 1, to: d, part: (float(k) - a) / cell}) }
+        for x in k..j { push(one, LookPart{from: x, to: d, part: 1.0 / cell}) }
+        if b - float(j) > 0.001 { push(one, LookPart{from: j, to: d, part: min(min(b - float(j), 1.0), cell) / cell}) }
+        push(out, one)
+    }
+    out
+}
+// The picture k times as big, as resize with INTER_AREA: every new point is the average of what was there.
+fn look_area(p: &camera.Picture, k: float) -> &camera.Picture {
+    let w = int(math.roundToEven(float(p.w) * k))
+    let h = int(math.roundToEven(float(p.h) * k))
+    if k == 1.0 { return p }
+    if k > 1.0 { return look_size(p, w, h, 1.0 / k, 1.0 / k, true) }
+    let mut out = slices.repeat([byte(0)], w * h * 3)
+    if k == 0.5 && p.w % 2 == 0 && p.h % 2 == 0 {       // 640 x 480 of the phone
+        let wide = p.w * 3
+        for y in 0..h { for x in 0..w { for c in 0..3 {
+            let a = y * 2 * wide + x * 6 + c
+            out[(y * w + x) * 3 + c] = byte((int(p.pix[a]) + int(p.pix[a + 3]) + int(p.pix[a + wide]) + int(p.pix[a + wide + 3]) + 2) >> 2)
+        } } }
+        return &camera.Picture{W: w, H: h, Pix: out}
+    }
+    let xs = look_parts(p.w, w, 1.0 / k)
+    for y, ys in look_parts(p.h, h, 1.0 / k) {
+        let mut sum = look_floats(w * 3)
+        for a in ys { for x in 0..w { for b in xs[x] {
+            let at = (a.from * p.w + b.from) * 3
+            let part = a.part * b.part
+            for c in 0..3 { sum[x * 3 + c] += part * float(p.pix[at + c]) }
+        } } }
+        for i, v in sum { out[y * w * 3 + i] = look_byte(v) }
+    }
+    &camera.Picture{W: w, H: h, Pix: out}
+}
+fn look_cut(p: &camera.Picture, x1: int, y1: int, x2: int, y2: int) -> &camera.Picture { p.cut(x1, y1, x2 - x1, y2 - y1) }
+
+struct LookBox { x: float, y: float, w: float, h: float, score: float }
+// NMSBoxes: which boxes stay, the surest first; what overlaps a surer one goes.
+fn look_best(all: [LookBox], most: float) -> [int] {
+    let mut order: [int] = []
+    for i in 0..len(all) { push(order, i) }
+    slices.sortStableFunc(order, fn(a: int, b: int) -> int { if all[a].score > all[b].score { -1 } else if all[a].score < all[b].score { 1 } else { 0 } })
+    let mut out: [int] = []
+    for i in order {
+        let a = all[i]
+        let mut free = true
+        for j in out {
+            let b = all[j]
+            let both = max(0.0, min(a.x + a.w, b.x + b.w) - max(a.x, b.x)) * max(0.0, min(a.y + a.h, b.y + b.h) - max(a.y, b.y))
+            if both > 0.0 && both / (a.w * a.h + b.w * b.h - both) > most { free = false }
+        }
+        if free { push(out, i) }
+    }
+    out
+}
+
+// ---------- the face ----------
+
+// The faces in a picture, the surest first.
+fn look_find(img: &camera.Picture) -> [Look]! {
+    let k = 320.0 / float(max(img.w, img.h))
+    let small = look_area(img, k)
+    let w = (small.w + 31) / 32 * 32
+    let h = (small.h + 31) / 32 * 32
+    let mut x = slices.repeat([f32(0.0)], 3 * w * h)       // blue, green, red; what is added stays black
+    for j in 0..small.h { for i in 0..small.w { for c in 0..3 { x[(2 - c) * w * h + j * w + i] = f32(small.pix[(j * small.w + i) * 3 + c]) } } }
+    let name = "face_detection_yunet_2023mar"
+    let out = look_run(name, x, [1, 3, h, w])?
+    let mut all: [Look] = []
+    let mut boxes: [LookBox] = []
+    for s in [8, 16, 32] {
+        let sure = look_out(name, out, "cls_{s}")?
+        let there = look_out(name, out, "obj_{s}")?
+        let box = look_out(name, out, "bbox_{s}")?
+        let dots = look_out(name, out, "kps_{s}")?
+        for n in 0..len(sure) {
+            let score = math.sqrt(min(max(float(sure[n]), 0.0), 1.0) * min(max(float(there[n]), 0.0), 1.0))
+            if !(score >= 0.7) { continue }
+            let size = float(s)
+            let col = float(n % (w / s))
+            let row = float(n / (w / s))
+            let fw = math.exp(float(box[n * 4 + 2])) * size
+            let fh = math.exp(float(box[n * 4 + 3])) * size
+            let fx = (col + float(box[n * 4])) * size - fw / 2.0
+            let fy = (row + float(box[n * 4 + 1])) * size - fh / 2.0
+            let mut p: [float] = []
+            for i in 0..5 {
+                push(p, (col + float(dots[n * 10 + i * 2])) * size / k)
+                push(p, (row + float(dots[n * 10 + i * 2 + 1])) * size / k)
+            }
+            push(all, Look{x: fx / k, y: fy / k, w: fw / k, h: fh / k, p: p, score: score})
+            push(boxes, LookBox{x: math.trunc(fx), y: math.trunc(fy), w: math.trunc(fw), h: math.trunc(fh), score: score})       // whole points, as OpenCV compares them
+        }
+    }
+    let mut faces: [Look] = []
+    for i in look_best(boxes, 0.3) { push(faces, all[i]) }
+    faces
+}
+
+// 478 points in picture pixels, or an empty list when the model sees no face there.
+fn look_points(img: &camera.Picture, f: Look) -> [LookPoint]! {
+    let turn = math.atan2(f.p[3] - f.p[1], f.p[2] - f.p[0])
+    let size = 1.5 * max(f.w, f.h)
+    let cx = f.x + f.w / 2.0
+    let cy = f.y + f.h / 2.0
+    let a = math.cos(turn) * size / 256.0       // the way back: from the crop of 256 x 256 to the picture
+    let b = math.sin(turn) * size / 256.0
+    let m = [a, -b, cx - 128.0 * a + 128.0 * b, b, a, cy - 128.0 * b - 128.0 * a]
+    let crop = look_warp(img.pix, img.w, img.h, 3, m, 256, 256, 0.0)
+    let out = look_run("face_landmarks_detector", map(crop, fn(v: byte) -> f32 { f32(v) / 255.0 }), [1, 256, 256, 3])?
+    let mut dots: [f32] = []
+    let mut seen: [f32] = []
+    for o in out {
+        if len(o.f) == 1434 && len(dots) == 0 { dots = o.f }
+        if len(o.f) == 1 && len(seen) == 0 { seen = o.f }       // the first single number is the presence
+    }
+    if len(dots) == 0 || len(seen) == 0 { fail "the model of the face points gave something else" }
+    let mut p: [LookPoint] = []
+    if !(seen[0] > 0.5) { return p }
+    for i in 0..478 {
+        let x = float(dots[i * 3])
+        let y = float(dots[i * 3 + 1])
+        push(p, LookPoint{x: m[0] * x + m[1] * y + m[2], y: m[3] * x + m[4] * y + m[5], z: float(dots[i * 3 + 2]) * size / 256.0})
+    }
+    p
+}
+
+fn look_gap(p: [LookPoint], a: int, b: int) -> float { math.hypot(p[a].x - p[b].x, p[a].y - p[b].y) }
+fn look_deg(y: float, x: float) -> float { math.atan2(y, x) * 180.0 / math.Pi }
+// How far the eyes are open: height against width, the average of both.
+fn look_eyes(p: [LookPoint]) -> float {
+    let one = fn(u: int, l: int, u2: int, l2: int, i: int, o: int) -> float { (look_gap(p, u, l) + look_gap(p, u2, l2)) / (2.0 * look_gap(p, i, o) + 0.000001) }
+    (one(159, 145, 158, 153, 33, 133) + one(386, 374, 385, 380, 362, 263)) / 2.0
+}
+fn look_mouth(p: [LookPoint]) -> float { look_gap(p, 13, 14) / (look_gap(p, 10, 152) + 0.000001) }
+// Degrees: plus is a face that turns to its own left, plus is down.
+fn look_yaw(p: [LookPoint]) -> float { look_deg(p[263].z - p[33].z, look_gap(p, 263, 33)) }
+fn look_pitch(p: [LookPoint]) -> float { look_deg(p[152].z - p[10].z, look_gap(p, 152, 10)) }
+// How far the head leans to its own right shoulder, in degrees.
+fn look_lean(p: [LookPoint]) -> float { look_deg(p[33].y - p[263].y, p[263].x - p[33].x) }
+// Where the tip of the nose is between the outer eye corners and the chin: (sideways, down). On a flat photo this stays the same however you turn or tilt it, on a head it moves.
+// Measured on 32 people and 60 fakes: .01 per degree sideways, .0085 up and down; a photo or a phone that somebody moves in front of the camera stays within .15 to .2.
+fn look_nose(p: [LookPoint]) -> [float] {
+    let a = p[33]
+    let bx = p[263].x - a.x
+    let by = p[263].y - a.y
+    let cx = p[152].x - a.x
+    let cy = p[152].y - a.y
+    let nx = p[1].x - a.x
+    let ny = p[1].y - a.y
+    let d = bx * cy - cx * by
+    if d == 0.0 { return [0.0, 0.0] }
+    [(nx * cy - cx * ny) / d, (bx * ny - nx * by) / d]
+}
+fn look_row(p: [LookPoint]) -> LookRow {
+    let n = look_nose(p)
+    LookRow{yaw: look_yaw(p), pitch: look_pitch(p), u: n[0], v: n[1], eye: look_eyes(p), mouth: look_mouth(p), lean: look_lean(p)}
+}
+
+// Where the five points must be in the picture of 112 x 112 that SFace knows; their middle is 56.0262, 71.9008 (alignCrop of OpenCV).
+let LOOK_PLACES = [38.2946, 51.6963, 73.5318, 51.5014, 56.0252, 71.7366, 41.5493, 92.3655, 70.7299, 92.2041]
+// The face as 128 numbers, together of length 1.
+fn look_who(img: &camera.Picture, f: Look) -> [f32]! {
+    let mut mx = 0.0
+    let mut my = 0.0
+    for i in 0..5 {
+        mx += f.p[i * 2] / 5.0
+        my += f.p[i * 2 + 1] / 5.0
+    }
+    let mut size = 0.0
+    let mut a = 0.0
+    let mut b = 0.0
+    for i in 0..5 {       // least squares: which turn and scale brings the points nearest to their places?
+        let x = f.p[i * 2] - mx
+        let y = f.p[i * 2 + 1] - my
+        let u = LOOK_PLACES[i * 2] - 56.0262
+        let v = LOOK_PLACES[i * 2 + 1] - 71.9008
+        size += x * x + y * y
+        a += u * x + v * y
+        b += v * x - u * y
+    }
+    let k = size / (a * a + b * b)
+    if !(k > 0.0) || math.isInf(k, 0) { fail "this face has no good points" }
+    a *= k
+    b *= k
+    let crop = look_warp(img.pix, img.w, img.h, 3, [a, b, mx - a * 56.0262 - b * 71.9008, -b, a, my + b * 56.0262 - a * 71.9008], 112, 112, 0.0)
+    let mut x = slices.repeat([f32(0.0)], 3 * 112 * 112)       // red, green, blue
+    for i in 0..112 * 112 { for c in 0..3 { x[c * 112 * 112 + i] = f32(crop[i * 3 + c]) } }
+    let mut e = look_run("face_recognition_sface_2021dec", x, [1, 3, 112, 112])?[0].f
+    let mut sum = 0.0
+    for v in e { sum += float(v) * float(v) }
+    if len(e) != 128 || !(sum > 0.0) { fail "the model of the faces gave something else" }
+    map(e, fn(v: f32) -> f32 { v / f32(math.sqrt(sum)) })
+}
+
+// 0 to 1: does it look like a live face and not like paper or a screen? A small network that was trained on photos and replays.
+fn look_skin(img: &camera.Picture, f: Look) -> float! {
+    let w = float(img.w)
+    let h = float(img.h)
+    let scale = min(min((h - 1.0) / f.h, (w - 1.0) / f.w), 2.7)
+    let bw = f.w * scale
+    let bh = f.h * scale
+    let l = min(max(f.x + f.w / 2.0 - bw / 2.0, 0.0), w - 1.0 - bw)
+    let t = min(max(f.y + f.h / 2.0 - bh / 2.0, 0.0), h - 1.0 - bh)
+    // A near face is cut at the edge of the picture, and there Python's 32 bits gave 479 or 478.99997: one row more or less, by the last bit of the face box. That moved the number by up to .1, and once a photo got by.
+    // That bit cannot be known here, so where an edge is that close to a whole point both cuts are measured and the lowest number counts.
+    let mut least = 1.0
+    for x1 in look_near(l) { for y1 in look_near(t) { for x2 in look_near(l + bw) { for y2 in look_near(t + bh) {
+        least = min(least, look_skin_of(look_cut(img, x1, y1, x2 + 1, y2 + 1))?)
+    } } } }
+    least
+}
+fn look_near(v: float) -> [int] {
+    let a = int(v - 0.002)
+    let b = int(v + 0.002)
+    if a == b { [a] } else { [a, b] }
+}
+fn look_skin_of(c: &camera.Picture) -> float! {
+    if c.w < 1 || c.h < 1 { fail "no face to look at" }
+    let s = look_size(c, 80, 80, float(c.w) / 80.0, float(c.h) / 80.0, false)
+    let mut x = slices.repeat([f32(0.0)], 3 * 80 * 80)
+    for i in 0..80 * 80 { for k in 0..3 { x[(2 - k) * 6400 + i] = f32(s.pix[i * 3 + k]) } }
+    let e = look_run("minifasnet_v2", x, [1, 3, 80, 80])?[0].f
+    let mut top = e[0]
+    for v in e { top = max(top, v) }
+    let mut sum = 0.0
+    for v in e { sum += math.exp(float(v - top)) }
+    let live = math.exp(float(e[1] - top)) / sum
+    if !(live >= 0.0) { fail "the model of the skin gave no number" }
+    live
+}
+
+let LOOK_THINGS = [62, 63, 67]                       // a screen, a laptop, a phone; 0 is a person
+let LOOK_MEAN = [123.675, 116.28, 103.53]            // red, green, blue
+let LOOK_STD = [58.395, 57.12, 57.375]
+// People, screens and phones.
+fn look_things(img: &camera.Picture, least: float) -> [LookThing]! {
+    let k = 416.0 / float(max(img.w, img.h))
+    let small = look_size(img, int(math.roundToEven(float(img.w) * k)), int(math.roundToEven(float(img.h) * k)), 1.0 / k, 1.0 / k, false)
+    let mut x = slices.repeat([f32(0.0)], 3 * 416 * 416)
+    for c in 0..3 {
+        let from = (2 - c) * 416 * 416      // blue first
+        for i in 0..416 * 416 { x[from + i] = f32(-LOOK_MEAN[c] / LOOK_STD[c]) }
+        for j in 0..small.h { for i in 0..small.w { x[from + j * 416 + i] = f32((float(small.pix[(j * small.w + i) * 3 + c]) - LOOK_MEAN[c]) / LOOK_STD[c]) } }
+    }
+    let out = look_run("object_detection_nanodet_2022nov", x, [1, 3, 416, 416])?
+    let mut cls: [f32] = []
+    let mut reg: [f32] = []
+    for o in out { if o.shape[len(o.shape) - 1] == 80 { for v in o.f { push(cls, v) } } else if o.shape[len(o.shape) - 1] == 32 { for v in o.f { push(reg, v) } } }
+    let mut at: [float] = []                         // x, y and step of every place
+    for s in [8, 16, 32] { for j in 0..416 / s { for i in 0..416 / s {
+        push(at, float(i * s) + 0.5 * float(s - 1))
+        push(at, float(j * s) + 0.5 * float(s - 1))
+        push(at, float(s))
+    } } }
+    if len(cls) / 80 != len(at) / 3 || len(reg) / 32 != len(at) / 3 { fail "the model of the things gave something else" }
+    let mut found: [LookThing] = []
+    for c in [0, 62, 63, 67] {
+        let mut boxes: [LookBox] = []
+        for n in 0..len(cls) / 80 {
+            let score = float(cls[n * 80 + c])
+            if !(score > least) { continue }
+            let mut d = [0.0, 0.0, 0.0, 0.0]        // from the middle to the left, top, right and bottom
+            for i in 0..4 {
+                let r = reg[n * 32 + i * 8..n * 32 + i * 8 + 8]
+                let mut sum = 0.0
+                for j, v in r {
+                    let e = math.exp(float(v - slices.max(r)))
+                    sum += e
+                    d[i] += e * float(j)
+                }
+                d[i] = d[i] / sum * at[n * 3 + 2]
+            }
+            let l = (at[n * 3] - d[0]) / k
+            let t = (at[n * 3 + 1] - d[1]) / k
+            push(boxes, LookBox{x: l, y: t, w: (at[n * 3] + d[2]) / k - l, h: (at[n * 3 + 1] + d[3]) / k - t, score: score})
+        }
+        for i in look_best(boxes, 0.5) {
+            let b = boxes[i]
+            push(found, LookThing{kind: c, score: b.score, x1: b.x, y1: b.y, x2: b.x + b.w, y2: b.y + b.h})
+        }
+    }
+    found
+}
+
+// One of these things is a phone that this person holds: near the face, below the eyes, as big as a phone in a hand.
+fn look_in_hand(f: Look, found: [LookThing], least: float) -> bool {
+    let cx = f.x + f.w / 2.0
+    let cy = f.y + f.h / 2.0
+    for o in found {
+        let size = max(o.x2 - o.x1, o.y2 - o.y1)
+        let y = (o.y1 + o.y2) / 2.0
+        if o.kind == 67 && o.score > least && 0.15 * f.w < size && size < 2.2 * f.w && y > f.y + 0.3 * f.h && abs((o.x1 + o.x2) / 2.0 - cx) < 2.5 * f.w && y - cy < 4.5 * f.h { return true }
+    }
+    false
+}
+// Is he on his phone? 1 = seen, .5 = perhaps, 0 = no. The whole picture, and then closer: a phone is small. Measured on public pictures: 1 in about half of those with a phone in the hand, a false alarm in about 1 of 20.
+// In his own room a phone in the hand scores .2 to .5, and without one it stays under .2 (2026-12-28).
+fn look_phoning(img: &camera.Picture, f: Look) -> float! {
+    let all = look_things(img, 0.2)?
+    if look_in_hand(f, all, 0.3) { return 1.0 }
+    let l = int(max(0.0, f.x - 2.3 * f.w))
+    let r = int(min(float(img.w), f.x + 3.3 * f.w))
+    let t = int(max(0.0, f.y - 0.2 * f.h))
+    let b = int(min(float(img.h), float(t) + 5.6 * f.w))
+    let mut near: [LookThing] = []
+    if min(r - l, b - t) > 40 {
+        for o in look_things(look_cut(img, l, t, r, b), 0.28)? {
+            push(near, LookThing{kind: o.kind, score: o.score, x1: o.x1 + float(l), y1: o.y1 + float(t), x2: o.x2 + float(l), y2: o.y2 + float(t)})
+        }
+    }
+    if look_in_hand(f, near, 0.4) { 1.0 } else if look_in_hand(f, all, 0.2) || look_in_hand(f, near, 0.28) { 0.5 } else { 0.0 }
+}
+// Only the phone or screen that is held up to the camera, cut out of the picture, or nil.
+fn look_shown(img: &camera.Picture) -> &camera.Picture! { look_held(img, look_things(img, 0.3)?) }
+fn look_held(img: &camera.Picture, found: [LookThing]) -> &camera.Picture {
+    let mut b = LookThing{kind: 0, score: 0.0, x1: 0.0, y1: 0.0, x2: 0.0, y2: 0.0}
+    let area = fn(o: LookThing) -> float { (o.x2 - o.x1) * (o.y2 - o.y1) }
+    for o in found {
+        if (o.kind != 62 && o.kind != 67) || !(o.score > 0.3) { continue }
+        if b.kind == 0 || (o.kind == 67 && b.kind != 67) || o.kind == b.kind && area(o) > area(b) { b = o }
+    }
+    if b.kind == 0 { return nil }
+    let l = max(0, int(b.x1))
+    let t = max(0, int(b.y1))
+    let w = min(img.w, int(b.x2)) - l
+    let h = min(img.h, int(b.y2)) - t
+    if min(w, h) <= 50 || float(w * h) >= 0.8 * float(img.w * img.h) { return nil }
+    img.cut(l, t, w, h)
+}
+
+// ---------- stripes ----------
+
+// The Fourier transform of re + i im, for every length (Bluestein: a length that is no power of 2 becomes a convolution).
+struct LookWave { n: int, m: int, cos: [float], sin: [float], re: [float], im: [float] }       // cos and sin of pi k² / n; re and im: the transform of that, for the convolution
+fn look_wave(n: int) -> LookWave {
+    let mut m = 1
+    while m < 2 * n { m *= 2 }
+    let mut w = LookWave{n: n, m: m, cos: [], sin: [], re: look_floats(m), im: look_floats(m)}
+    for k in 0..n {
+        let a = math.Pi * float(k * k % (2 * n)) / float(n)
+        push(w.cos, math.cos(a))
+        push(w.sin, math.sin(a))
+        w.re[k] = w.cos[k]
+        w.im[k] = w.sin[k]
+        w.re[(m - k) % m] = w.cos[k]
+        w.im[(m - k) % m] = w.sin[k]
+    }
+    look_fft(w.re, w.im)
+    w
+}
+// For a length that is a power of 2, in its place: it changes what is in both lists.
+fn look_fft(re_: [float], im_: [float]) {
+    let mut re = re_
+    let mut im = im_
+    let n = len(re)
+    let mut j = 0
+    for i in 1..n {
+        let mut bit = n >> 1
+        while j & bit != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j | bit
+        if i < j {
+            let a = re[i]
+            let b = im[i]
+            re[i] = re[j]
+            im[i] = im[j]
+            re[j] = a
+            im[j] = b
+        }
+    }
+    let mut size = 2
+    while size <= n {
+        let half = size / 2
+        for k in 0..half {
+            let c = math.cos(-2.0 * math.Pi * float(k) / float(size))
+            let s = math.sin(-2.0 * math.Pi * float(k) / float(size))
+            let mut a = k
+            while a < n {
+                let b = a + half
+                let x = re[b] * c - im[b] * s
+                let y = re[b] * s + im[b] * c
+                re[b] = re[a] - x
+                im[b] = im[a] - y
+                re[a] += x
+                im[a] += y
+                a += size
+            }
+        }
+        size *= 2
+    }
+}
+fn look_transform(w: LookWave, re_: [float], im_: [float]) {
+    let mut re = re_
+    let mut im = im_
+    let mut a = look_floats(w.m)
+    let mut b = look_floats(w.m)
+    for k in 0..w.n {
+        a[k] = re[k] * w.cos[k] + im[k] * w.sin[k]
+        b[k] = im[k] * w.cos[k] - re[k] * w.sin[k]
+    }
+    look_fft(a, b)
+    for k in 0..w.m {       // times the other one, and conjugated: then the same transform goes back
+        let x = a[k] * w.re[k] - b[k] * w.im[k]
+        let y = a[k] * w.im[k] + b[k] * w.re[k]
+        a[k] = x
+        b[k] = -y
+    }
+    look_fft(a, b)
+    for k in 0..w.n {
+        let x = a[k] / float(w.m)
+        let y = -b[k] / float(w.m)
+        re[k] = x * w.cos[k] + y * w.sin[k]
+        im[k] = y * w.cos[k] - x * w.sin[k]
+    }
+}
+
+fn look_hanning(n: int) -> [float] {
+    let mut out: [float] = []
+    for i in 0..n { push(out, 0.5 - 0.5 * math.cos(2.0 * math.Pi * float(i) / float(n - 1))) }
+    out
+}
+fn look_mirror(i: int, n: int) -> int { if i < 0 { -i } else if i >= n { 2 * n - 2 - i } else { i } }
+
+// Stripes that a camera sees on a screen (moire): the strongest single tone in the fine detail of the face, against what is around it.
+fn look_ripple(img: &camera.Picture, f: Look) -> float {
+    let x0 = min(int(max(0.0, f.x)), img.w)
+    let y0 = min(int(max(0.0, f.y)), img.h)
+    let w = max(0, min(int(f.x + f.w), img.w) - x0)
+    let h = max(0, min(int(f.y + f.h), img.h) - y0)
+    let mut n = min(w, h)
+    if n < 64 { return 0.0 }
+    n = min(n, 256)
+    let left = x0 + (w - n) / 2
+    let top = y0 + (h - n) / 2
+    let mut c = look_floats(n * n)
+    for y in 0..n { for x in 0..n { c[y * n + x] = float(img.pix[((top + y) * img.w + left + x) * 3 + 1]) } }
+    let mut soft: [float] = []       // GaussianBlur, sigma 3
+    let mut sum = 0.0
+    for i in 0..25 {
+        push(soft, math.exp(-float((i - 12) * (i - 12)) / 18.0))
+        sum += soft[i]
+    }
+    let mut wide = look_floats(n * n)
+    for y in 0..n { for x in 0..n { for i in 0..25 { wide[y * n + x] += soft[i] / sum * c[y * n + look_mirror(x + i - 12, n)] } } }
+    let win = look_hanning(n)
+    let mut re = look_floats(n * n)
+    let mut im = look_floats(n * n)
+    for y in 0..n {
+        let mut line = look_floats(n)
+        for i in 0..25 {
+            let from = look_mirror(y + i - 12, n) * n
+            for x in 0..n { line[x] += soft[i] / sum * wide[from + x] }
+        }
+        for x in 0..n { re[y * n + x] = (c[y * n + x] - line[x]) * win[x] * win[y] }
+    }
+    let wave = look_wave(n)
+    let mut y = 0
+    while y < n {       // two rows of real numbers in one turn
+        let mut a = copy(re[y * n..(y + 1) * n])
+        let mut b: [float] = if y + 1 < n { copy(re[(y + 1) * n..(y + 2) * n]) } else { look_floats(n) }
+        look_transform(wave, a, b)
+        for k in 0..n {
+            let o = (n - k) % n
+            re[y * n + k] = (a[k] + a[o]) / 2.0
+            im[y * n + k] = (b[k] - b[o]) / 2.0
+            if y + 1 < n {
+                re[(y + 1) * n + k] = (b[k] + b[o]) / 2.0
+                im[(y + 1) * n + k] = (a[o] - a[k]) / 2.0
+            }
+        }
+        y += 2
+    }
+    let mut p = look_floats(n * n)       // the logarithm, with the slow waves in the middle
+    let half = n / 2
+    for k in 0..n {
+        let mut a = look_floats(n)
+        let mut b = look_floats(n)
+        for j in 0..n {
+            a[j] = re[j * n + k]
+            b[j] = im[j * n + k]
+        }
+        look_transform(wave, a, b)
+        for j in 0..n { p[(j + half) % n * n + (k + half) % n] = math.log(math.hypot(a[j], b[j]) + 0.001) }
+    }
+    let mut q: [float] = []
+    let mut near = look_floats(25)
+    for j in 0..n { for i in 0..n {
+        let r = math.hypot(float(j - half), float(i - half)) / float(n)
+        if !(r > 0.12 && r < 0.48) { continue }
+        for a in 0..5 { for b in 0..5 { near[a * 5 + b] = p[min(max(j + a - 2, 0), n - 1) * n + min(max(i + b - 2, 0), n - 1)] } }
+        slices.sort(near)
+        push(q, p[j * n + i] - near[12])
+    } }
+    slices.sort(q)
+    let at = 0.999 * float(len(q) - 1)
+    let i = int(math.floor(at))
+    q[i] + (q[min(i + 1, len(q) - 1)] - q[i]) * (at - float(i))
+}
+
+// ---------- is this the face that talks? ----------
+
+// The lower half of the face, grey, 112 x 112: what look_talking wants to see, 25 times a second. box: x, y, w, h.
+fn look_lips(img: &camera.Picture, box: [float]) -> [byte] {
+    let big = max(box[2], box[3])
+    let k = 0.7 * big / 112.0
+    let l = box[0] + box[2] / 2.0 - 56.0 * k
+    let t = box[1] + box[3] / 2.0 + 0.2 * big - 56.0 * k
+    // only what is needed becomes grey
+    let x0 = min(max(int(math.floor(l)), 0), img.w)
+    let y0 = min(max(int(math.floor(t)), 0), img.h)
+    let x1 = min(max(int(math.ceil(l + 112.0 * k)) + 2, x0), img.w)
+    let y1 = min(max(int(math.ceil(t + 112.0 * k)) + 2, y0), img.h)
+    let mut grey: [byte] = []
+    for y in y0..y1 { for x in x0..x1 {
+        let at = (y * img.w + x) * 3
+        push(grey, byte((9798 * int(img.pix[at]) + 19235 * int(img.pix[at + 1]) + 3735 * int(img.pix[at + 2]) + 16384) >> 15))
+    } }
+    look_warp(grey, x1 - x0, y1 - y0, 1, [k, 0.0, l - float(x0), 0.0, k, t - float(y0)], 112, 112, 110.0)
+}
+
+let mut look_bank: [[float]] = []
+fn look_make_bank() -> [[float]] {
+    let mut e: [float] = []
+    for i in 0..28 { push(e, math.floor(513.0 * 700.0 * (math.pow(10.0, 2595.0 * math.log10(1.0 + 8000.0 / 700.0) * float(i) / 27.0 / 2595.0) - 1.0) / 16000.0)) }
+    let mut out: [[float]] = []
+    for i in 0..26 {
+        let mut one: [float] = []
+        for k in 0..257 { push(one, max(0.0, min((float(k) - e[i]) / (e[i + 1] - e[i]), (e[i + 2] - float(k)) / (e[i + 2] - e[i + 1])))) }
+        push(out, one)
+    }
+    out
+}
+// The 13 numbers per 10 ms that the network was trained on (as python_speech_features.mfcc makes them), one row after the other.
+fn look_sound(a: [float]) -> [f32] {
+    look_lock.lock()
+    if len(look_bank) == 0 { look_bank = look_make_bank() }
+    let bank = look_bank
+    look_lock.unlock()
+    let n = 1 + max(0, int(math.ceil(float(len(a) - 400) / 160.0)))
+    let tiny = 2.220446049250313e-16
+    let mut out: [f32] = []
+    for i in 0..n {
+        let mut re = look_floats(512)
+        let mut im = look_floats(512)
+        for j in 0..400 {
+            let at = i * 160 + j
+            if at < len(a) { re[j] = if at == 0 { a[0] } else { a[at] - 0.97 * a[at - 1] } }
+        }
+        look_fft(re, im)
+        let mut all = 0.0
+        let mut p: [float] = []
+        for k in 0..257 {
+            push(p, (re[k] * re[k] + im[k] * im[k]) / 512.0)
+            all += p[k]
+        }
+        let logs = map(bank, fn(b: [float]) -> float {
+            let mut s = 0.0
+            for k, v in b { s += v * p[k] }
+            math.log(max(s, tiny))
+        })
+        push(out, f32(math.log(max(all, tiny))))
+        for k in 1..13 {
+            let mut s = 0.0
+            for j, v in logs { s += v * math.cos(math.Pi * float(k) * (2.0 * float(j) + 1.0) / 52.0) }
+            push(out, f32(s * math.sqrt(2.0 / 26.0) * (1.0 + 11.0 * math.sin(math.Pi * float(k) / 22.0))))
+        }
+    }
+    out
+}
+
+struct LookTalk { known: bool, score: float }
+// Does this mouth say this sound? audio: 16 kHz; times: seconds of the crops from the start of audio; voice: which samples are speech.
+// Above 0 = yes. Measured: the one who talks .6 to 3.9, 24 silent faces beside somebody else's voice -2.3 to -1.0, also at 10 pictures a second and with .2 s between sound and picture.
+// ponytail: two people who talk at the same moment both get a high number.
+fn look_talking(audio: [f32], times: [float], crops: [[byte]], voice: [bool]) -> LookTalk! {
+    let no = LookTalk{known: false, score: 0.0}
+    let n = len(audio) / 640
+    if n < 12 || len(times) < 5 { return no }
+    let mut sum = 0.0
+    for v in audio { sum += float(v) * float(v) }
+    let loud = 1500.0 / (math.sqrt(sum / float(len(audio))) + 0.000001)
+    let mut m = look_sound(map(audio, fn(v: f32) -> float { float(v) * loud }))
+    let last = copy(m[len(m) - 13..])
+    while len(m) < n * 4 * 13 { for v in last { push(m, v) } }
+    let mut lips: [f32] = []
+    let mut seen: [bool] = []
+    for i in 0..n {
+        let t = float(i) * 0.04 + 0.02
+        let mut best = 0
+        for j, x in times { if abs(x - t) < abs(times[best] - t) { best = j } }
+        for v in crops[best] { push(lips, f32(v)) }
+        let mut talks = 0
+        for v in voice[i * 640..(i + 1) * 640] { if v { talks += 1 } }
+        push(seen, abs(times[best] - t) < 0.25 && talks > 320)
+    }
+    let net = look_net("lr_asd_talkset")?
+    let sound = model.floats(m[..n * 4 * 13], 1, n * 4, 13)
+    let film = model.floats(lips, 1, n, 112, 112)
+    let out: [model.Tensor] = if net.inputs[0] == "sound" { net.run(sound, film)? } else { net.run(film, sound)? }
+    if len(out[0].f) != n { fail "the model of the mouths gave something else" }
+    let mut count = 0
+    sum = 0.0
+    for i in 0..n { if seen[i] {
+        count += 1
+        sum += float(out[0].f[i])
+    } }
+    if count >= 10 { LookTalk{known: true, score: sum / float(count)} } else { no }
+}
+
+test "look: a jpg, whole and damaged" {
+    let mut pix: [byte] = []
+    for y in 0..99 { for x in 0..131 { for c in 0..3 { push(pix, byte((x * (c + 1) + y * 2 + x * y / 9 % 40) / 3 % 256)) } } }
+    let p = &camera.Picture{W: 131, H: 99, Pix: pix}
+    let jpg = p.jpeg()
+    let mine = look_jpeg(jpg)?
+    assert mine != nil && mine.w == 131 && mine.h == 99
+    let other = camera.decode(jpg)?
+    let mut far = 0
+    for i, v in mine.pix { far += abs(int(v) - int(other.pix[i])) }
+    assert float(far) / float(len(pix)) < 6.0
+    let mut read = 0
+    for i in 0..400 {                    // never a crash: a picture or an error
+        let mut b = slices.clone(jpg)
+        for k in 0..1 + i % 4 { b[(i * 7919 + k * 104729) % len(b)] = byte((i * 31 + k * 17) % 256) }
+        if i % 5 == 0 { b = b[0..(i * 53) % len(b)] }
+        let q = look_decode(b) catch { continue }
+        assert len(q.pix) == q.w * q.h * 3
+        read += 1
+    }
+    assert read > 50 && read < 400
+}
+test "look: an edge close to a whole point is cut both ways" {
+    assert equal(look_near(479.0), [478, 479]) && equal(look_near(478.99997), [478, 479]) && equal(look_near(0.0), [0]) && equal(look_near(-0.00003), [0]) && equal(look_near(101.69), [101])
+}
