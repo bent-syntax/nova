@@ -150,7 +150,7 @@ fn hermes_ask(question: str, changes: bool) -> str {
     let tools = pick(changes, "", " -t connections,file")       // a question gets the calendar and the notes, no terminal
     let ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; hermes -z ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + base64.stdEncoding.encodeToString(bytes(prompt)) + "'))) -m " + AGENT_MODEL + tools
     let wide = dll.wide(ps)
-    let mut c = exec.command(LINK_SSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", SSH_HOST, "powershell", "-NoProfile", "-EncodedCommand", base64.stdEncoding.encodeToString(wide[..len(wide) - 2]))
+    let mut c = exec.command(SSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", SSH_HOST, "powershell", "-NoProfile", "-EncodedCommand", base64.stdEncoding.encodeToString(wide[..len(wide) - 2]))
     hide(mut c)
     let late = task.newFlag()
     let timer = time.afterFunc(180 * time.Second, fn() {

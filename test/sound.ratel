@@ -4,6 +4,7 @@ use "task"
 let SOUND_NONE: [[i16]] = []
 struct Mic { blocks: &task.Queue<[i16]>, name: str, gain: float }    // blocks of 1280 numbers, 80 ms, with the gain already in it
 fn sound_mic_count() -> int { 1 }
+fn sound_level() -> ! { fail "stub" }
 fn sound_open_mic(want: str, heard: fn([i16])) -> &Mic! { fail "stub" }   // want: part of a name; "" chooses as pick_mic does
 struct Speaker { rate: int }
 fn sound_open_speaker(rate: int) -> &Speaker! { &Speaker{rate: rate} }        // the laptop's own speakers first

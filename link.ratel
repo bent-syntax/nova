@@ -17,7 +17,6 @@ let link_inbox = task.newQueue(LINK_NONE)       // read by the main loop
 
 let LINK_HOST = "user@100.64.0.2"
 let LINK_PORT = 18765
-let LINK_SSH = pick(LINUX, "ssh", `C:\Windows\System32\OpenSSH\ssh.exe`)
 let mut link_url = "http://127.0.0.1:{LINK_PORT}"       // a test has its own bridge
 let mut link_waits = [0.0, 3.0, 10.0, 30.0]             // the network may just be away for a moment
 
@@ -93,7 +92,7 @@ fn link_tunnel(port: int, there: int) {
             sleep(15.0)
             continue
         }
-        let mut s = exec.command(LINK_SSH, "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+        let mut s = exec.command(SSH, "-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
             "-L", "127.0.0.1:{port}:127.0.0.1:{there}", LINK_HOST)
         hide(mut s)
         s.run() catch { }
@@ -159,7 +158,7 @@ let mut notify_ssh = notify_ssh_real       // a test puts a fake here
 
 // Over stdin: a long message would not fit in a Windows command line (8191 characters).
 fn notify_ssh_real(script: str) -> str! {
-    let mut c = exec.command(LINK_SSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", LINK_HOST, "powershell", "-NoProfile", "-Command", "-")
+    let mut c = exec.command(SSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", LINK_HOST, "powershell", "-NoProfile", "-Command", "-")
     hide(mut c)
     c.stdin = strings.newReader(script)
     c.waitDelay = time.Duration(2000000000)

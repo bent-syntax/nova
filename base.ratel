@@ -9,6 +9,7 @@ use "syscall"
 use "time"
 
 let LINUX = os_name() == "linux"            // linux.ratel has what is different there
+let SSH = pick(LINUX, "ssh", `C:\Windows\System32\OpenSSH\ssh.exe`)
 fn user_home() -> str { if LINUX { env("HOME") } else { env("USERPROFILE") } }
 
 // The settings, keys, models and voice profile stay where the Python version has them, so both know the same user. NOVA_DATA is for tests: another folder.
@@ -114,8 +115,10 @@ test "base: alike as in Python" {
 }
 
 test "base: a hidden program" {
-    assert strings.trimSpace(run_hidden(20.0, "cmd", ["/c", "echo hi"])?) == "hi"
-    let out, err = run_hidden(0.5, "ping", ["-n", "5", "127.0.0.1"])
+    let say: [str] = if LINUX { ["sh", "-c", "echo hi"] } else { ["cmd", "/c", "echo hi"] }
+    let slow: [str] = if LINUX { ["sleep", "5"] } else { ["ping", "-n", "5", "127.0.0.1"] }
+    assert strings.trimSpace(run_hidden(20.0, say[0], say[1..])?) == "hi"
+    let out, err = run_hidden(0.5, slow[0], slow[1..])
     assert err != nil
 }
 
