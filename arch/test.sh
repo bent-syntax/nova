@@ -15,7 +15,7 @@ pactl load-module module-null-sink sink_name=speaker > /dev/null
 pactl load-module module-remap-source master=room.monitor source_name=mic source_properties=device.description=Mic > /dev/null
 pactl set-default-source mic; pactl set-default-sink speaker
 mkdir -p fake "$HOME"/{Downloads,Documents}
-printf '#!/bin/sh\ncase "$*" in *Display*) echo 1;; *LockedHint*) cat %s/fake/locked;; esac\n' "$PWD" > fake/loginctl; echo no > fake/locked; chmod +x fake/loginctl   # there is no login here
+printf '#!/bin/sh\ncase "$*" in *Display*) echo 1;; *LockedHint*) cat %s/fake/locked;; esac\n' "$PWD" > fake/loginctl; echo no > fake/locked; printf '#!/bin/sh\necho "$*" >> %s/fake/shown; echo 7\n' "$PWD" > fake/notify-send; chmod +x fake/loginctl fake/notify-send   # there is no login here
 export PATH=$PWD/fake:$PATH
 (cd "$HOME" && exec xterm > /dev/null 2>&1) & sleep 2
 
@@ -34,13 +34,18 @@ for i in $(seq 90); do grep -q 'ready: zeg' fake/nova.log && break; sleep 1; don
 sleep 3
 volume() { pactl get-sink-volume speaker | grep -o '[0-9]*%' | head -1; }
 say() { PULSE_SINK=room timeout -s QUIT -k 5 40 fake/speak "$@" 2>&1 | head -40; }
-v=$(volume); say 'Hey Nova.' - 'Volume omlaag.'; sleep 12
-echo "volume: $v, then $(volume)"; [ "$v" != "$(volume)" ] || { echo 'FAILED: she did not do it'; bad=1; }
-echo yes > fake/locked; sleep 2; v=$(volume); say 'Hey Nova.' - 'Volume omlaag.'; sleep 12
+ask() {   # her name, and the command as soon as she shows that she listens
+    : > fake/shown; say 'Hey Nova.'
+    for i in $(seq 20); do [ -s fake/shown ] && break; sleep 0.5; done
+    say "$1"; sleep 10
+}
+v=$(volume); ask 'Volume omlaag.'
+cat fake/shown; echo "volume: $v, then $(volume)"; [ "$v" != "$(volume)" ] || { echo 'FAILED: she did not do it'; bad=1; }
+echo yes > fake/locked; sleep 2; v=$(volume); ask 'Volume omlaag.'
 echo "locked: $v, then $(volume)"; [ "$v" = "$(volume)" ] || { echo 'FAILED: she obeys on a locked PC'; bad=1; }
 echo no > fake/locked
-timeout 5 nova 2>&1 | grep -q 'already runs' || { echo 'FAILED: a second Nova starts'; bad=1; }
+[[ $(timeout 5 nova 2>&1) == *'already runs'* ]] || { echo 'FAILED: a second Nova starts'; bad=1; }
 kill -0 $nova || { echo 'FAILED: Nova stopped'; bad=1; }
-kill $nova; sleep 2; pgrep -a parec && { echo 'FAILED: the microphone stays open'; bad=1; }
+kill $nova; sleep 2; pgrep -a parec | grep -v defunct && { echo 'FAILED: the microphone stays open'; bad=1; }
 step log; cut -c1-300 fake/nova.log | tail -60
 exit $bad

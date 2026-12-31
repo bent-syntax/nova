@@ -87,19 +87,22 @@ fn ears_with(large: &whisper.Model, small: &whisper.Model) -> &Ears {
 fn ears_model(big: bool) -> str { if big { whisper.large } else { whisper.turbo } }
 
 // Linux: Whisper has no graphics card there, and then the large model takes half a minute for a sentence. So a sentence goes to the model of the addon speech, that is quick on
-// every processor. That one needs a few words, so what is shorter goes to the small Whisper.
-let EARS_FEW = 2 * EARS_RATE                    // a command such as "stop" or "ja, doe maar"
+// every processor (0.2 s). Of one short word it can make "yeah", which it also hears in a cough, or Russian. Then the small Whisper has the last word.
+let EARS_ODD = regex.new(`(?i)^\W*(?:(?:yeah|yep|oh|me|m+|u+h+m?|h+m+)\W*)*$|[\x{0370}-\x{1DFF}\x{2E80}-\x{FFEF}]`)
+let EARS_HEI = regex.new(`(?i)\bh[eéi]{1,3}\s?nov(?:a|er)\b`)
+fn ears_spell(t: str) -> str { EARS_HEI.sub(regex.new(`(?i)стоп`).sub(t, "Stop"), "Hey Nova") }
 fn ears_linux() -> &Ears! {
     let mut e = ears_with(nil, whisper.open(whisper.small)?)
     let long = speech.load()?
     e.write = fn(audio: [f32], how: Listen) -> Written! {
         let talk = speaker_speech(audio)?
         if !how.unchecked && len(talk) < EARS_RATE / 5 { return Written{text: "", lang: if_empty(how.lang, "nl"), doubt: ""} }
-        if how.quick || len(talk) < EARS_FEW {
-            let asks = ears_asks(how)
-            return ears_best(e.small.hear(audio, asks, 1, 0.3, 0.4)?, asks[0].lang, e.known)
+        let t = ears_spell(long.text(audio)?)
+        if !how.quick && EARS_ODD.has(t) {
+            let mut one = how
+            one.lang = if_empty(how.lang, "nl")
+            return ears_best(e.small.hear(audio, ears_asks(one), 1, 0.3, 0.4)?, one.lang, e.known)
         }
-        let t = long.text(audio)?
         Written{text: t, lang: if_empty(how.lang, ears_language(t)), doubt: ""}
     }
     e
@@ -278,6 +281,11 @@ impl Ears {
 
     // The small model: only "stop" and the name.
     fn quick(mut self, audio: [f32], hint: str) -> str! {
+        if LINUX {
+            let mut how = listen_all([])
+            how.quick = true
+            return (self.write)(audio, how)?.text
+        }
         let g = self.small.hear(audio, [whisper.Ask{Lang: "nl", Hint: hint}], 1, 0.0, 100.0)?
         if len(g) == 0 || g[0].score < -1.0 && g[0].quiet > 0.6 { return "" }     // nobody talks: it makes something up
         g[0].text

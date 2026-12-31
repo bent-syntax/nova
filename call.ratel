@@ -55,7 +55,7 @@ fn call_tell(m: &json.Value) {
 // The programs that use a microphone now, as Windows shows them in its privacy settings. Discord, WhatsApp, a browser: all the same.
 let mut call_apps = call_real_apps
 fn call_real_apps() -> [str] {
-    if LINUX { return filter(map(lx_sounds("source-outputs"), fn(s: LxSound) -> str { s.program }), fn(x: str) -> bool { x != "" && !contains(CALL_NOT, x) }) }
+    if LINUX { return filter(map(filter(lx_sounds("source-outputs"), fn(s: LxSound) -> bool { s.name != "Nova" }), fn(s: LxSound) -> str { s.program }), fn(x: str) -> bool { x != "" && !contains(CALL_NOT, x) }) }
     let root = `Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone`
     let mut out: [str] = []
     for x in call_using(root) { push(out, strings.toLower(x[..max(0, strings.index(x, "_"))])) }        // apps of the store: name_code
