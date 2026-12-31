@@ -36,9 +36,9 @@ sudo pacman -S --needed xdotool wmctrl xorg-xrandr xorg-xset maim           # X1
 | Type and press keys | yes | no |
 | Screenshot, with private text blurred | yes | no |
 
-Not on Linux: clicking on buttons by their text, the icon next to the clock (her status comes as a notification), webcam and memes in calls, unlocking the PC, Orca Slicer. Speech runs on the processor: Parakeet for sentences, the small Whisper for short commands. The trained voice is only protected by the rights on its file, Windows encrypts it.
+Not on Linux: clicking on buttons by their text, the icon next to the clock (her status comes as a notification), webcam and memes in calls, unlocking the PC, Orca Slicer. Speech runs on the processor with Parakeet; the small Whisper only gets the last word on a short word that is not clear. The trained voice is only protected by the rights on its file, Windows encrypts it.
 
-She never uses `sudo`. A command that does more than show something is asked first, every time. The rules are in `linux.ratel`, and [this check](.github/workflows/arch.yml) installs the package on a clean Arch, talks to her and looks whether she does it. The Wayland part was never tried on a real desktop.
+She never uses `sudo`. A command that does more than show something is asked first, every time. The rules are in `linux.ratel`, and [this check](.github/workflows/arch.yml) installs the package on a clean Arch, says "hey Nova, volume omlaag" to her with a computer voice and looks whether the volume goes down. That is X11 without a real microphone: Wayland, the password prompt and Claude on Linux were never tried on a real desktop.
 
 ## Windows
 
