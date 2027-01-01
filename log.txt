@@ -1,0 +1,135 @@
+3aededadd0fd41a0ff1e5d7950a3ebac02b1fc9d
+
+=== the addons of Ratel
+--- PASS: TestBytes (0.00s)
+--- PASS: TestWrong (0.00s)
+--- PASS: TestReal (0.00s)
+PASS
+ok  	ratel.app/addon/bus	0.004s
+    access_test.go:38: 16 items in 32.929748ms true
+--- PASS: TestWindow (1.64s)
+PASS
+ok  	ratel.app/addon/access	1.639s
+--- PASS: TestPane (1.06s)
+--- PASS: TestFont (0.01s)
+--- PASS: TestCanvas (0.00s)
+    glass_test.go:134: no xdotool:  exit status 1 X Error of failed request:  BadWindow (invalid Window parameter)
+          Major opcode of failed request:  3 (X_GetWindowAttributes)
+          Resource id in failed request:  0x28
+          Serial number of failed request:  35
+          Current serial number in output stream:  36
+        
+--- SKIP: TestWindow (0.73s)
+PASS
+ok  	ratel.app/addon/glass	1.804s
+--- PASS: TestIcon (0.01s)
+PASS
+ok  	ratel.app/addon/tray	0.012s
+--- PASS: TestCodes (0.00s)
+PASS
+ok  	ratel.app/addon/input	0.002s
+--- PASS: TestPicture (0.03s)
+    out_linux_test.go:35: Nova Camera /dev/video0 tells who looks: true
+    out_linux_test.go:45: ffmpeg: <nil>
+--- PASS: TestOut (3.06s)
+    camera_test.go:176: open 125.228316ms
+    camera_test.go:184: late 100 ms
+    camera_test.go:184: late 100 ms
+    camera_test.go:145: /tmp/TestFile3552631760/002/-i %d 'a.mkv: there is no video in it
+    camera_test.go:145: camera.go: this is not a file or address with video
+    camera_test.go:145: there is no camera, file or address "no such camera". These cameras are there: none
+    camera_test.go:145: http://127.0.0.1:1/x: nothing answers at this address
+    camera_test.go:145: http://user:xxxxx@127.0.0.1:1/x: nothing answers at this address
+    camera_test.go:145: there is no camera, file or address "-version". These cameras are there: none
+    camera_test.go:145: there is no camera, file or address "video=x:audio=y". These cameras are there: none
+--- PASS: TestFile (1.05s)
+    camera_test.go:184: late 100 ms
+    camera_test.go:184: late 100 ms
+    camera_test.go:184: late 100 ms
+    camera_test.go:184: late 80 ms
+    camera_test.go:196: http://127.0.0.1:44387/stop sends nothing
+--- PASS: TestLive (15.43s)
+PASS
+ok  	ratel.app/addon/camera	18.521s
+
+=== the checks on the desktop
+light.png | Plain words stay mail jan.peeters@example.com | Plain words stay
+dark.png | Plain words stay mail jan.peeters@example.com | Plain words stay
+zenity | Naam
+1 text "Naam"
+2 edit "Voornaam" (focused)
+3 text "Wie ben je"
+4 button "Weg"
+5 button "Bewaren"
+(the page itself cannot be read yet: wait, or take a screenshot)
+typed 11 characters in edit "Voornaam"
+typed 3 characters in edit "Voornaam"
+clicked button "Bewaren"
+back: Area{left: 102, top: 140, right: 466, bottom: 404} was Area{left: 102, top: 140, right: 466, bottom: 404}
+idle: 0.001 2.003
+bar: [0, 0, 0] [19, 9, 35] edge: [0, 0, 0] [63, 40, 92] middle: [0, 0, 0] [0, 0, 0]
+reads: 
+test screen: Area{left: 58, top: 203, right: 1224, bottom: 879} 11 68
+00:08:32 webcam: on
+webcam: 2073600 238 51 119
+00:08:36 webcam: off, 124 pictures
+0.9 s | Verplaats dat venster naar het grote scherm. | Verplaats dat venster naar het grote scherm. | nl
+0.8 s | Hoe laat is het? | Hoe laat is het? | nl
+0.7 s | Stop. | Stop | nl
+5.8 s | Ja. | Ja? | nl
+a call: [] 
+ok     arch: the windows, and typing in one
+ok     arch: rules in a terminal
+ok     arch: a picture goes out without private text
+ok     arch: programs
+ok     arch: buttons by their text
+ok     arch: the mouse, idle, the clipboard, pausing and windows that go back
+ok     arch: the bar and the aura
+ok     arch: the test screen
+ok     arch: the phone as webcam
+ok     arch: she speaks and understands herself
+FAILED arch: his voice and a sound in a call: assert face_until(fn() -> bool { call_mix.on }) failed
+  arch.ratel:252 in the test
+10 of 11 tests passed, none checked for memory leaks
+
+=== the whole program
+fake/speak for linux, 1.56 s
+volume: 100%, then 88%
+volume: 88%, then 76%
+volume: 76%, then 64%
+locked: 64%, then 64%
+
+=== log
+loading models...
+claude does not start: exec: "claude": executable file not found in $PATH
+watch printer: open \printer-cam\.password: no such file or directory
+hermes: slow way, open /home/tester/.local/share/nova/hermes_token.txt: no such file or directory
+mic: default input
+mic: default input
+voice: not trained, everybody can give commands
+ready: zeg 'hey nova'
+wake via transcript: rei nova
+reel: taste: no notes: exit status 255
+heard (nl): Volume omlaag.
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 3630, needs 150
+say: Oké.
+voice: first sound after 0.21 s
+watch agenda: Hermes gave no list
+wake via transcript: hey nova
+heard (nl): volume omlaag.
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 3805, needs 150
+say: Oké.
+own voice in the microphone: 0.38
+voice: first sound after 0.24 s
+wake via transcript: hey nova
+heard (nl): Volume omlaag.
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 2069, needs 150
+say: Oké.
+own voice in the microphone: 0.33
+voice: first sound after 0.23 s
+wake via transcript: hey nova
+heard (nl): Volume omlaag.
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 1916, needs 150
+say: De pc is vergrendeld.
+own voice in the microphone: 0.00
+voice: first sound after 0.36 s
