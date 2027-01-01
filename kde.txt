@@ -1,156 +1,29 @@
-af8f96212968d2b66ad0b20b1922b6a1e9fc5678
-arch/wayland.sh: line 32:  8040 Segmentation fault         (core dumped) kwin_wayland --virtual --width 1600 --height 900 --output-count 2 --xwayland --no-lockscreen --socket nova-0 "$shots/env.sh" > fake/desk.log 2>&1
-grep: fake/env: No such file or directory
-=== kde: no Wayland no X11
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-desktop: kde [] {}
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-large: Area{left: 0, top: 0, right: 0, bottom: 0}
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
-windows: org.freedesktop.DBus.Error.ServiceUnknown: The name org.kde.KWin was not provided by any .service files
+ba9aeff20bd66a7dba388b36b29dca5153ce3dab
+KWin does not start
+Using host libthread_db library "/usr/lib/libthread_db.so.1".
+
+Thread 1 "kwin_wayland" received signal SIGSEGV, Segmentation fault.
+0x00007fefe7fa31d2 in ?? () from /usr/lib/libQt6Gui.so.6
+#0  0x00007fefe7fa31d2 in ?? () from /usr/lib/libQt6Gui.so.6
+#1  0x00007fefe7f43109 in QGuiApplicationPrivate::handleThemeChanged() () from /usr/lib/libQt6Gui.so.6
+#2  0x00007fefe89a946e in QApplicationPrivate::handleThemeChanged() () from /usr/lib/libQt6Widgets.so.6
+#3  0x00007fefe7f3aa9b in QGuiApplicationPrivate::processThemeChanged(QWindowSystemInterfacePrivate::ThemeChangeEvent*) () from /usr/lib/libQt6Gui.so.6
+#4  0x00007fefe7fd253c in ?? () from /usr/lib/libQt6Gui.so.6
+#5  0x00007fefe85204f4 in ?? () from /usr/lib/libQt6Gui.so.6
+#6  0x00007fefe8528e57 in QKdeTheme::createKdeTheme() () from /usr/lib/libQt6Gui.so.6
+#7  0x00007fefe7f3fa4d in QGuiApplicationPrivate::createPlatformIntegration() () from /usr/lib/libQt6Gui.so.6
+#8  0x00007fefe7f40fe8 in QGuiApplicationPrivate::createEventDispatcher() () from /usr/lib/libQt6Gui.so.6
+#9  0x00007fefe7780e85 in QCoreApplicationPrivate::init() () from /usr/lib/libQt6Core.so.6
+#10 0x00007fefe7f410eb in QGuiApplicationPrivate::init() () from /usr/lib/libQt6Gui.so.6
+#11 0x00007fefe899f116 in QApplicationPrivate::init() () from /usr/lib/libQt6Widgets.so.6
+#12 0x00007fefea3c30d7 in KWin::Application::Application(int&, char**) () from /usr/lib/libkwin.so.6
+#13 0x000055df0c587b2d in ?? ()
+#14 0x00007fefe6ff2775 in ?? () from /usr/lib/libc.so.6
+#15 0x00007fefe6ff2829 in __libc_start_main () from /usr/lib/libc.so.6
+#16 0x000055df0c58e4c5 in ?? ()
+arch/wayland.sh: line 18:  7873 Segmentation fault         (core dumped) kwin_wayland "${how[@]}" --xwayland --no-lockscreen --socket nova-0 "$shots/env.sh" >> fake/desk.log 2>&1
+KWin does not start with KWIN_COMPOSE=Q
+arch/wayland.sh: line 48:  7904 Segmentation fault         (core dumped) kwin_wayland "${how[@]}" --xwayland --no-lockscreen --socket nova-0 "$shots/env.sh" >> fake/desk.log 2>&1
+FAILED: kde does not run here
 
 === the desktop itself
