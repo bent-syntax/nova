@@ -1,9 +1,9 @@
-6cec6668c6b13a0297affc8e9a5c46a8c3c33c74
+528b09931fab0b7bbdcc9d5e9c003f62f7919362
 === sway : wayland-1 :0
-ok  	ratel.app/addon/glass	0.037s
+ok  	ratel.app/addon/glass	0.035s
 desktop: sway [LxScreen{name: "HEADLESS-2", area: Area{left: 1600, top: 0, right: 2880, bottom: 720}, main: false}, LxScreen{name: "HEADLESS-1", area: Area{left: 0, top: 0, right: 1600, bottom: 900}, main: false}] {2: Area{left: 1600, top: 0, right: 2880, bottom: 720}, 3: Area{left: 0, top: 0, right: 1600, bottom: 900}}
-LxWin{win: Win{h: 7, title: "een", exe: "foot"}, pid: 9035, area: Area{left: 1600, top: 25, right: 2240, bottom: 720}, front: false}
-LxWin{win: Win{h: 8, title: "twee", exe: "foot"}, pid: 9047, area: Area{left: 2240, top: 25, right: 2880, bottom: 720}, front: true}
+LxWin{win: Win{h: 7, title: "een", exe: "foot"}, pid: 9197, area: Area{left: 1600, top: 25, right: 2240, bottom: 720}, front: false}
+LxWin{win: Win{h: 8, title: "twee", exe: "foot"}, pid: 9209, area: Area{left: 2240, top: 25, right: 2880, bottom: 720}, front: true}
 on 3: Area{left: 0, top: 25, right: 1600, bottom: 900}
 on 2: Area{left: 2240, top: 25, right: 2880, bottom: 720}
 back: Area{left: 0, top: 25, right: 1600, bottom: 900}
@@ -12,14 +12,14 @@ back: Area{left: 0, top: 25, right: 1600, bottom: 900}
 in front when it is small: 
 back in front: Area{left: 0, top: 25, right: 1600, bottom: 900}
 picture: Area{left: 0, top: 25, right: 1600, bottom: 900} 1600 875 [32, 64, 96]
-bar: [40, 85, 119] [17, 17, 31] in her own picture, 0.18 s: [40, 85, 119]
+bar: [40, 85, 119] [17, 17, 31] in her own picture, 0.20 s: [40, 85, 119]
 reads: Ik luister
 typed: één twee
 mouse: 27  91  77  32  99  66
 mouse: 27  91  77  34  99  66
 scrolled up
 wheel: 27  91  77  96  99  66
-idle: 0 2.998051881790161
+idle: 0 2.9980366230010986
 disconnect screens: 0
 muted mics: 0
 asleep: true screens on: false
@@ -49,7 +49,7 @@ ok     wayland: closing
 ended with 0
 
 === the desktop itself
-00:00:00.010 [ERROR] [sway/config/output.c:1219] failed to execute 'swaybg' (background configuration probably not applied): No such file or directory
+00:00:00.009 [ERROR] [sway/config/output.c:1219] failed to execute 'swaybg' (background configuration probably not applied): No such file or directory
 Xwayland glamor: GBM Wayland interfaces not available
 Failed to initialize glamor, falling back to sw
 The XKEYBOARD keymap compiler (xkbcomp) reports:
