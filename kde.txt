@@ -1,9 +1,9 @@
-053e164a47389ea0a2988f1e1d8fd462789b5779
+bb1299d20bde4ab64cc492e055d0832afdb15519
 === kde : nova-0 :0
 ok  	ratel.app/addon/glass	0.059s
 desktop: kde [LxScreen{name: "Virtual-0", area: Area{left: 0, top: 0, right: 1600, bottom: 900}, main: true}, LxScreen{name: "Virtual-1", area: Area{left: 1600, top: 0, right: 3200, bottom: 900}, main: false}] {2: Area{left: 1600, top: 0, right: 3200, bottom: 900}, 3: Area{left: 0, top: 0, right: 1600, bottom: 900}}
-LxWin{win: Win{h: 14674530868166, title: "een", exe: "foot"}, pid: 9930, area: Area{left: 500, top: 237, right: 1100, bottom: 663}, front: false}
-LxWin{win: Win{h: 258194129259999, title: "twee", exe: "foot"}, pid: 9941, area: Area{left: 533, top: 255, right: 1133, bottom: 681}, front: true}
+LxWin{win: Win{h: 27969926292880, title: "een", exe: "foot"}, pid: 10006, area: Area{left: 500, top: 237, right: 1100, bottom: 663}, front: false}
+LxWin{win: Win{h: 274840293186269, title: "twee", exe: "foot"}, pid: 10017, area: Area{left: 533, top: 255, right: 1133, bottom: 681}, front: true}
 on 3: Area{left: 40, top: 40, right: 640, bottom: 466}
 on 2: Area{left: 1640, top: 40, right: 2240, bottom: 466}
 back: Area{left: 40, top: 40, right: 640, bottom: 466}
@@ -12,7 +12,7 @@ back: Area{left: 40, top: 40, right: 640, bottom: 466}
 in front when it is small: twee
 back in front: Area{left: 40, top: 40, right: 640, bottom: 466}
 picture: Area{left: 40, top: 40, right: 640, bottom: 466} 600 426 [32, 64, 96]
-bar: [0, 0, 0] [13, 10, 22] in her own picture, 0.82 s: [0, 0, 0]
+bar: [0, 0, 0] [13, 10, 22] in her own picture, 0.79 s: [0, 0, 0]
 reads: Ik luister
 not tested: no keyboard here
 not tested: no mouse here
@@ -25,6 +25,7 @@ zenity | Naam
 5 button "Bewaren"
 (the page itself cannot be read yet: wait, or take a screenshot)
 clicked button "Bewaren"
+not tested: no lock on this one
 ok     wayland: the list of windows, and which one is in front
 ok     wayland: a window to another screen and back
 ok     wayland: large, small and back
@@ -35,8 +36,9 @@ ok     wayland: typing
 ok     wayland: the mouse
 ok     wayland: her sleep, until somebody touches the PC
 ok     wayland: buttons by their text
+ok     wayland: the lock
 ok     wayland: closing
-11 of 11 tests passed, none checked for memory leaks
+12 of 12 tests passed, none checked for memory leaks
 ended with 0
 
 === the desktop itself
@@ -44,14 +46,14 @@ Using host libthread_db library "/usr/lib/libthread_db.so.1".
 Failed to gain real time thread priority (See CAP_SYS_NICE in the capabilities(7) man page). error: Operation not permitted
 Accepting client connections on sockets: QList("nova-0")
 kwin_screencast: Failed to connect PipeWire context
-[Detaching after vfork from child process 8119]
-[Detaching after vfork from child process 10152]
+[Detaching after vfork from child process 8205]
+[Detaching after vfork from child process 10224]
 Refusing to try glamor on llvmpipe
 XWAYLAND: Disabling GLAMOR support
 EGL setup failed, disabling glamor
 Failed to initialize glamor, falling back to sw
-[Detaching after vfork from child process 10163]
-[Detaching after vfork from child process 10164]
+[Detaching after vfork from child process 10235]
+[Detaching after vfork from child process 10236]
 kwin_xwl: Failed to start Xwayland startup script "/usr/lib/plasma-setup-xwayland"
 The XKEYBOARD keymap compiler (xkbcomp) reports:
 > Warning:          Unsupported maximum keycode 709, clipping.
