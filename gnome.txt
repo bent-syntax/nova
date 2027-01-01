@@ -1,9 +1,9 @@
-c7613ac7a3f04cc63f8609b9de074cf1c04e5467
+ec22bb58f2bfa8b308ba0a6b812fa8624021e578
 === gnome : nova-0 :0
-ok  	ratel.app/addon/glass	0.042s
+ok  	ratel.app/addon/glass	0.071s
 desktop: gnome [LxScreen{name: "Meta-0", area: Area{left: 0, top: 0, right: 1600, bottom: 900}, main: true}, LxScreen{name: "Meta-1", area: Area{left: 1600, top: 0, right: 2880, bottom: 720}, main: false}] {2: Area{left: 1600, top: 0, right: 2880, bottom: 720}, 3: Area{left: 0, top: 0, right: 1600, bottom: 900}}
-LxWin{win: Win{h: 1077416034, title: "een", exe: "foot"}, pid: 10507, area: Area{left: 500, top: 271, right: 1100, bottom: 661}, front: false}
-LxWin{win: Win{h: 1077416035, title: "twee", exe: "foot"}, pid: 10530, area: Area{left: 550, top: 321, right: 1150, bottom: 711}, front: false}
+LxWin{win: Win{h: 2747719615, title: "een", exe: "foot"}, pid: 10814, area: Area{left: 500, top: 271, right: 1100, bottom: 661}, front: false}
+LxWin{win: Win{h: 2747719616, title: "twee", exe: "foot"}, pid: 10839, area: Area{left: 550, top: 321, right: 1150, bottom: 711}, front: false}
 on 3: Area{left: 40, top: 40, right: 640, bottom: 430}
 on 2: Area{left: 1640, top: 40, right: 2240, bottom: 430}
 back: Area{left: 40, top: 40, right: 640, bottom: 430}
@@ -12,7 +12,7 @@ back: Area{left: 40, top: 40, right: 640, bottom: 430}
 in front when it is small: twee
 back in front: Area{left: 40, top: 40, right: 640, bottom: 430}
 picture: Area{left: 40, top: 40, right: 640, bottom: 430} 600 390 [32, 64, 96]
-bar: [0, 0, 0] [0, 0, 0] in her own picture, 0.15 s: [0, 0, 0]
+bar: [0, 0, 0] [0, 0, 0] in her own picture, 0.24 s: [0, 0, 0]
 not tested: no keyboard here
 not tested: no mouse here
 overlay: read unix @->@/tmp/.X11-unix/X0: i/o timeout
@@ -39,20 +39,20 @@ ok     wayland: closing
 ended with 1
 
 === the desktop itself
-libmutter-Message: 00:33:03.876: Using public X11 display :0, (using unix:/tmp/.X11-unix/X1 for managed services)
-libmutter-Message: 00:33:03.876: Using Wayland display name 'nova-0'
+libmutter-Message: 00:38:20.659: Using public X11 display :0, (using unix:/tmp/.X11-unix/X1 for managed services)
+libmutter-Message: 00:38:20.659: Using Wayland display name 'nova-0'
 
-(gnome-shell:8417): libmutter-WARNING **: 00:33:03.916: Failed to connect to colord daemon: Error calling StartServiceByName for org.freedesktop.ColorManager: Failed to execute program org.freedesktop.ColorManager: Permission denied
+(gnome-shell:8690): libmutter-WARNING **: 00:38:20.729: Failed to connect to colord daemon: Error calling StartServiceByName for org.freedesktop.ColorManager: Failed to execute program org.freedesktop.ColorManager: Permission denied
 Xwayland glamor: GBM Wayland interfaces not available
 Failed to initialize glamor, falling back to sw
 
-(gnome-shell:8417): IBUS-WARNING **: 00:33:04.058: Unable to load /var/lib/dbus/machine-id: Failed to open file “/var/lib/dbus/machine-id”: No such file or directory
-GNOME Shell-Message: 00:33:04.147: Registering session with GDM
-GNOME Shell-Message: 00:33:04.155: Error loading calendars: Error calling StartServiceByName for org.gnome.Shell.CalendarServer: Process org.gnome.Shell.CalendarServer exited with status 127
-GNOME Shell-Message: 00:33:04.155: Error registering session with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.DisplayManager was not provided by any .service files
-GNOME Shell-Message: 00:33:04.170: Error calling StartServiceByName for org.freedesktop.UPower: Failed to execute program org.freedesktop.UPower: Permission denied
+(gnome-shell:8690): IBUS-WARNING **: 00:38:21.008: Unable to load /var/lib/dbus/machine-id: Failed to open file “/var/lib/dbus/machine-id”: No such file or directory
+GNOME Shell-Message: 00:38:21.165: Registering session with GDM
+GNOME Shell-Message: 00:38:21.177: Error loading calendars: Error calling StartServiceByName for org.gnome.Shell.CalendarServer: Process org.gnome.Shell.CalendarServer exited with status 127
+GNOME Shell-Message: 00:38:21.177: Error registering session with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.DisplayManager was not provided by any .service files
+GNOME Shell-Message: 00:38:21.191: Error calling StartServiceByName for org.freedesktop.UPower: Failed to execute program org.freedesktop.UPower: Permission denied
 
-(gnome-shell:8417): GNOME Shell-CRITICAL **: 00:33:04.227: Could not get a proxy for user 1000: Gio.IOErrorEnum: GDBus.Error:org.freedesktop.DBus.Python.TypeError: Traceback (most recent call last):
+(gnome-shell:8690): GNOME Shell-CRITICAL **: 00:38:21.308: Could not get a proxy for user 1000: Gio.IOErrorEnum: GDBus.Error:org.freedesktop.DBus.Python.TypeError: Traceback (most recent call last):
   File "/usr/lib/python3.14/site-packages/dbus/service.py", line 712, in _message_cb
     retval = candidate_method(self, *args, **keywords)
   File "/usr/lib/python3.14/site-packages/dbusmock/mockobject.py", line 485, in <lambda>
@@ -75,27 +75,27 @@ Stack trace:
   @resource:///org/gnome/shell/ui/init.js:20:20
   
 
-(gnome-shell:8417): GNOME Shell-WARNING **: 00:33:04.228: Failed to start state machine: can't access property "connectObject", this._loginUser is null
-GNOME Shell-Message: 00:33:04.265: Error looking up permission: GDBus.Error:org.freedesktop.portal.Error.NotFound: No entry for geolocation
+(gnome-shell:8690): GNOME Shell-WARNING **: 00:38:21.309: Failed to start state machine: can't access property "connectObject", this._loginUser is null
 
-(gnome-shell:8417): GVFS-RemoteVolumeMonitor-WARNING **: 00:33:04.285: remote volume monitor with dbus name org.gtk.vfs.UDisks2VolumeMonitor is not supported
-GNOME Shell-Message: 00:33:04.293: Failed to register AuthenticationAgent
+(gnome-shell:8690): GVFS-RemoteVolumeMonitor-WARNING **: 00:38:21.341: remote volume monitor with dbus name org.gtk.vfs.UDisks2VolumeMonitor is not supported
+GNOME Shell-Message: 00:38:21.365: Error looking up permission: GDBus.Error:org.freedesktop.portal.Error.NotFound: No entry for geolocation
+GNOME Shell-Message: 00:38:21.373: Failed to register AuthenticationAgent
+GNOME Shell-Message: 00:38:21.725: GNOME Shell started at Fri Jan 01 2027 00:38:21 GMT+0000 (Coordinated Universal Time)
+GNOME Shell-Message: 00:38:21.726: Registering display with GDM
+GNOME Shell-Message: 00:38:21.743: Error starting X11 services: Error fetching own systemd unit: Protocol driver not attached
 
-(gnome-shell:8417): GNOME Shell-WARNING **: 00:33:04.309: Missing required core component Settings, expect trouble…
-** Message: 00:33:04.313: Failed to start camera monitor
-GNOME Shell-Message: 00:33:04.329: Failed to get PolKit permission: Gio.DBusError: Error initializing authority: Error calling StartServiceByName for org.freedesktop.PolicyKit1: Failed to execute program org.freedesktop.PolicyKit1: Permission denied
+(gnome-shell:8690): libmutter-CRITICAL **: 00:38:21.743: Failed to init X11 display: Unknown error
+GNOME Shell-Message: 00:38:21.749: Error registering display with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.DisplayManager was not provided by any .service files
 
-(gnome-shell:8417): GNOME Shell-CRITICAL **: 00:33:04.329: Error calling StartServiceByName for org.freedesktop.UPower: Failed to execute program org.freedesktop.UPower: Permission denied
-GNOME Shell-Message: 00:33:04.329: Error calling StartServiceByName for org.freedesktop.GeoClue2: Failed to execute program org.freedesktop.GeoClue2: Permission denied
-GNOME Shell-Message: 00:33:04.519: GNOME Shell started at Fri Jan 01 2027 00:33:04 GMT+0000 (Coordinated Universal Time)
-GNOME Shell-Message: 00:33:04.520: Registering display with GDM
-GNOME Shell-Message: 00:33:04.520: No permission to control network connections: Gio.DBusError: Error initializing authority: Error calling StartServiceByName for org.freedesktop.PolicyKit1: Failed to execute program org.freedesktop.PolicyKit1: Permi
-GNOME Shell-Message: 00:33:04.527: Error registering display with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.DisplayManager was not provided by any .service files
-GNOME Shell-Message: 00:33:04.527: Error starting X11 services: Error fetching own systemd unit: Protocol driver not attached
+(gnome-shell:8690): GNOME Shell-WARNING **: 00:38:21.789: Missing required core component Settings, expect trouble…
+** Message: 00:38:21.798: Failed to start camera monitor
+GNOME Shell-Message: 00:38:21.844: Failed to get PolKit permission: Gio.DBusError: Error initializing authority: Error calling StartServiceByName for org.freedesktop.PolicyKit1: Failed to execute program org.freedesktop.PolicyKit1: Permission denied
 
-(gnome-shell:8417): libmutter-CRITICAL **: 00:33:04.527: Failed to init X11 display: Unknown error
-GNOME Shell-Message: 00:33:29.072: Error connecting to the screencast service
+(gnome-shell:8690): GNOME Shell-CRITICAL **: 00:38:21.844: Error calling StartServiceByName for org.freedesktop.UPower: Failed to execute program org.freedesktop.UPower: Permission denied
+GNOME Shell-Message: 00:38:21.845: Error calling StartServiceByName for org.freedesktop.GeoClue2: Failed to execute program org.freedesktop.GeoClue2: Permission denied
+GNOME Shell-Message: 00:38:21.932: No permission to control network connections: Gio.DBusError: Error initializing authority: Error calling StartServiceByName for org.freedesktop.PolicyKit1: Failed to execute program org.freedesktop.PolicyKit1: Permi
+GNOME Shell-Message: 00:38:46.177: Error connecting to the screencast service
 
-(gnome-shell:8417): libmutter-WARNING **: 00:33:37.677: Tried to ping window W0 (een) with a bad serial! Not allowed.
+(gnome-shell:8690): libmutter-WARNING **: 00:39:06.519: Tried to ping window W0 (een) with a bad serial! Not allowed.
 
-(gnome-shell:8417): libmutter-WARNING **: 00:33:38.181: Tried to ping window W1 (twee) with a bad serial! Not allowed.
+(gnome-shell:8690): libmutter-WARNING **: 00:39:07.075: Tried to ping window W1 (twee) with a bad serial! Not allowed.
