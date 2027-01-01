@@ -1,13 +1,32 @@
-528b09931fab0b7bbdcc9d5e9c003f62f7919362
-=== test_oxide
+baee3c2861b23cae3b9a79d7b1cb27d803416477
+=== with a made-up panel and an invisible browser
+ok: test_oxide
+typed: xhallo
+say: Gestopt.
+say: Gestopt.
 typed: xkoop
-say: De pc is vergrendeld.
-6 checks, all right; the PC is locked, so the others did not run
-=== test_chat
-the PC is locked: what is typed is refused, so the page cannot be tested now
-
-9 checks, all right
-fake/serve for linux, 4.47 s
+asks: Mag ik kopen? | 
+say: Mag ik kopen?
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xhallo
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op xhallo
+29 checks, all right
+ok: test_chat
+typed: xkoop
+asks: Mag ik kopen: <b>twee</b> lampen? | 
+say: Mag ik kopen: <b>twee</b> lampen?
+took 0.1 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xhang
+say: Gestopt.
+typed: xklaar goed
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op xklaar goed
+Antwoord op xklaar goed
+10 checks, all right
+fake/serve for linux, 4.50 s
 Ready. In Oxide: Settings > Advanced > Shells > Oxide with Nova > Use. Then Super+A.
 Back: choose Oxide there again.
 ok: nova-oxide makes the shell
@@ -16,7 +35,7 @@ ok: and again, as after an update
 /home/tester/.config/oxide/shells/nova/Theme.qml:19:    property color accent: "#c084fc"
 /home/tester/.config/oxide/shells/nova/Theme.qml:104:        set("text", t.text); set("muted", t.muted); set("accent", "#c084fc"); set("accentSoft", "#d8b4fe");
 ok: Oxide runs
-=== Oxide on wayland-1
+=== Oxide on wayland-2
 {
   "status": "state",
   "state": {
@@ -82,46 +101,60 @@ ok: Oxide runs
 === the panel
 ok: Nova listens
 ok: only for this user
-WRONG: typed in the panel, and an answer
-WRONG: a question
-Allow is at no place
-WRONG: the button Allow
-Deny is at no place
-WRONG: the button Deny
+ok: typed in the panel, and an answer
+ok: a question
+yes is at 889 338
+ok: the button Allow
+no is at 959 480
+ok: the button Deny
+ok: a locked PC refuses
+ok: and Claude does not hear it
 === her own window
 ok: nova chat opens a window
-WRONG: typed in the window, and an answer
-Toestaan is at no place
-WRONG: the button Toestaan
+ok: typed in the window, and an answer
+yes is at 77 309
+ok: the button Toestaan
 ok: a second one ends
-WRONG: and there is one window
-{
-  "status": "ok"
-}
+ok: and there is one window
 ok: it ends with its window
 === what Nova heard
 typed: xhallo
-say: De pc is vergrendeld.
+took 0.1 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op xhallo
 typed: xkoop
-say: De pc is vergrendeld.
+asks: Mag ik kopen: <b>twee</b> lampen? | 
+say: Mag ik kopen: <b>twee</b> lampen?
+took 21.5 s, of which 0.0 s on the screen, 0 calls
+say: gekocht
 typed: xkoop
+asks: Mag ik kopen: <b>twee</b> lampen? | 
+say: Mag ik kopen: <b>twee</b> lampen?
+took 29.4 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xslot
 say: De pc is vergrendeld.
 typed: xvenster
-say: De pc is vergrendeld.
+took 0.1 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op xvenster
 typed: xkoop
-say: De pc is vergrendeld.
+asks: Mag ik kopen: <b>twee</b> lampen? | 
+say: Mag ik kopen: <b>twee</b> lampen?
+took 26.4 s, of which 0.0 s on the screen, 0 calls
+say: gekocht
 === her hands
 desktop: oxide [LxScreen{name: "winit", area: Area{left: 0, top: 0, right: 1280, bottom: 1080}, main: false}, LxScreen{name: "winit-2", area: Area{left: 1280, top: 0, right: 2560, bottom: 1080}, main: false}] {2: Area{left: 1280, top: 0, right: 2560, bottom: 1080}, 3: Area{left: 0, top: 0, right: 1280, bottom: 1080}}
-LxWin{win: Win{h: 2, title: "een", exe: "foot"}, pid: 10620, area: Area{left: 3, top: 39, right: 637, bottom: 1077}, front: false}
-LxWin{win: Win{h: 3, title: "twee", exe: "foot"}, pid: 10620, area: Area{left: 643, top: 39, right: 1277, bottom: 1077}, front: true}
+LxWin{win: Win{h: 2, title: "een", exe: "foot"}, pid: 9947, area: Area{left: 3, top: 39, right: 637, bottom: 1077}, front: false}
+LxWin{win: Win{h: 3, title: "twee", exe: "foot"}, pid: 9947, area: Area{left: 643, top: 39, right: 1277, bottom: 1077}, front: true}
 on 3: Area{left: 3, top: 39, right: 637, bottom: 1077}
 on 2: Area{left: 1283, top: 39, right: 2557, bottom: 1077}
 back: Area{left: 3, top: 39, right: 637, bottom: 1077}
 large: Area{left: 0, top: 36, right: 1280, bottom: 1080}
-back: Area{left: 0, top: 36, right: 1280, bottom: 1080}
-picture: Area{left: 0, top: 36, right: 1280, bottom: 1080} 1280 1044 [36, 36, 36]
-overlay: glass: DISPLAY is "", there is no X11 or XWayland here
-bar: [117, 110, 103] [117, 110, 103] in her own picture, 0.06 s: [117, 110, 103]
+back: Area{left: 3, top: 39, right: 637, bottom: 1077}
+in front when it is small: twee
+back in front: Area{left: 3, top: 39, right: 637, bottom: 1077}
+picture: Area{left: 3, top: 39, right: 637, bottom: 1077} 634 1038 [32, 64, 96]
+bar: [25, 26, 29] [16, 12, 24] in her own picture, 0.24 s: [25, 26, 29]
+reads: Ik luister
 not tested: no keyboard here
 not tested: no mouse here
 not tested: nobody can touch this one
@@ -136,12 +169,9 @@ clicked button "Bewaren"
 not tested: no lock on this one
 ok     wayland: the list of windows, and which one is in front
 ok     wayland: a window to another screen and back
-FAILED wayland: large, small and back: assert abs(high() - was) < 3 failed: left = 6, right = 3
-  wayland.ratel:85 in the test
-FAILED wayland: a picture: assert abs(p.W - (r.right - r.left)) < 3 && wl_like(wl_at(p, p.W / 2, p.H / 2), [0x20, 0x40, 0x60]) failed
-  wayland.ratel:104 in the test
-FAILED wayland: her bar, and not in her own pictures: assert !equal(wl_at(clear, middle, 20), wl_at(with, middle, 20)) && wl_like(wl_at(clear, middle, 20), wl_at(hers, middle, 20)) failed
-  wayland.ratel:126 in the test
+ok     wayland: large, small and back
+ok     wayland: a picture
+ok     wayland: her bar, and not in her own pictures
 ok     wayland: the clipboard
 ok     wayland: typing
 ok     wayland: the mouse
@@ -149,50 +179,37 @@ ok     wayland: her sleep, until somebody touches the PC
 ok     wayland: buttons by their text
 ok     wayland: the lock
 ok     wayland: closing
-9 of 12 tests passed, none checked for memory leaks
-ended with 1
+12 of 12 tests passed, none checked for memory leaks
+ended with 0
 
 === Oxide itself
-2027-01-01T09:02:47.192816Z  INFO oxide::ipc: ipc listening on /tmp/run-1000/oxide.sock
-2027-01-01T09:02:47.193800Z  INFO smithay::xwayland::xserver: spawning XWayland instance
-2027-01-01T09:02:47.197093Z ERROR smithay::backend::egl::ffi: [EGL] 0x300d (BAD_SURFACE) eglQuerySurface: eglQuerySurface
-2027-01-01T09:02:47.378046Z  INFO oxide::winit: slow frame render_ms=180 total_ms=180
-Xwayland glamor: GBM Wayland interfaces not available
-Failed to initialize glamor, falling back to sw
-(II) IGLX: Loaded and initialized swrast
-(II) GLX: Initialized DRISWRAST GL provider for screen 0
-2027-01-01T09:02:47.399115Z  INFO oxide::xwayland: XWayland ready on :0
-2027-01-01T09:02:47.399844Z  INFO oxide::shell: started shell "nova"
-The XKEYBOARD keymap compiler (xkbcomp) reports:
-> Warning:          Unsupported maximum keycode 709, clipping.
->                   X11 cannot support keycodes above 255.
-> Warning:          Virtual modifier Hyper multiply defined
->                   Using 0, ignoring 0
-> Warning:          Virtual modifier ScrollLock multiply defined
->                   Using 0, ignoring 0
-Errors from xkbcomp are not fatal to the X server
-2027-01-01T09:02:56.603670Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:03:31.179683Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:03:31.289430Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:03:47.286378Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:00.301106Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:02.720640Z  INFO oxide::wm: mapping window app_id="chrome-127.0.0.1__-Default" title="127.0.0.1_/" ws=1 floating=false
-2027-01-01T09:04:24.472384Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:24.594821Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:28.952625Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:28.970226Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:45.588578Z  INFO oxide::wm: mapping window app_id="foot" title="" ws=1 floating=false
-2027-01-01T09:04:47.145932Z  INFO oxide::wm: mapping window app_id="foot" title="" ws=1 floating=false
-2027-01-01T09:04:55.512997Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:55.618217Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:58.674878Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:58.731801Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:58.748084Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:58.748450Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:04:58.847705Z  INFO oxide::wm: mapping window app_id="zenity" title="Naam" ws=1 floating=true
-2027-01-01T09:05:03.496999Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:05:04.411809Z  WARN oxide::state: client disconnected: "closed"
-2027-01-01T09:05:05.291608Z  WARN oxide::state: client disconnected: "closed"
+2027-01-01T10:18:10.041131Z  INFO oxide::winit: slow frame render_ms=12 total_ms=12
+2027-01-01T10:18:10.041430Z  WARN oxide::state: client disconnected: "closed"
+2027-01-01T10:18:10.065594Z  INFO oxide::winit: slow frame render_ms=21 total_ms=21
+2027-01-01T10:18:10.086528Z  INFO oxide::winit: slow frame render_ms=20 total_ms=20
+2027-01-01T10:18:10.105523Z  INFO oxide::winit: slow frame render_ms=18 total_ms=18
+2027-01-01T10:18:10.126386Z  INFO oxide::winit: slow frame render_ms=20 total_ms=20
+2027-01-01T10:18:10.155100Z  INFO oxide::winit: slow frame render_ms=25 total_ms=25
+2027-01-01T10:18:10.181454Z  INFO oxide::winit: slow frame render_ms=25 total_ms=25
+2027-01-01T10:18:10.204262Z  INFO oxide::winit: slow frame render_ms=22 total_ms=22
+2027-01-01T10:18:10.227605Z  INFO oxide::winit: slow frame render_ms=23 total_ms=23
+2027-01-01T10:18:10.255010Z  INFO oxide::winit: slow frame render_ms=27 total_ms=27
+2027-01-01T10:18:10.282924Z  INFO oxide::winit: slow frame render_ms=27 total_ms=27
+2027-01-01T10:18:10.307108Z  INFO oxide::winit: slow frame render_ms=23 total_ms=23
+2027-01-01T10:18:10.330430Z  INFO oxide::winit: slow frame render_ms=23 total_ms=23
+2027-01-01T10:18:10.353938Z  INFO oxide::winit: slow frame render_ms=23 total_ms=23
+2027-01-01T10:18:10.376072Z  INFO oxide::winit: slow frame render_ms=21 total_ms=21
+2027-01-01T10:18:10.398797Z  INFO oxide::winit: slow frame render_ms=22 total_ms=22
+2027-01-01T10:18:10.423601Z  INFO oxide::winit: slow frame render_ms=24 total_ms=24
+2027-01-01T10:18:10.491795Z  INFO oxide::winit: slow frame render_ms=22 total_ms=22
+2027-01-01T10:18:10.527698Z  INFO oxide::winit: slow frame render_ms=21 total_ms=21
+2027-01-01T10:18:10.564126Z  INFO oxide::winit: slow frame render_ms=21 total_ms=22
+2027-01-01T10:18:10.608301Z  INFO oxide::winit: slow frame render_ms=21 total_ms=21
+2027-01-01T10:18:10.680468Z  INFO oxide::winit: slow frame render_ms=21 total_ms=21
+2027-01-01T10:18:10.916980Z  INFO oxide::winit: slow frame render_ms=22 total_ms=22
+2027-01-01T10:18:10.929715Z  WARN oxide::state: client disconnected: "closed"
+=== what it is hidden in
+00:00:00.013 [ERROR] [sway/config/output.c:1219] failed to execute 'swaybg' (background configuration probably not applied): No such file or directory
 === its shell
 ==> /home/tester/.cache/oxide/shell.log <==
 [33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
@@ -226,7 +243,7 @@ Errors from xkbcomp are not fatal to the X server
 
 [32m  INFO[0m: Launching config: "/home/tester/.config/oxide/active-shell/assistant.qml"
 [32m  INFO[0m: Shell ID: "16185372c0dd3fde6894d9c28c54445e" Path ID "16185372c0dd3fde6894d9c28c54445e"
-[32m  INFO[0m: Saving logs to "/tmp/run-1000/quickshell/by-id/x97ngeyqt/log.qslog"
+[32m  INFO[0m: Saving logs to "/tmp/run-1000/quickshell/by-id/l174uhyqt/log.qslog"
 [31m ERROR[97m quickshell.service.pipewire.loop[0m: Failed to connect pipewire context. Errno: 112
 [33m  WARN[97m quickshell.service.upower[0m: Could not connect to DBus. UPower service will not work.
 [33m  WARN[97m quickshell.bluetooth[0m: Could not connect to DBus. Bluetooth integration is not available.
@@ -235,4 +252,3 @@ Errors from xkbcomp are not fatal to the X server
 [32m  INFO[0m: Configuration Loaded
 [33m  WARN[97m scene[0m: QML FileView at @Companion.qml[928:5]: Read of /home/tester/.config/oxide/ai-tasks.json failed: File does not exist.
 [33m  WARN[97m scene[0m: QML FileView at @Companion.qml[26:5]: Read of /home/tester/.config/oxide/companion.json failed: File does not exist.
-[33m  WARN[97m qt.qpa.services[0m: Failed to register with host portal QDBusError("org.freedesktop.portal.Error.Failed", "Could not register app ID: Connection already associated with an application ID")
