@@ -10,7 +10,7 @@ $all = { Get-CimInstance Win32_Process -Filter "Name='nova.exe'" | Where-Object 
 $main = { & $all | Where-Object { $_.CommandLine -match 'nova\.exe"?\s*$' } }      # the parts (overlay, hands) end with it
 if ($Restart -or $Stop -or $Quit) {
     if (& $all | Where-Object { $_.CommandLine -match 'nova\.exe"? cover' }) { 'Nova sleeps now. Wake her first ("hey nova, wakker worden").'; exit 2 }
-    $which = if ($Stop) { '' } elseif ($Restart) { '(webcam)?' } else { '(webcam|tray)?' }
+    $which = if ($Stop) { '' } elseif ($Restart) { '(webcam)?' } else { '(webcam|tray|chat)?' }
     & $all | Where-Object { $_.CommandLine -match "nova\.exe`"?\s*$which\s*`$" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep 2
     if (& $main) { throw 'Nova does not stop. Nothing was started.' }

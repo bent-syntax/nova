@@ -14,6 +14,15 @@ let TRAY_MESSAGE = 0x8001
 let TRAY_SWITCH = 1
 let TRAY_RESTART = 2
 let TRAY_STAND = 3
+let TRAY_CHAT = 4
+// The window to type in. A second one only brings the first to the front.
+fn tray_chat() {
+    if LINUX { lx_start("nova", ["chat"]) catch e { print("chat:", e) }; return }
+    let mut c = exec.command(os.executable() catch { return }, "chat")
+    hide(mut c)
+    c.start() catch e { print("chat:", e); return }
+    task.start(fn() { c.wait() catch { } })
+}
 
 struct TrayLook { tip: str, icon: str, menu: str, act: str }
 
@@ -49,7 +58,7 @@ fn tray_there(name: str) -> bool {
     true
 }
 
-struct Tray { h: int, folder: str, busy: str, wrong: str, shown: str, asked: bool, stands: bool, icons: {str: int}, there: bool, code: int, done: &task.Flag }
+struct Tray { h: int, folder: str, busy: str, wrong: str, shown: str, asked: bool, stands: bool, icons: {str: int}, there: bool, code: int, done: &task.Flag, hot: bool }
 
 fn tray_put(mut d: [byte], at: int, most: int, text: str) {
     let w = dll.wide(text)
@@ -107,6 +116,7 @@ impl Tray {
             if k.act != "" { u.call("AppendMenuW", m, 0, TRAY_RESTART, "Herstarten") }
         }
         let s = tray_stand_now()
+        u.call("AppendMenuW", m, 0, TRAY_CHAT, pick(self.hot, "Typen\tCtrl+Alt+N", "Typen"))
         u.call("AppendMenuW", m, 0x800, 0, nil)
         u.call("AppendMenuW", m, pick_grey(s.act == ""), TRAY_STAND, s.menu)
         let at = dll.bytes(8)
@@ -118,6 +128,7 @@ impl Tray {
         if hit == TRAY_SWITCH { self.act(k.act, pick(k.act == "", "gaat aan", "gaat uit")) }
         if hit == TRAY_RESTART { self.act("-Restart", "herstart") }
         if hit == TRAY_STAND { self.stand() }
+        if hit == TRAY_CHAT { tray_chat() }
     }
     fn stand(mut self) {
         match tray_stand_now().act {                            // of now: the menu can have been open for a while
@@ -180,6 +191,7 @@ fn tray_linux() -> ! {
                 push(lines, tray.Item{Id: TRAY_SWITCH, Text: k.menu})
                 if k.act != "" { push(lines, tray.Item{Id: TRAY_RESTART, Text: "Herstarten"}) }
             }
+            push(lines, tray.Item{Id: TRAY_CHAT, Text: "Typen"})
             push(lines, tray.Item{Id: 0, Text: ""})
             let does: int = if s.act == "" { 0 } else { TRAY_STAND }
             push(lines, tray.Item{Id: does, Text: s.menu})
@@ -191,6 +203,7 @@ fn tray_linux() -> ! {
             busy = ""
         }
         if hit == TRAY_STAND { tray_stand_linux(s.act, folder) }
+        if hit == TRAY_CHAT { tray_chat() }
         if hit != TRAY_SWITCH && hit != TRAY_RESTART || busy != "" { continue }
         if strings.trimSpace(run_hidden(5.0, "pgrep", ["-u", str(os.getuid()), "-f", "^/usr/bin/nova cover"]) catch { "" }) != "" {
             run_hidden(5.0, "notify-send", ["--app-name=Nova", "Nova", tray_failed(2)]) catch { }
@@ -226,11 +239,15 @@ fn tray_main() -> ! {
     runtime.lockOSThread()
     let u = dll.of("user32.dll")
     let none: {str: int} = {}
-    let mut t = &Tray{h: 0, folder: filepath.dir(os.executable()?), busy: "", wrong: "", shown: "", asked: false, stands: false, icons: none, there: false, code: 0, done: task.newFlag()}
+    let mut t = &Tray{h: 0, folder: filepath.dir(os.executable()?), busy: "", wrong: "", shown: "", asked: false, stands: false, icons: none, there: false, code: 0, done: task.newFlag(), hot: false}
     let again = dll.u32(u.call("RegisterWindowMessageW", "TaskbarCreated"))
     let proc = dll.callback(4, fn(p: [int]) -> int {
         let msg = dll.u32(p[1])
         if msg == again { t.there = false }
+        if msg == 0x312 {                                         // WM_HOTKEY
+            tray_chat()
+            return 0
+        }
         if msg == TRAY_MESSAGE {
             let what = p[3] & 0xFFFF
             if what == 0x202 || what == 0x205 { t.asked = true }      // left or right button up
@@ -246,6 +263,7 @@ fn tray_main() -> ! {
     dll.keep(name)
     t.h = u.call("CreateWindowExW", 0x80, "NovaTray", "Nova", 0x80000000, 0, 0, 0, 0, nil, nil, nil, nil)
     if t.h == 0 { fail "no window for the icon" }
+    t.hot = dll.i32(u.call("RegisterHotKey", t.h, 1, 0x4003, 0x4E)) != 0       // Ctrl, Alt and N, once per press; false when another program has it
     let m = dll.bytes(48)
     while true {
         u.call("MsgWaitForMultipleObjects", 0, nil, false, 1000, 0x4FF)

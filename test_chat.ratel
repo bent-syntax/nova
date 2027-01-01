@@ -1,0 +1,158 @@
+// Checks for the window to type in: a real browser that shows nothing (Edge, Chrome or Chromium), in which a script types and clicks. The page, the lines and the desk are the real ones, Claude is a fake:
+// this program itself, started with the word fake. Nothing touches the PC, the lights or the network. Run: ratel run test_chat.ratel
+// Other words: picture FILE makes a picture of the page; window opens the real window and closes it; serve only listens, for the panel of Oxide in arch/oxide.sh.
+use "./away.ratel"
+use "./chat.ratel"
+use "io"
+
+fn fake() -> ! {
+    let w = agent_join(env("NOVA_AGENT"), env("NOVA_KEY"))?
+    let input = bufio.newReader(os.stdin)
+    while true {
+        let line = input.readString(10) catch { break }
+        let parts = strings.split(json.parse(line)?.at("message").at("content").str(), "\n")
+        let t = parts[len(parts) - 1]
+        let mut r = "Antwoord op " + t
+        if strings.hasPrefix(t, "xkoop") {
+            io.writeString(w.conn, json.object().set("op", "ask").set("q", "Mag ik kopen: <b>twee</b> lampen?").text() + "\n")?
+            r = pick(json.parse(w.lines.readString(10)?)?.bool(), "gekocht", "niet gekocht")
+        }
+        if t == "xhang" { sleep(60.0) }
+        print(json.object().set("type", "result").set("result", r).set("is_error", false).text())
+    }
+}
+
+// What the script in the page does. At the end it types what went wrong, so this program hears it.
+let CHAT_DRIVE = `<script nonce="ONCE">(async () => {
+  const wait = async f => { for (let i = 0; i < 200; i++) { if (f()) return true; await new Promise(r => setTimeout(r, 50)) } return false }
+  const wrong = [], ok = (n, x) => { if (!x) wrong.push(n) }
+  const key = (k, more) => text.dispatchEvent(new KeyboardEvent("keydown", {key: k, bubbles: true, cancelable: true, ...more}))
+  const type = t => { text.value = t; text.oninput(); key("Enter") }
+  const last = () => { const l = chat.querySelectorAll(".nova"); return l.length ? l[l.length - 1].textContent : "" }
+  const free = () => wait(() => !busy), button = t => [...document.querySelectorAll(".ask button")].find(b => b.textContent == t)
+  ok("ready", await wait(() => on)); ok("the key is not in the address", location.hash == "" && location.pathname == "/")
+  text.value = "x"; key("Enter", {shiftKey: true}); ok("shift+enter does not send", !busy && text.value == "x"); key("Escape"); ok("escape empties", text.value == "")
+  type("   "); ok("nothing is not sent", !busy)
+  type("x <b>één</b> “twee” €"); await free(); ok("answer", last() == "Antwoord op x <b>één</b> “twee” €"); ok("text is only text", !chat.querySelector("b"))
+  ok("what he typed", chat.querySelector(".me").textContent == "x <b>één</b> “twee” €")
+  type("xkoop"); ok("question", await wait(() => button("Toestaan"))); ok("the question is only text", chat.querySelector(".ask p").textContent == "Mag ik kopen: <b>twee</b> lampen?")
+  ok("no button has the keys by itself", document.activeElement.tagName != "BUTTON")
+  text.value = "ja"; key("Enter"); ok("typing is no answer", busy && button("Toestaan")); text.value = ""
+  button("Toestaan").click(); await free(); ok("yes", last() == "gekocht" && !button("Toestaan") && chat.querySelector(".ask span").textContent == "Toegestaan")
+  type("xkoop"); await wait(() => button("Weigeren")); button("Weigeren").click(); await free(); ok("no", last() == "niet gekocht")
+  type("xhang"); await wait(() => busy); await new Promise(r => setTimeout(r, 300)); ok("the button is stop", go.textContent == "Stop"); go.click(); await free(); ok("stop", last() == "Gestopt.")
+  $("new").click(); ok("empty", chat.children.length == 1 && !$("hint").hidden); await new Promise(r => setTimeout(r, 300))
+  type("xklaar " + (wrong.length ? "FOUT: " + wrong.join(", ") : "goed"))
+})()</script>`
+let CHAT_SHOWN = `<script nonce="ONCE">(async () => {
+  const wait = async f => { while (!f()) await new Promise(r => setTimeout(r, 30)) }
+  const type = async t => { await wait(() => on && !busy); text.value = t; enter() }
+  await type("Hoe laat is het?"); await type("xkoop twee lampen voor de gang"); await wait(() => chat.querySelector(".ask"))
+})()</script>`
+
+let mut n = 0
+let mut failed = false
+fn ok(what: str, good: bool) {
+    n += 1
+    if !good { print("WRONG:", what); failed = true }
+}
+
+// The answer to one question to the page's server, as another program could ask it.
+fn code(c: &Chat, how: str, path: str, key: str, host: str) -> int {
+    let mut r = http.newRequest(how, "http://127.0.0.1:{c.port}{path}", strings.newReader("\{\}")) catch { return 0 }
+    r.host = if_empty(host, r.host)
+    if key != "" { r.header.set("X-Nova", key) }
+    let a = http.defaultClient.do(r) catch { return 0 }
+    a.body.close() catch { }
+    a.statusCode
+}
+
+fn main() -> ! {
+    let words = args()
+    if contains(words, "fake") {
+        fake()?
+        return
+    }
+    let how: str = if len(words) > 0 { words[0] } else { "" }
+    let dir = os.mkdirTemp("", "nova")?
+    os.setenv("NOVA_DATA", dir)?
+    let desk = new_desk(new_agent(fn(state: str, text: str, aura: bool, on: int) { }, fn(x: str) -> str { "" }, fn(x: str) -> str { "" }, [os.executable()?, "fake"]), fn(lights: bool) -> str { "" })
+    let round = fn(seconds: float, done: fn() -> bool) -> bool {       // the main loop of Nova
+        let end = now() + seconds
+        while now() < end && !done() {
+            desk.tick()
+            oxide_tick(desk, fn(t: str) { })
+            sleep(0.01)
+        }
+        done()
+    }
+    if how == "serve" {
+        oxide_start()?
+        round(3600.0, fn() -> bool { false })
+        return
+    }
+    let browser = chat_browser()
+    if browser == "" { fail "no browser to test with" }
+    let at = filepath.join(dir, "p.sock")
+    if how == "window" {
+        oxide_start()?
+        let done = task.newFlag()
+        task.start(fn() { chat_main() catch e { print("chat:", e) }; done.set() })
+        ok("the real window", round(40.0, fn() -> bool { chat_window() != 0 }))
+        round(5.0, fn() -> bool { done.isSet() })
+        let t = now()
+        chat_main()?
+        ok("a second one only shows the first", now() - t < 8.0 && !done.isSet())
+        pc_close(CHAT_TITLE)
+        ok("it ends with its window", round(20.0, fn() -> bool { done.isSet() }) && chat_window() == 0)
+        print("{n} checks of the window, {pick(failed, "NOT all right", "all right")}")
+        if failed { exit(1) }
+        exit(0)
+    }
+    let silent = fn(c: &Chat, more: [str]) -> &exec.Cmd! {
+        let mut all = ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions", "--window-size=460,760", "--user-data-dir=" + filepath.join(dir, "browser")]
+        if LINUX { push(all, "--no-sandbox") }                          // in a container there is none
+        for m in more { push(all, m) }
+        push(all, chat_address(c))
+        let p = exec.command(browser, all...)
+        p.start()?
+        p
+    }
+    if how == "picture" {
+        oxide_serve(at)?
+        let slow = net.listen("tcp", "127.0.0.1:0")?                    // the browser makes the picture when everything is loaded, so one thing comes late
+        task.start(fn() { http.serve(slow, http.handlerFunc(fn(w: http.ResponseWriter, r: &http.Request) { sleep(4.0) })) catch { } })
+        chat_more = CHAT_SHOWN + "<link nonce=\"ONCE\" rel=\"stylesheet\" href=\"http://{slow.addr().string()}/\">"
+        let c = new_chat(at)?
+        let p = silent(c, ["--hide-scrollbars", "--window-size=520,760","--screenshot=" + words[1]])?
+        let gone = task.newFlag()
+        task.start(fn() { p.wait() catch { }; gone.set() })
+        print("picture:", round(40.0, fn() -> bool { gone.isSet() }) && exists(words[1]))
+        return
+    }
+
+    chat_more = CHAT_DRIVE
+    let c = new_chat(at)?
+    ok("no key", code(c, "GET", "/events", "", "") == 404 && code(c, "POST", "/send", "", "") == 404 && code(c, "POST", "/send", "x" + c.key[1..], "") == 404)
+    ok("another name for this PC", code(c, "GET", "/", "", "evil.example:{c.port}") == 404 && code(c, "POST", "/send", c.key, "localhost:{c.port}") == 404)
+    ok("the page itself holds no key", code(c, "GET", "/", "", "") == 200 && !strings.contains(CHAT_PAGE, c.key))
+    ok("Nova is off", code(c, "POST", "/send", c.key, "") == 503)
+    ok("no other pages", code(c, "GET", "/x", c.key, "") == 404 && code(c, "PUT", "/send", c.key, "") == 404)
+    let p = silent(c, [])?
+    ok("the window is there before Nova", round(30.0, fn() -> bool { c.pages == 1 }))
+    sleep(1.0)
+    let l = oxide_serve(at)?
+    if pc_locked() { print("the PC is locked: what is typed is refused, so the page cannot be tested now") }
+    else { ok("the page", round(50.0, fn() -> bool { strings.hasPrefix(desk.last, "Antwoord op xklaar") }) && desk.last == "Antwoord op xklaar goed") }
+    print(desk.last)
+    ok("the window counts", !c.over(0.0))
+    p.process.kill() catch { }
+    p.wait() catch { }
+    ok("the end, when the window is closed", round(10.0, fn() -> bool { c.over(2.0) }))
+    ok("and its line too", len(oxide_busy) == 0 && c.conn == nil)
+    l.close() catch { }
+    desk.agent.stop()
+    print("{n} checks, {pick(failed, "NOT all right", "all right")}")
+    if failed { exit(1) }
+    exit(0)
+}

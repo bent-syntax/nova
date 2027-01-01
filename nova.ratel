@@ -10,6 +10,7 @@ use "./hands.ratel"
 use "./webcam.ratel"
 use "./tray.ratel"
 use "./oxide.ratel"
+use "./chat.ratel"
 use "./testscreen.ratel"
 use "./reel.ratel"
 use "./panel.ratel"
@@ -1322,7 +1323,7 @@ fn listen_for_ever() -> ! {
     face_senses(true, false)
     link_start()
     phone_start()
-    if LX_DESK == "oxide" { oxide_start() catch e { print("the panel of Oxide:", e) } }
+    oxide_start() catch e { print("the line for typing:", e) }
     nova.tv.start()
     speaker_load() catch e {
         print("voice files:", e)
@@ -1360,7 +1361,8 @@ fn main() -> ! {
         "hands" => hands_main()?,
         "webcam" => webcam_main()?,
         "tray" => tray_main()?,
-        "oxide" => oxide_main()?,               // the chat panel of the desktop Oxide starts this
+        "chat" => chat_main()?,                 // the window to type in
+        "oxide" => oxide_main()?,             // the chat panel of the desktop Oxide starts this
         "testscreen" => testscreen_main()?,
         "face" => face_main(words[1..])?,       // pair the face phone, or show a state, by hand
         "screens" => cover_restore(),            // by hand, after a crash

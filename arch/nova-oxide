@@ -19,6 +19,9 @@ sed -i 's/command: \["oxide-ai"\]/command: ["nova", "oxide"]/' "$new/AIClient.qm
 # what the panel says about itself
 sed -i -e 's/asks before it reads files, runs commands or opens anything"/asks first when something is risky"/' \
     -e 's/It can change settings, open apps and read your system state\. In safe mode it asks before it reads files, runs commands or opens anything\./Type what you would say to Nova. She asks first when something is risky./' "$new/AIPanel.qml"
+# the purple of Nova, in this copy only: whatever theme Oxide has
+sed -i -e 's/\(property color accent: \|set("accent", \)\("#[0-9a-f]*"\|t\.accent\b\)/\1"#c084fc"/' -e 's/\(property color accentSoft: \|set("accentSoft", \)\("#[0-9a-f]*"\|t\.accent_soft\b\)/\1"#d8b4fe"/' \
+    -e 's/\(property color ink: \|set("ink", \)\("#[0-9a-f]*"\|t\.ink\b\)/\1"#1e0b36"/' "$new/Theme.qml"
 echo '{"name": "Oxide with Nova", "author": "Oxide, changed by Nova", "description": "The shell of Oxide, with Nova in the chat panel"}' > "$new/shell.json"
 rm -rf "$shells/nova"
 mv "$new" "$shells/nova"

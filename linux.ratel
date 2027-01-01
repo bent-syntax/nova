@@ -177,6 +177,23 @@ fn lx_oxide_to(h: int, screen: str) {
     }
     lx_oxide_do(h, "focus")
 }
+// Is a program of this same user at the other end of a line inside this PC? from: 127.0.0.1 and its port; to: our port.
+fn lx_mine(from: str, to: int) -> bool {
+    let port = parse_int(from[strings.lastIndex(from, ":") + 1..]) catch { return false }
+    lx_mine_in(read_file("/proc/net/tcp") catch { "" }, port, to, os.getuid())
+}
+fn lx_mine_in(list: str, from: int, to: int, user: int) -> bool {
+    for line in strings.split(list, "\n") {
+        let f = strings.fields(line)
+        if len(f) > 7 && f[1] == "0100007F:" + fmt.sprintf("%04X", from) && f[2] == "0100007F:" + fmt.sprintf("%04X", to) { return f[7] == str(user) }
+    }
+    false
+}
+test "linux: who is at the other end" {
+    let list = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1\n   1: 0100007F:C350 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1001        0 2 1\n"
+    assert lx_mine_in(list, 50000, 8080, 1001) && !lx_mine_in(list, 50000, 8080, 1000) && !lx_mine_in(list, 50001, 8080, 1001) && !lx_mine_in("", 50000, 8080, 1001)
+}
+
 // The chat panel keeps the keyboard until a window gets it: without this she would type to herself.
 fn lx_oxide_keys() -> ! {
     if LX_DESK != "oxide" { return }

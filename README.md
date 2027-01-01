@@ -47,15 +47,21 @@ Different from Windows:
 - The trained voice is only protected by the rights on its file, Windows encrypts it.
 - No sign-in on the locked screen of Windows, of course: she opens the lock of the desktop itself (`loginctl unlock-session`), after the same proof of who asks.
 
-### Typing to her in Oxide (a test)
+### Typing to her (a test)
 
-On the desktop [Oxide](https://github.com/veelvoer/oxide) you can also type to Nova, in its chat panel. Run `nova-oxide` once, as yourself, and again after an update of Oxide. It makes a copy of Oxide's shell in which the panel talks to Nova; Oxide's own files stay as they are. Then choose it in Settings > Advanced > Shells, and press Super+A. To go back, choose Oxide there again.
+`nova chat` opens a small purple window to type in, on Windows and Linux. It is a page in Edge or Chromium that only this PC can open; without such a browser it is a tab in the browser you have. On Windows **Ctrl+Alt+N** opens it, also when Nova is off, and so does "Typen" in the menu of the icon next to the clock. On Linux it is in the menu of programs and of the icon; KDE knows Ctrl+Alt+N by itself, on another desktop you bind a key to `nova chat`:
 
-- What you type counts as said at the PC: no voice check, and a locked PC refuses. What is risky is asked first, with the buttons in the panel. She answers there as text, not aloud.
-- While she types or clicks herself, the panel takes no new sentence. So she can never type to herself there.
-- Some commands only work by voice, such as learning your voice and the test screen. "New conversation" empties the panel, but Nova still knows the last requests.
-- She cannot switch the screens off there, and does not open Oxide's own lock.
-- **Never tried on a real Oxide.** `ratel run test_oxide.ratel` checks it with a made-up panel, a made-up desktop and a fake Claude.
+- Hyprland: `bind = CTRL ALT, N, exec, nova chat`
+- Sway: `bindsym Ctrl+Mod1+n exec nova chat`
+- GNOME: Settings > Keyboard > Custom Shortcuts
+
+On the desktop [Oxide](https://github.com/veelvoer/oxide) its own chat panel can do the same. Run `nova-oxide` once, as yourself, and again after an update of Oxide. It makes a copy of Oxide's shell in which the panel talks to Nova and the accent is purple; Oxide's own files stay as they are. Then choose it in Settings > Advanced > Shells, and press Super+A. To go back, choose Oxide there again.
+
+- What you type counts as said at the PC: no voice check, and a locked PC refuses. What is risky is asked first, with buttons. She answers there as text, not aloud.
+- While she types or clicks herself, no new sentence is taken, and she does not type or click in her own window. So she can never type to herself there.
+- Some commands only work by voice, such as learning your voice and the test screen. "Nieuw" or "New conversation" empties it, but Nova still knows the last requests.
+- On Oxide she cannot switch the screens off, and does not open its own lock.
+- `ratel run test_chat.ratel` and `ratel run test_oxide.ratel` check it with an invisible browser, a made-up panel and a fake Claude. `arch/oxide.sh` does it on a real Oxide that nobody sees.
 
 She never uses `sudo`. A command that does more than show something is asked first, every time. The rules are in `linux.ratel`.
 

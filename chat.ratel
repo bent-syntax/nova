@@ -1,0 +1,259 @@
+// A small window to type to Nova, on Windows and Linux, in the style of the chat panel of Oxide and the purple of her bar (overlay.ratel). Run: nova chat. On Windows Ctrl+Alt+N and the icon next to the clock start it.
+// It is a page in a browser window without bars. This program gives the page, and passes on what is typed over the same line as the panel of Oxide (oxide.ratel), so the same rules count.
+// Only this PC and this user can reach it, and only with the key that is made for this one window: no website in a browser gets in. It ends when the window closes.
+use "./oxide.ratel"
+use "./tray.ratel"
+use "crypto/subtle"
+use "log"
+use "net/http"
+
+struct Chat {
+    at: str,                            // where Nova listens
+    key: str,
+    port: int,
+    lock: &sync.Mutex,
+    conn: net.Conn,                     // the line of the page that is open, nil when Nova is off
+    pages: int,
+    left: float,                        // when the last page went away
+}
+
+impl Chat {
+    fn use_line(mut self, c: net.Conn) {
+        self.lock.lock()
+        self.conn = c
+        self.lock.unlock()
+    }
+    fn count(mut self, n: int) {
+        self.lock.lock()
+        self.pages += n
+        self.left = now()
+        self.lock.unlock()
+    }
+    // Is there still a window? A page that loads again is away for a moment, and the browser needs time to start.
+    fn over(self, first: float) -> bool {
+        self.lock.lock()
+        let gone = self.pages == 0 && now() - self.left > first
+        self.lock.unlock()
+        gone
+    }
+    fn answer(mut self, w: http.ResponseWriter, r: &http.Request) {
+        let ours = r.host == "127.0.0.1:{self.port}" && (!LINUX || lx_mine(r.remoteAddr, self.port))
+        if ours && r.method == "GET" && r.requestURI == "/" {
+            let once = agent_random() catch { http.error(w, "", 500); return }
+            w.header().set("Content-Security-Policy", "default-src 'none'; style-src 'nonce-{once}'; script-src 'nonce-{once}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            chat_head(w, "text/html; charset=utf-8")
+            io.writeString(w, strings.replaceAll(CHAT_PAGE + chat_more, "ONCE", once)) catch { }
+            return
+        }
+        if !ours || subtle.constantTimeCompare(bytes(r.header.get("X-Nova")), bytes(self.key)) != 1 { http.error(w, "not found", 404); return }
+        if r.method == "GET" && r.requestURI == "/events" {
+            chat_head(w, "text/event-stream")
+            self.count(1)
+            task.try(fn() { self.events(w) catch { } }) catch e { print("chat:", e) }
+            self.count(-1)
+        } else if r.method == "POST" && r.requestURI == "/send" {
+            self.send(http.maxBytesReader(w, r.body, 60000)) catch { http.error(w, "", 503); return }
+            chat_head(w, "text/plain")
+        } else { http.error(w, "not found", 404) }
+    }
+    // Everything that Nova says, until the page or Nova is gone. Every page has a line of its own: when it closes, an open question gets no.
+    fn events(mut self, w: http.ResponseWriter) -> ! {
+        let control = http.newResponseController(w)
+        let give = fn(text: str) -> ! {
+            control.setWriteDeadline(time.now().add(time.Duration(10000000000)))?
+            io.writeString(w, text + "\n\n")?
+            control.flush()?
+        }
+        let mut c: net.Conn = nil
+        while c == nil {
+            c = net.dialTimeout("unix", self.at, time.Duration(1000000000)) catch { nil }
+            if c == nil {
+                give(`data: {"type":"off"}`)?
+                sleep(1.0)
+            }
+        }
+        self.use_line(c)
+        let said = task.newQueue(AGENT_TEXTS)
+        task.start(fn() {
+            let lines = bufio.newReader(c)
+            while true { said.put(strings.trimSpace(lines.readString(10) catch { break })) }
+            said.put("")
+        })
+        let mut bad: error = nil
+        while bad == nil {
+            let line = said.wait(1.0) catch { ":" }         // nothing new; also finds out that the window is closed
+            if line == "" { break }
+            bad = chat_try(fn() -> ! { give(pick(line == ":", line, "data: " + line))? })
+        }
+        self.lock.lock()
+        if self.conn == c { self.conn = nil }
+        self.lock.unlock()
+        c.close() catch { }
+    }
+    fn send(self, body: io.Reader) -> ! {
+        let m = json.parse(str(io.readAll(body)?))?
+        self.lock.lock()
+        let c = self.conn
+        self.lock.unlock()
+        if c == nil { fail "Nova is off" }
+        io.writeString(c, m.text() + "\n")?                 // made again from what it means, so always one line
+    }
+}
+fn chat_try(f: fn() -> !) -> error {
+    f() catch e { return e }
+    nil
+}
+fn chat_head(w: http.ResponseWriter, kind: str) {
+    w.header().set("Content-Type", kind)
+    w.header().set("Cache-Control", "no-store")
+    w.header().set("X-Content-Type-Options", "nosniff")
+    w.header().set("Referrer-Policy", "no-referrer")
+    w.writeHeader(200)
+}
+
+fn new_chat(at: str) -> &Chat! {
+    let l = net.listen("tcp", "127.0.0.1:0")?
+    let here = l.addr().string()
+    let c = &Chat{at: at, key: agent_random()?, port: parse_int(here[strings.lastIndex(here, ":") + 1..])?, lock: &sync.Mutex{}, conn: nil, pages: 0, left: now()}
+    let s = &http.Server{ReadHeaderTimeout: time.Duration(20000000000), MaxHeaderBytes: 65536, ErrorLog: log.new(io.discard, "", 0), Handler: http.HandlerFunc(fn(w: http.ResponseWriter, r: &http.Request) { c.answer(w, r) })}
+    task.start(fn() { s.serve(l) catch { } })
+    c
+}
+// The key is behind the #: a browser never sends that part, the page reads it.
+fn chat_address(c: &Chat) -> str { "http://127.0.0.1:{c.port}/#{c.key}" }
+
+// ---------- the window ----------
+
+// A browser that can show a page without bars; "" is none.
+fn chat_browser() -> str {
+    if LINUX {
+        for name in ["chromium", "google-chrome-stable", "google-chrome", "brave", "brave-browser", "microsoft-edge-stable", "vivaldi-stable"] { if lx_has(name) { return name } }
+        return ""
+    }
+    for file in [`Microsoft\Edge\Application\msedge.exe`, `Google\Chrome\Application\chrome.exe`] {
+        for folder in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] { if env(folder) != "" && exists(filepath.join(env(folder), file)) { return filepath.join(env(folder), file) } }
+    }
+    ""
+}
+// With a folder of its own: no extensions that read along, no account, and nothing of the browser of the user changes.
+fn chat_words(address: str) -> [str] {
+    ["--app=" + address, "--user-data-dir=" + home("chat"), "--window-size=460,760", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--disable-background-mode", "--disable-features=Translate,msImplicitSignin"]
+}
+fn chat_window() -> int {
+    for w in pc_windows() { if strings.hasPrefix(w.title, CHAT_TITLE) { return w.h } }
+    0
+}
+fn chat_front(h: int) { if LINUX { lx_focus(h) } else { pc_raise(h) } }
+
+fn chat_main() -> ! {
+    if tray_there("NovaChat") {                             // one window is enough
+        let h = chat_window()
+        if h != 0 { chat_front(h) }
+        return
+    }
+    let mut only: net.Listener = nil                        // stays until this program ends
+    if LINUX { only = net.listen("unix", "@NovaChat")? } else { dll.of("kernel32.dll").call("CreateMutexW", nil, false, "NovaChat") }
+    let c = new_chat(oxide_at()?)?
+    let browser = chat_browser()
+    if browser == "" { pc_start(chat_address(c))? }         // then in a tab of the browser that is there
+    else if LINUX { lx_start(browser, chat_words(chat_address(c)))? }
+    else { exec.command(browser, chat_words(chat_address(c))...).start()? }
+    let end = now() + 20.0
+    while now() < end && !c.over(60.0) {                    // Windows opens it behind the others when a key started it
+        let h = chat_window()
+        if h != 0 {
+            chat_front(h)
+            break
+        }
+        sleep(0.2)
+    }
+    while c.pages == 0 && !c.over(60.0) { sleep(0.2) }
+    while !c.over(4.0) { sleep(0.5) }
+    if only != nil { only.close() catch { } }
+}
+
+let mut chat_more = ""                                      // a test puts a script here that types and clicks
+let CHAT_PAGE = `<!doctype html><html lang="nl"><head><meta charset="utf-8"><title>Nova chat</title><style nonce="ONCE">
+:root { --bg:#151020; --raised:#221a33; --line:#33284a; --text:#f5f3ff; --muted:#a59bc0; --accent:#c084fc; --soft:#d8b4fe; --ink:#1e0b36; --warn:#fbbf24 }
+* { box-sizing:border-box } html,body { height:100%; margin:0 }
+body { display:flex; flex-direction:column; background:var(--bg); color:var(--text); font:14px/1.45 "IBM Plex Sans","Segoe UI",system-ui,sans-serif }
+header { display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line) }
+header div { flex:1; min-width:0 } h1 { font-size:18px; font-weight:600; margin:0; line-height:1.2 }
+#state { color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis } #state.off { color:var(--warn) }
+button { font:inherit; font-size:13px; color:var(--text); background:#ffffff14; border:0; border-radius:4px; padding:7px 16px; cursor:pointer }
+button:hover { background:var(--raised) } button:focus-visible { outline:2px solid var(--soft); outline-offset:1px } button:disabled { opacity:.5; cursor:default }
+button.yes { background:var(--accent); color:var(--ink); font-weight:600 } button.yes:hover { background:var(--soft) }
+main { flex:1; overflow-y:auto; padding:14px 14px 4px; display:flex; flex-direction:column; gap:10px }
+main > * { white-space:pre-wrap; overflow-wrap:anywhere; flex:none }
+.me { align-self:flex-end; max-width:90%; background:var(--accent); color:var(--ink); border-radius:8px; padding:10px 14px }
+.nova { padding:0 6px } .bad { border:1px solid #fb718580; background:#fb718524; border-radius:8px; padding:10px 12px }
+.ask { border:1px solid #a78bfab0; background:#7c3aed33; border-radius:8px; padding:12px } .ask.done { border-color:transparent; background:#ffffff0d }
+.ask p { margin:0 0 10px } .ask span { color:var(--muted); font-size:12px } .ask button { margin-right:8px }
+#hint { color:var(--muted); font-size:13px; padding:4px 6px } .busy::after { content:"● ● ●"; color:var(--accent); font-size:9px; padding:0 8px; animation:b 1s infinite alternate } @keyframes b { to { opacity:.25 } }
+@media (prefers-reduced-motion:reduce) { .busy::after { animation:none } }
+footer { display:flex; gap:8px; align-items:flex-end; margin:12px; padding:7px 7px 7px 14px; background:var(--raised); border:1px solid transparent; border-radius:8px } footer:focus-within { border-color:#a78bfab3 }
+textarea { flex:1; resize:none; border:0; outline:0; background:none; color:inherit; font:inherit; max-height:150px; padding:8px 0 } ::placeholder { color:var(--muted) }
+</style></head><body>
+<header><div><h1>Nova</h1><div id="state" role="status">start…</div></div><button id="new" title="Maakt dit venster leeg">Nieuw</button></header>
+<main id="chat" aria-live="polite"><div id="hint">Typ wat je anders tegen Nova zegt. Wat risico heeft, vraagt ze eerst.</div></main>
+<footer><textarea id="text" rows="1" aria-label="Je vraag" autofocus></textarea><button id="go" class="yes">Stuur</button></footer>
+<script nonce="ONCE">
+const $ = x => document.getElementById(x), chat = $("chat"), text = $("text"), go = $("go"), state = $("state")
+let key = location.hash.slice(1); if (key) { sessionStorage.nova = key; history.replaceState(null, "", "/") } else key = sessionStorage.nova || ""
+let on = false, busy = false, said = null, cards = {}
+const draw = () => { text.placeholder = busy ? "Nova is bezig…" : "Vraag iets… (Shift+Enter: nieuwe regel)"; go.textContent = busy ? "Stop" : "Stuur"; go.disabled = !on; chat.classList.toggle("busy", busy) }
+const tell = (t, off) => { state.textContent = t; state.className = off ? "off" : "" }
+const add = (kind, t) => { const e = document.createElement("div"); e.className = kind; e.textContent = t; $("hint").hidden = true; chat.append(e); chat.scrollTop = chat.scrollHeight; return e }
+const send = async m => { try { return (await fetch("/send", {method: "POST", headers: {"X-Nova": key}, body: JSON.stringify(m)})).ok } catch { return false } }
+const close = (id, t) => { const c = cards[id]; if (!c) return; delete cards[id]; c.classList.add("done"); c.querySelectorAll("button").forEach(b => b.remove()); const s = document.createElement("span"); s.textContent = t; c.append(s) }
+function ask(m) {
+  const c = add("ask", ""), p = document.createElement("p"); p.textContent = m.summary; c.append(p); cards[m.id] = c
+  for (const [t, yes] of [["Toestaan", true], ["Weigeren", false]]) {
+    const b = document.createElement("button"); b.textContent = t; if (yes) b.className = "yes"
+    b.onclick = () => { c.querySelectorAll("button").forEach(x => x.disabled = true); send({type: "confirm_reply", id: m.id, allow: yes, all: false}) }; c.append(b)
+  }
+  chat.scrollTop = chat.scrollHeight; window.focus()
+}
+function take(m) {
+  switch (m.type) {
+  case "off": on = false; tell("Nova staat uit", true); break
+  case "ready": on = true; tell("vraagt eerst als iets risico heeft"); break
+  case "turn_start": busy = true; break
+  case "status": tell(m.text || "bezig…"); break
+  case "assistant_start": said = add("nova", ""); break
+  case "text_delta": if (said) { said.textContent += m.text; chat.scrollTop = chat.scrollHeight } break
+  case "assistant_end": said = null; break
+  case "confirm": ask(m); break
+  case "tool_result": close(m.id, m.ok ? "Toegestaan" : m.output == "Denied" ? "Niet toegestaan" : "Te laat"); break
+  case "error": add("bad", m.message); break
+  case "done": busy = false; tell("vraagt eerst als iets risico heeft"); break
+  }
+  draw()
+}
+async function enter() {
+  const t = text.value.trim(); if (!on || busy || !t) return
+  busy = true; text.value = ""; grow(); const e = add("me", t); draw()
+  if (!await send({type: "user", text: t})) { e.remove(); text.value = t; busy = false; grow(); add("bad", "Dat kwam niet aan. Is Nova aan?"); draw() }
+}
+const grow = () => { text.style.height = "auto"; text.style.height = Math.min(text.scrollHeight, 150) + "px" }
+text.oninput = grow
+text.onkeydown = e => {
+  if (e.isComposing) return
+  if (e.key == "Enter" && !e.shiftKey) { e.preventDefault(); enter() }
+  if (e.key == "Escape") { if (text.value) { text.value = ""; grow() } else window.close() }
+}
+go.onclick = () => { if (busy) send({type: "cancel"}); else enter(); text.focus() }
+$("new").onclick = () => { send({type: "reset"}); cards = {}; said = null; chat.querySelectorAll(":scope > :not(#hint)").forEach(e => e.remove()); $("hint").hidden = false; text.focus() }
+window.onfocus = () => text.focus()
+draw();
+(async () => { for (;;) {
+  try {
+    const r = await fetch("/events", {headers: {"X-Nova": key}})
+    if (r.status == 404) { tell("Sluit dit venster en open het opnieuw", true); return }
+    const d = r.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = ""
+    for (;;) { const x = await d.read(); if (x.done) break; const p = (rest + x.value).split("\n\n"); rest = p.pop(); for (const l of p) if (l.startsWith("data: ")) take(JSON.parse(l.slice(6))) }
+  } catch (e) { console.log(e) }
+  on = false; busy = false; said = null; for (const id in cards) close(id, "Te laat"); tell("Geen lijn met Nova", true); draw(); await new Promise(r => setTimeout(r, 1000))
+} })()
+</script></body></html>
+`

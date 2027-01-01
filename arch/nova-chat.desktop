@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Nova chat
+Comment=Type to Nova
+Exec=nova chat
+Icon=user-available
+Terminal=false
+Categories=Utility;
+X-KDE-Shortcuts=Ctrl+Alt+N

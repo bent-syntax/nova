@@ -1,0 +1,2 @@
+// STUB. The real one has its own test: test_chat.ratel.
+fn chat_main() -> ! { }

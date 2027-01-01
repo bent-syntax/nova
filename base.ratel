@@ -144,9 +144,11 @@ struct Msg {
     open: bool,         // still waits for its answer
     audio: [f32],       // the phone app sends sound at 16000 a second
     jpeg: [byte],       // what the camera of the phone sees, in a video call; empty is no camera
-    back: fn(str, str), // typed in the chat panel of Oxide: takes say, ask or status, and the text. nil for the rest
+    back: fn(str, str), // typed in the chat window or the panel of Oxide: takes say, ask or status, and the text. nil for the rest
 }
 fn new_msg(text: str) -> &Msg { &Msg{id: "", text: text, say: "", phone: false, locked: false, clear: true, wake: false, stop: false, open: false, audio: [], jpeg: [], back: nil} }
+
+let CHAT_TITLE = "Nova chat"            // the window to type in (chat.ratel); her hands stay out of it
 
 // A part of a screen, in real pixels.
 struct Area { left: int, top: int, right: int, bottom: int }

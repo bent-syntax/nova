@@ -26,7 +26,8 @@ jobs:
         run: |
           chown -R tester . && cd nova/arch
           sed -i "s|nova::git+\$url|nova::git+file://$GITHUB_WORKSPACE/nova|" PKGBUILD
-          if git ls-remote --exit-code --heads https://github.com/bent-syntax/ratel "$GITHUB_REF_NAME"; then sed -i "s|syntax/ratel\")|syntax/ratel#branch=$GITHUB_REF_NAME\")|" PKGBUILD; fi
+          if git ls-remote --exit-code --heads https://github.com/bent-syntax/ratel "$GITHUB_REF_NAME"; then from=$GITHUB_REF_NAME; else from=parity; fi
+          sed -i "s|syntax/ratel\")|syntax/ratel#branch=$from\")|" PKGBUILD
           sudo -u tester git config --global --add safe.directory '*'
           sudo -u tester makepkg -si --noconfirm
           namcap PKGBUILD 2>/dev/null || true
@@ -72,7 +73,7 @@ jobs:
         with: {path: nova}
       - name: Build
         run: |
-          git clone -q -b "$GITHUB_REF_NAME" https://github.com/bent-syntax/ratel || git clone -q https://github.com/bent-syntax/ratel
+          git clone -q -b "$GITHUB_REF_NAME" https://github.com/bent-syntax/ratel || git clone -q -b parity https://github.com/bent-syntax/ratel
           (cd ratel && go build -trimpath -o /usr/local/bin/ratel .)
           chown -R tester . && cd nova && sudo -u tester env HOME=/home/tester ratel build nova.ratel -o /tmp/nova && install -m755 /tmp/nova /usr/local/bin/nova
       - name: Try her hands
@@ -102,7 +103,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {path: nova}
-      - run: git clone -q -b "$GITHUB_REF_NAME" https://github.com/bent-syntax/ratel || git clone -q https://github.com/bent-syntax/ratel
+      - run: git clone -q -b "$GITHUB_REF_NAME" https://github.com/bent-syntax/ratel || git clone -q -b parity https://github.com/bent-syntax/ratel
       - name: Try her hands
         timeout-minutes: 18
         shell: bash
@@ -113,6 +114,89 @@ jobs:
         if: always() && github.ref_name != 'main'
         env: {TOKEN: "${{ github.token }}"}
         run: bash nova/arch/ci-log.sh ${{ matrix.desk }}-live.txt /tmp/live.log nova/fake/window.jpg nova/fake/bar.jpg
+
+  # Typing to her on the real desktop Oxide, in its panel and in her own window. Oxide is the work of somebody else: it is built and run as a user without rights, always this version.
+  oxide:
+    runs-on: ubuntu-latest
+    container: {image: "archlinux:latest", options: --privileged}
+    timeout-minutes: 60
+    env: {OXIDE: 2b046eeec9e905fd63d5caae9646a25f7ba3335a}
+    steps:
+      - name: Packages
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git go rust sudo python dbus foot zenity at-spi2-core ttf-dejavu xorg-xwayland wl-clipboard wtype grim ffmpeg mesa \
+            wayland libxkbcommon libinput seatd libdrm libdisplay-info fontconfig openssl libxcb quickshell kwin chromium \
+            tesseract tesseract-data-eng tesseract-data-nld > /dev/null
+          useradd -m tester
+      - uses: actions/checkout@v4
+        with: {path: nova, persist-credentials: false}
+      - uses: actions/cache@v4
+        id: made
+        with: {path: oxide/target/release/oxide*, key: "oxide-${{ env.OXIDE }}"}
+      - name: Build Oxide
+        timeout-minutes: 40
+        env: {CARGO_PROFILE_RELEASE_LTO: "off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16", CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"}
+        run: |
+          chown tester . && mkdir -p oxide && chown -R tester oxide && cd oxide
+          sudo -u tester sh -c "git init -q . && git fetch -q --depth 1 https://github.com/veelvoer/oxide $OXIDE && git checkout -q FETCH_HEAD"
+          [ -x target/release/oxide-ctl ] || sudo -u tester --preserve-env=CARGO_PROFILE_RELEASE_LTO,CARGO_PROFILE_RELEASE_CODEGEN_UNITS,CARGO_PROFILE_RELEASE_OPT_LEVEL \
+            env HOME=/home/tester cargo build --release --locked -p oxide-compositor -p oxide-ctl
+          install -m755 -t /usr/local/bin target/release/oxide target/release/oxide-ctl
+          mkdir -p /usr/local/share/oxide/shells /usr/local/share/oxide/qml
+          cp -r contrib/shells/oxide /usr/local/share/oxide/shells/ && cp -r contrib/qml/Oxide /usr/local/share/oxide/qml/ && cp -r contrib/wallpapers /usr/local/share/oxide/
+      - name: Build Nova
+        run: |
+          git clone -q -b "$GITHUB_REF_NAME" https://github.com/bent-syntax/ratel || git clone -q -b parity https://github.com/bent-syntax/ratel
+          (cd ratel && go build -trimpath -o /usr/local/bin/ratel .)
+          chown -R tester nova ratel && cd nova && sudo -u tester env HOME=/home/tester ratel build nova.ratel -o /tmp/nova && install -m755 /tmp/nova /usr/local/bin/nova
+          install -m755 arch/nova-oxide /usr/local/bin/nova-oxide
+      - name: The checks with a made-up panel and an invisible browser
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -o pipefail; cd nova
+          for t in test_oxide test_chat; do echo "=== $t"; sudo -u tester env HOME=/home/tester XDG_RUNTIME_DIR=/tmp timeout 150 ratel run $t.ratel || echo "WRONG: $t"; done 2>&1 | tee /tmp/oxide.log
+          ! grep -q WRONG /tmp/oxide.log
+      - name: Try it on Oxide
+        if: always()
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -o pipefail; cd nova
+          sudo -u tester env HOME=/home/tester PATH=/usr/local/bin:/usr/bin bash arch/oxide.sh 2>&1 | tee -a /tmp/oxide.log
+      - name: The output of the test on the branch ci-log
+        if: always() && github.ref_name != 'main'
+        env: {TOKEN: "${{ github.token }}"}
+        run: bash nova/arch/ci-log.sh oxide.txt /tmp/oxide.log nova/fake/{off,panel,answers,chat}.png nova/fake/{window,bar}.jpg
+        shell: bash
+
+  # The same on Windows: the window in Edge, also a real one, and the checks of the main loop.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: nova}
+      - uses: actions/setup-go@v5
+        with: {go-version: stable, cache: false}
+      - run: |
+          git clone -q -b "$GITHUB_REF_NAME" https://github.com/bent-syntax/ratel || git clone -q -b parity https://github.com/bent-syntax/ratel
+          cd ratel && go build -trimpath -o ratel.exe .
+      - name: Try it
+        timeout-minutes: 18
+        run: |
+          cd nova
+          try() { echo "=== $*"; timeout 400 "$@" 2>&1 | tail -n 60; local e=${PIPESTATUS[0]}; echo "ended with $e"; [ $e = 0 ] || echo "WRONG: $*"; }
+          { try ../ratel/ratel.exe build nova.ratel -o nova.exe
+            for t in test_oxide test_chat test_agent; do try ../ratel/ratel.exe run $t.ratel; done
+            try ../ratel/ratel.exe run test_chat.ratel window
+            try bash test/check.sh test gate; try bash test/check.sh test loop; } | tee /tmp/windows.log
+          ! grep -q WRONG /tmp/windows.log
+      - name: The output of the test on the branch ci-log
+        if: always() && github.ref_name != 'main'
+        env: {TOKEN: "${{ github.token }}"}
+        run: bash nova/arch/ci-log.sh windows.txt /tmp/windows.log
 
   # The program of the LEGO stand, on a pretend brick.
   stand:

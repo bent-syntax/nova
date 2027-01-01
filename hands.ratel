@@ -152,6 +152,7 @@ fn hands_command(text: str, where: str, run: bool) -> ! {
 // Asks the user before an input that needs administrator rights, pays, deletes for good or runs something dangerous. w is the window that will receive it; el is what is clicked or has the keyboard.
 fn hands_guard(kind: str, raw: str, w: Win, el: UiTarget, right: bool) -> ! {
     let mut what = raw
+    if strings.hasPrefix(w.title, CHAT_TITLE) { fail "RuntimeError: That window is the chat of the user with you. Focus the window that they mean first." }       // she would type to herself, or press her own yes
     let where = if_empty(hands_cut(redact_text(w.title), 50), w.exe)
     let name = el.name
     let detail = hands_cut(what, 300)

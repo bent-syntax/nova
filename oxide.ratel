@@ -1,5 +1,6 @@
 // Typing to Nova in the chat panel of the desktop Oxide (https://github.com/veelvoer/oxide). The panel starts "nova oxide" in place of its own oxide-ai and talks with it in lines of JSON.
 // That program only passes the lines on to the Nova that runs, over a socket in the folder of this session, where no other user can come.
+// Nova's own window (chat.ratel) uses the same line, also on Windows.
 // What is typed there counts as said at the PC itself: no voice check, a locked PC refuses, and what is risky is asked first, with a button in the panel.
 // Her own hands must not ask or answer there: they do one thing at a time and wait while a question is open, and while they type or click no sentence is taken (Agent.handed).
 use "./desk.ratel"
@@ -146,6 +147,7 @@ fn oxide_tick(desk: &Desk, wake: fn(str)) {
 // ---------- the line ----------
 
 fn oxide_at() -> str! {
+    if !LINUX { return home("chat.sock") }                  // in the folder of the user
     let dir = env("XDG_RUNTIME_DIR")
     if dir == "" { fail "no folder of this session (XDG_RUNTIME_DIR)" }
     filepath.join(dir, "nova-oxide.sock")
