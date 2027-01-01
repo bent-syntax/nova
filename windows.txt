@@ -1,10 +1,10 @@
-151d20ae7e7338ca42c83e0a0c897a36121b96e4
+baee3c2861b23cae3b9a79d7b1cb27d803416477
 === ../ratel/ratel.exe build nova.ratel -o nova.exe
-nova.exe for windows, 17.26 s
+nova.exe for windows, 17.65 s
 ended with 0
 === ../ratel/ratel.exe run test_oxide.ratel
 typed: Hoe laat is het?
-say: Het is 9 uur 8.
+say: Het is 10 uur 12.
 typed: xhallo
 took 0.0 s, of which 0.0 s on the screen, 0 calls
 say: Antwoord op xhallo
@@ -100,7 +100,7 @@ took 0.0 s, of which 0.0 s on the screen, 0 calls
 took 0.0 s, of which 0.0 s on the screen, 2 calls
 agent process ended
 agent process ended
-took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.1 s, of which 0.0 s on the screen, 0 calls
 took 0.0 s, of which 0.0 s on the screen, 0 calls
 asks: Mag ik kopen? | 
 took 0.0 s, of which 0.0 s on the screen, 0 calls
@@ -108,7 +108,7 @@ took 0.0 s, of which 0.0 s on the screen
 took 0.0 s, of which 0.0 s on the screen
 took 0.0 s, of which 0.0 s on the screen
 took 0.0 s, of which 0.0 s on the screen, 0 calls
-took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.1 s, of which 0.0 s on the screen, 0 calls
 took 0.0 s, of which 0.0 s on the screen, 0 calls
 took 0.0 s, of which 0.0 s on the screen, 0 calls
 42 checks
