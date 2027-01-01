@@ -1,64 +1,195 @@
-f6e0e9aadbf6f64d057da3e00312b0890d732917
-Unable to find image 'archlinux:latest' locally
-latest: Pulling from library/archlinux
-0a0da0168956: Pulling fs layer
-fc2a2c0be02e: Pulling fs layer
-0a0da0168956: Download complete
-f11fe21086db: Download complete
-06b3d7720148: Download complete
-fc2a2c0be02e: Download complete
-fc2a2c0be02e: Pull complete
-0a0da0168956: Pull complete
-Digest: sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
-Status: Downloaded newer image for archlinux:latest
-warning: dbus-1.16.6-1 is up to date -- skipping
-/usr/local/bin/nova for linux, 8.95 s
-FAILED: nobody logged in
+6186a2352e9b6c448f7a4e92f3f674bb892461ef
+=== gnome live: nova-0 :0
+desktop: gnome [LxScreen{name: "Virtual-1", area: Area{left: 0, top: 0, right: 1024, bottom: 768}, main: true}, LxScreen{name: "Virtual-2", area: Area{left: 1024, top: 0, right: 2048, bottom: 768}, main: false}] {2: Area{left: 1024, top: 0, right: 2048, bottom: 768}, 3: Area{left: 0, top: 0, right: 1024, bottom: 768}}
+LxWin{win: Win{h: 637657614, title: "een", exe: "foot"}, pid: 6323, area: Area{left: 212, top: 205, right: 812, bottom: 595}, front: false}
+LxWin{win: Win{h: 637657615, title: "twee", exe: "foot"}, pid: 6348, area: Area{left: 262, top: 255, right: 862, bottom: 645}, front: false}
+on 3: Area{left: 40, top: 40, right: 640, bottom: 430}
+on 2: Area{left: 1064, top: 40, right: 1664, bottom: 430}
+back: Area{left: 40, top: 40, right: 640, bottom: 430}
+large: Area{left: 0, top: 32, right: 1024, bottom: 768}
+back: Area{left: 40, top: 40, right: 640, bottom: 430}
+in front when it is small: twee
+back in front: Area{left: 40, top: 40, right: 640, bottom: 430}
+picture: Area{left: 40, top: 40, right: 640, bottom: 430} 600 390 [32, 64, 96]
+bar: [0, 0, 0] [14, 10, 22] in her own picture, 0.31 s: [0, 0, 0]
+reads: Ik luister
+typed: één twee
+mouse: 27  91  77  32  83  46
+mouse: 27  91  77  34  83  46
+scrolled up
+wheel: 27  91  77  96  83  46
+idle: 1.008 4.015
+disconnect screens: 0
+muted mics: 0
+asleep: true screens on: false
+awake: true {2: Area{left: 1024, top: 0, right: 2048, bottom: 768}, 3: Area{left: 0, top: 0, right: 1024, bottom: 768}}
+zenity | Naam
+1 text "Naam"
+2 edit "Voornaam" (focused)
+3 text "Wie ben je"
+4 button "Weg"
+5 button "Bewaren"
+(the page itself cannot be read yet: wait, or take a screenshot)
+clicked button "Bewaren"
+ok     wayland: the list of windows, and which one is in front
+ok     wayland: a window to another screen and back
+ok     wayland: large, small and back
+ok     wayland: a picture
+ok     wayland: her bar, and not in her own pictures
+ok     wayland: the clipboard
+ok     wayland: typing
+ok     wayland: the mouse
+ok     wayland: her sleep, until somebody touches the PC
+ok     wayland: buttons by their text
+ok     wayland: closing
+11 of 11 tests passed, none checked for memory leaks
+ended with 0
+
+=== the desktop itself
+Stack trace:
+  asyncCallback@resource:///org/gnome/gjs/modules/core/overrides/Gio.js:117:23
+  @resource:///org/gnome/shell/ui/init.js:20:20
+  
+
+(gnome-shell:4019): libmutter-WARNING **: 00:53:23.937: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+GNOME Shell-Message: 00:53:23.941: GNOME Shell started at Fri Jan 01 2027 00:53:23 GMT+0000 (Coordinated Universal Time)
+GNOME Shell-Message: 00:53:23.941: Registering display with GDM
+GNOME Shell-Message: 00:53:23.952: Error registering display with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+
+(gnome-shell:4019): GNOME Shell-WARNING **: 00:53:23.971: Missing required core component Settings, expect trouble…
+GNOME Shell-Message: 00:53:24.008: Failed to get PolKit permission: Polkit.Error: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: Action org.freedesktop.bolt.enroll is not registered
+GNOME Shell-Message: 00:53:24.055: No permission to control network connections: Polkit.Error: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: Action org.freedesktop.NetworkManager.network-control is not registered
+The XKEYBOARD keymap compiler (xkbcomp) reports:
+> Warning:          Unsupported maximum keycode 709, clipping.
+>                   X11 cannot support keycodes above 255.
+> Warning:          Virtual modifier Hyper multiply defined
+>                   Using 0, ignoring 0
+> Warning:          Virtual modifier ScrollLock multiply defined
+>                   Using 0, ignoring 0
+Errors from xkbcomp are not fatal to the X server
+GNOME Shell-Message: 00:53:48.145: Error connecting to the screencast service
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:04.691: Couldn't find suitable cursor plane format for /dev/dri/card1, disabling HW cursor
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.068: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.068: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.068: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.068: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.082: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.177: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.177: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.177: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.178: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.178: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.178: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:15.179: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:23.257: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:23.352: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:23.352: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:23.352: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:29.034: Tried to ping window W0 (een) with a bad serial! Not allowed.
+
+(gnome-shell:4019): libmutter-WARNING **: 00:54:29.589: Tried to ping window W1 (twee) with a bad serial! Not allowed.
 
 === the login
-Failed to connect to system scope bus via local transport: No such file or directory
-Failed to connect to system scope bus via local transport: No such file or directory
-crw------- 1 root tty   4,   1 Jan  1 00:43 /dev/tty1
-crw-rw-rw- 1 root root 10, 223 Jan  1 00:43 /dev/uinput
+warning: dbus-1.16.6-1 is up to date -- skipping
+/usr/local/bin/nova for linux, 11.46 s
+Initializing machine ID from random generator.
+prepared
+running
+No jobs running.
+SESSION  UID USER   SEAT  LEADER CLASS   TTY  IDLE SINCE
+     c1 1000 tester seat0 3949   user    tty1 no   -
+     c2 1000 tester -     3960   manager -    no   -
+
+2 sessions listed.
+tty1
+crw------- 1 root tty   4,   1 Jan  1 00:54 /dev/tty1
+crw-rw-rw- 1 root root 10, 223 Jan  1 00:53 /dev/uinput
 
 /dev/dri:
 total 0
-crw-rw---- 1 root video  226,   0 Jan  1 00:43 card0
-crw-rw---- 1 root video  226,   1 Jan  1 00:43 card1
-crw-rw---- 1 root video  226,   2 Jan  1 00:43 card2
-crw-rw-rw- 1 root render 226, 128 Jan  1 00:43 renderD128
-○ getty@tty1.service - Getty on tty1
-     Loaded: loaded (/usr/lib/systemd/system/getty@.service; enabled; preset: enabled)
-    Drop-In: /etc/systemd/system/getty@tty1.service.d
-             └─login.conf
-     Active: inactive (dead)
-        Job: 168
+crw-rw----+ 1 root  44 226,   0 Jan  1 00:53 card0
+crw-rw----+ 1 root  44 226,   1 Jan  1 00:53 card1
+crw-rw----+ 1 root  44 226,   2 Jan  1 00:53 card2
+crw-rw----  1 root kvm 226, 128 Jan  1 00:53 renderD128
+seat0
+Sessions: *c1
+ Devices: n/a
+         ├─/sys/devices/0006:045E:0621.0001/input/input0
+         │ input:input0 "Microsoft Vmbus HID-compliant Mouse"
+         ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171/drm/card1
+         │ [MASTER] drm:card1
+         │ └─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171/drm/card1/card1-Virtual-1
+         │   [MASTER] drm:card1-Virtual-1
+         ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171/graphics/fb0
+         │ [MASTER] graphics:fb0 "hyperv_drmdrmfb"
+         ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/d34b2567-b9b6-42b9-8778-0a4ec0b955bf/serio0/input/input1
+         │ input:input1 "AT Translated Set 2 keyboard"
+         ├─/sys/devices/faux/vgem/drm/card2
+         │ [MASTER] drm:card2
+         ├─/sys/devices/faux/vkms/drm/card0
+         │ [MASTER] drm:card0
+         │ ├─/sys/devices/faux/vkms/drm/card0/card0-Virtual-2
+         │ │ [MASTER] drm:card0-Virtual-2
+         │ └─/sys/devices/faux/vkms/drm/card0/card0-Writeback-1
+         │   [MASTER] drm:card0-Writeback-1
+         ├─/sys/devices/faux/vkms/graphics/fb1
+         │ graphics:fb1 "vkmsdrmfb"
+         ├─/sys/devices/virtual/misc/rfkill
+         │ misc:rfkill
+         └─/sys/devices/virtual/misc/udmabuf
+           misc:udmabuf
        Docs: man:agetty(8)
              man:systemd-getty-generator(8)
              https://0pointer.de/blog/projects/serial-console.html
-Jan 01 00:42:54 runnervmtxfie kernel: GPT:157286399 != 314572799
-Jan 01 00:42:54 runnervmtxfie kernel: GPT:Alternate GPT header not at the end of the disk.
-Jan 01 00:42:54 runnervmtxfie kernel: GPT:157286399 != 314572799
-Jan 01 00:42:54 runnervmtxfie kernel: GPT: Use GNU Parted to correct GPT errors.
-Jan 01 00:42:54 runnervmtxfie kernel: EXT4-fs: Mount option(s) incompatible with ext3
-Jan 01 00:42:54 runnervmtxfie kernel: EXT4-fs: Mount option(s) incompatible with ext2
-Jan 01 00:42:54 runnervmtxfie kernel: nvme nvme0: using unchecked data buffer
-Jan 01 00:42:54 runnervmtxfie kernel: /dev/sr0: Can't lookup blockdev
-Jan 01 00:42:54 runnervmtxfie kernel: faux_driver regulatory: Direct firmware load for regulatory.db failed with error -2
-Jan 01 00:42:54 runnervmtxfie kernel: ephemeral0: Can't lookup blockdev
-Jan 01 00:42:54 runnervmtxfie systemd-fstab-generator[855]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 00:42:54 runnervmtxfie kernel: ephemeral0: Can't lookup blockdev
-Jan 01 00:42:54 runnervmtxfie kernel: kauditd_printk_skb: 175 callbacks suppressed
-Jan 01 00:42:54 runnervmtxfie kernel: block nvme0n1: No UUID available providing old NGUID
-Jan 01 00:42:54 runnervmtxfie systemd-fstab-generator[1637]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 00:42:54 runnervmtxfie systemd-fstab-generator[1863]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 00:42:54 runnervmtxfie systemd[1]: modprobe@tun.service: Failed to read pids.max for control group /system.slice/system-modprobe.slice/modprobe@tun.service, ignoring: No data available
-Jan 01 00:42:54 runnervmtxfie systemd[1]: modprobe@tun.service: Failed to read pids.max for control group /system.slice/system-modprobe.slice/modprobe@tun.service, ignoring: No data available
-Jan 01 00:42:54 runnervmtxfie systemd-nsresourced[73]: bpf-lsm support not available, as securityfs is not mounted.
-Jan 01 00:42:54 runnervmtxfie systemd-resolved[91]: Another process is already listening on TCP socket 127.0.0.53:53.
-Jan 01 00:42:54 runnervmtxfie systemd-resolved[91]: Turning off local DNS stub support.
-Jan 01 00:42:55 runnervmtxfie systemd[1]: systemd-vconsole-setup.service: Failed to read pids.max for control group /system.slice/systemd-vconsole-setup.service, ignoring: No data available
-Jan 01 00:43:18 runnervmtxfie systemd-nsresourced[2007]: bpf-lsm support not available, as securityfs is not mounted.
-Jan 01 00:43:18 runnervmtxfie systemd-resolved[2003]: Another process is already listening on TCP socket 127.0.0.53:53.
-Jan 01 00:43:18 runnervmtxfie systemd-resolved[2003]: Turning off local DNS stub support.
-grep: nova/hands.log: No such file or directory
+   Main PID: 3949 (login)
+      Tasks: 0 (limit: 2615)
+     Memory: 1M (peak: 1.9M)
+        CPU: 94ms
+     CGroup: /system.slice/system-getty.slice/getty@tty1.service
+             ‣ 3949 "login -- tester"
+
+Jan 01 00:53:19 runnervmtxfie systemd[1]: Started Getty on tty1.
+Jan 01 00:53:19 runnervmtxfie login[3949]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
+Jan 01 00:53:24 runnervmtxfie dbus-broker-launch[3917]: Activation request for 'org.freedesktop.Avahi' failed: The systemd unit 'dbus-org.freedesktop.Avahi.service' could not be found.
+Jan 01 00:53:24 runnervmtxfie geoclue[4312]: Failed to connect to avahi service: Daemon not running
+Jan 01 00:53:24 runnervmtxfie wireplumber[4310]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 00:53:24 runnervmtxfie wireplumber[4310]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 00:53:24 runnervmtxfie wireplumber[4310]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 00:53:24 runnervmtxfie wireplumber[4310]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 00:53:24 runnervmtxfie wireplumber[4310]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 00:53:24 runnervmtxfie wireplumber[4310]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 00:53:24 runnervmtxfie wireplumber[4310]: spa.bluez5: BlueZ system service is not available
+Jan 01 00:53:24 runnervmtxfie udisksd[4227]: Error statting /swapfile: No such file or directory
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.Lockdown as a last-resort fallback
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.Access as a last-resort fallback
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.Settings as a last-resort fallback
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.FileChooser as a last-resort fallback
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.AppChooser as a last-resort fallback
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.Print as a last-resort fallback
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.Notification as a last-resort fallback
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.Inhibit as a last-resort fallback
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.Account as a last-resort fallback
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.Email as a last-resort fallback
+Jan 01 00:53:24 runnervmtxfie /usr/lib/xdg-desktop-portal[4389]: Choosing gtk.portal for org.freedesktop.impl.portal.DynamicLauncher as a last-resort fallback
+Jan 01 00:54:30 runnervmtxfie systemd[3960]: xdg-desktop-portal-gtk.service: Failed with result 'exit-code'.
