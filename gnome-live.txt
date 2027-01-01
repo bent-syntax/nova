@@ -1,27 +1,131 @@
-95fe4869e7a86ba02198d8395e242e1f0966d600
-FAILED: not begun
+c9d8d90606deeb347426fdfc46b26b3b8725905e
+=== gnome live: nova-0 :0
+desktop: gnome [LxScreen{name: "Virtual-1", area: Area{left: 0, top: 0, right: 1024, bottom: 768}, main: true}, LxScreen{name: "Virtual-2", area: Area{left: 1024, top: 0, right: 2048, bottom: 768}, main: false}] {2: Area{left: 1024, top: 0, right: 2048, bottom: 768}, 3: Area{left: 0, top: 0, right: 1024, bottom: 768}}
+LxWin{win: Win{h: 2597711764, title: "een", exe: "foot"}, pid: 6361, area: Area{left: 212, top: 205, right: 812, bottom: 595}, front: false}
+LxWin{win: Win{h: 2597711765, title: "twee", exe: "foot"}, pid: 6387, area: Area{left: 262, top: 255, right: 862, bottom: 645}, front: false}
+on 3: Area{left: 40, top: 40, right: 640, bottom: 430}
+on 2: Area{left: 1064, top: 40, right: 1664, bottom: 430}
+back: Area{left: 40, top: 40, right: 640, bottom: 430}
+large: Area{left: 0, top: 32, right: 1024, bottom: 768}
+back: Area{left: 40, top: 40, right: 640, bottom: 430}
+in front when it is small: twee
+back in front: Area{left: 40, top: 40, right: 640, bottom: 430}
+picture: Area{left: 40, top: 40, right: 640, bottom: 430} 600 390 [32, 64, 96]
+bar: [0, 0, 0] [14, 10, 22] in her own picture, 0.33 s: [0, 0, 0]
+reads: 4i
+typed: één twee
+mouse: 27  91  77  32  83  46
+mouse: 27  91  77  34  83  46
+idle: 1.01 4.018
+zenity | Naam
+1 text "Naam"
+2 edit "Voornaam" (focused)
+3 text "Wie ben je"
+4 button "Weg"
+5 button "Bewaren"
+(the page itself cannot be read yet: wait, or take a screenshot)
+clicked button "Bewaren"
+ok     wayland: the list of windows, and which one is in front
+ok     wayland: a window to another screen and back
+ok     wayland: large, small and back
+ok     wayland: a picture
+FAILED wayland: her bar, and not in her own pictures: assert strings.contains(read, "luister") failed
+  wayland.ratel:128 in the test
+ok     wayland: the clipboard
+ok     wayland: typing
+ok     wayland: the mouse
+ok     wayland: buttons by their text
+ok     wayland: closing
+9 of 10 tests passed, none checked for memory leaks
+ended with 1
+
+=== the desktop itself
+pci id for fd 12: 1414:0006, driver (null)
+pci id for fd 13: 1414:0006, driver (null)
+pci id for fd 12: 1414:0006, driver (null)
+pci id for fd 13: 1414:0006, driver (null)
+libmutter-Message: 00:48:20.795: Added device '/dev/dri/card1' (hyperv_drm) using atomic mode setting.
+
+(gnome-shell:4026): GLib-CRITICAL **: 00:48:20.823: g_close(fd:0) failed with EBADF. The tracking of file descriptors got messed up
+
+(gnome-shell:4026): libmutter-WARNING **: 00:48:20.824: Failed to open gpu '/dev/dri/card2': No suitable mode setting backend found
+libmutter-Message: 00:48:20.853: Added device '/dev/dri/card0' (vkms) using atomic mode setting.
+libmutter-Message: 00:48:20.854: Failed to initialize accelerated iGPU/dGPU framebuffer sharing: Not hardware accelerated
+libmutter-Message: 00:48:20.854: Created gbm renderer for '/dev/dri/card1'
+libmutter-Message: 00:48:20.854: Failed to initialize accelerated iGPU/dGPU framebuffer sharing: Not hardware accelerated
+libmutter-Message: 00:48:20.854: Created gbm renderer for '/dev/dri/card0'
+libmutter-Message: 00:48:20.854: GPU /dev/dri/card1 selected as primary
+libmutter-Message: 00:48:20.934: Using public X11 display :0, (using unix:/tmp/.X11-unix/X1 for managed services)
+libmutter-Message: 00:48:20.934: Using Wayland display name 'nova-0'
+Xwayland glamor: GBM Wayland interfaces not available
+Failed to initialize glamor, falling back to sw
+GNOME Shell-Message: 00:48:21.542: Registering session with GDM
+GNOME Shell-Message: 00:48:21.556: Error registering session with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+GNOME Shell-Message: 00:48:21.727: Error looking up permission: GDBus.Error:org.freedesktop.portal.Error.NotFound: No entry for geolocation
+
+(gnome-shell:4026): GNOME Shell-CRITICAL **: 00:48:21.727: Gio.DBusError: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Could not activate remote peer 'org.gnome.Shell.CalendarServer': unit failed
+
+Stack trace:
+  asyncCallback@resource:///org/gnome/gjs/modules/core/overrides/Gio.js:117:23
+  @resource:///org/gnome/shell/ui/init.js:20:20
+  
+
+(gnome-shell:4026): GNOME Shell-CRITICAL **: 00:48:21.728: Gio.DBusError: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Could not activate remote peer 'org.gnome.Shell.CalendarServer': unit failed
+
+Stack trace:
+  asyncCallback@resource:///org/gnome/gjs/modules/core/overrides/Gio.js:117:23
+  @resource:///org/gnome/shell/ui/init.js:20:20
+  
+
+(gnome-shell:4026): libmutter-WARNING **: 00:48:22.253: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+GNOME Shell-Message: 00:48:22.258: GNOME Shell started at Fri Jan 01 2027 00:48:21 GMT+0000 (Coordinated Universal Time)
+GNOME Shell-Message: 00:48:22.258: Registering display with GDM
+
+(gnome-shell:4026): GNOME Shell-WARNING **: 00:48:22.295: Missing required core component Settings, expect trouble…
+GNOME Shell-Message: 00:48:22.347: Error registering display with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+GNOME Shell-Message: 00:48:22.364: Failed to get PolKit permission: Polkit.Error: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: Action org.freedesktop.bolt.enroll is not registered
+The XKEYBOARD keymap compiler (xkbcomp) reports:
+> Warning:          Unsupported maximum keycode 709, clipping.
+>                   X11 cannot support keycodes above 255.
+> Warning:          Virtual modifier Hyper multiply defined
+>                   Using 0, ignoring 0
+> Warning:          Virtual modifier ScrollLock multiply defined
+>                   Using 0, ignoring 0
+Errors from xkbcomp are not fatal to the X server
+GNOME Shell-Message: 00:48:22.575: No permission to control network connections: Polkit.Error: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: Action org.freedesktop.NetworkManager.network-control is not registered
+GNOME Shell-Message: 00:48:46.288: Error connecting to the screencast service
+
+(gnome-shell:4026): libmutter-WARNING **: 00:49:08.627: Couldn't find suitable cursor plane format for /dev/dri/card1, disabling HW cursor
+
+(gnome-shell:4026): libmutter-WARNING **: 00:49:20.680: Tried to ping window W0 (een) with a bad serial! Not allowed.
+
+(gnome-shell:4026): libmutter-WARNING **: 00:49:21.188: Tried to ping window W1 (twee) with a bad serial! Not allowed.
 
 === the login
 warning: dbus-1.16.6-1 is up to date -- skipping
-/usr/local/bin/nova for linux, 14.48 s
+/usr/local/bin/nova for linux, 14.00 s
 Initializing machine ID from random generator.
 prepared
-degraded
+running
 No jobs running.
-SESSION UID USER SEAT LEADER CLASS TTY IDLE SINCE
-No sessions.
+SESSION  UID USER   SEAT  LEADER CLASS   TTY  IDLE SINCE
+     c1 1000 tester seat0 3956   user    tty1 no   -
+     c2 1000 tester -     3967   manager -    no   -
+
+2 sessions listed.
 tty1
-crw------- 1 root tty   4,   1 Jan  1 00:43 /dev/tty1
-crw-rw-rw- 1 root root 10, 223 Jan  1 00:44 /dev/uinput
+crw------- 1 root tty   4,   1 Jan  1 00:49 /dev/tty1
+crw-rw-rw- 1 root root 10, 223 Jan  1 00:48 /dev/uinput
 
 /dev/dri:
 total 0
-crw-rw---- 1 root  44 226,   0 Jan  1 00:44 card0
-crw-rw---- 1 root  44 226,   1 Jan  1 00:44 card1
-crw-rw---- 1 root  44 226,   2 Jan  1 00:44 card2
-crw-rw---- 1 root kvm 226, 128 Jan  1 00:44 renderD128
+crw-rw----+ 1 root  44 226,   0 Jan  1 00:48 card0
+crw-rw----+ 1 root  44 226,   1 Jan  1 00:48 card1
+crw-rw----+ 1 root  44 226,   2 Jan  1 00:48 card2
+crw-rw----  1 root kvm 226, 128 Jan  1 00:48 renderD128
 seat0
-Devices: n/a
+Sessions: *c1
+ Devices: n/a
          ├─/sys/devices/0006:045E:0621.0001/input/input1
          │ input:input1 "Microsoft Vmbus HID-compliant Mouse"
          ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171/drm/card1
@@ -46,37 +150,40 @@ Devices: n/a
          │ misc:rfkill
          └─/sys/devices/virtual/misc/udmabuf
            misc:udmabuf
-○ getty@tty1.service - Getty on tty1
-     Loaded: loaded (/usr/lib/systemd/system/getty@.service; disabled; preset: enabled)
-    Drop-In: /etc/systemd/system/getty@tty1.service.d
-             └─login.conf
-     Active: inactive (dead)
        Docs: man:agetty(8)
              man:systemd-getty-generator(8)
              https://0pointer.de/blog/projects/serial-console.html
-Jan 01 00:44:21 runnervmtxfie kernel: Speculative Return Stack Overflow: WARNING: See https://kernel.org/doc/html/latest/admin-guide/hw-vuln/srso.html for mitigation options.
-Jan 01 00:44:21 runnervmtxfie kernel: PCI: System does not support PCI
-Jan 01 00:44:21 runnervmtxfie kernel: amd_pstate: the _CPC object is not present in SBIOS or ACPI disabled
-Jan 01 00:44:21 runnervmtxfie kernel: GPT:Primary header thinks Alt. header is not at the end of the disk.
-Jan 01 00:44:21 runnervmtxfie kernel: GPT:157286399 != 314572799
-Jan 01 00:44:21 runnervmtxfie kernel: GPT:Alternate GPT header not at the end of the disk.
-Jan 01 00:44:21 runnervmtxfie kernel: GPT:157286399 != 314572799
-Jan 01 00:44:21 runnervmtxfie kernel: GPT: Use GNU Parted to correct GPT errors.
-Jan 01 00:44:21 runnervmtxfie kernel: EXT4-fs: Mount option(s) incompatible with ext3
-Jan 01 00:44:21 runnervmtxfie kernel: EXT4-fs: Mount option(s) incompatible with ext2
-Jan 01 00:44:21 runnervmtxfie kernel: workqueue: drm_fb_helper_damage_work hogged CPU for >10000us 4 times, consider switching to WQ_UNBOUND
-Jan 01 00:44:21 runnervmtxfie kernel: workqueue: drm_fb_helper_damage_work hogged CPU for >10000us 5 times, consider switching to WQ_UNBOUND
-Jan 01 00:44:21 runnervmtxfie kernel: workqueue: drm_fb_helper_damage_work hogged CPU for >10000us 7 times, consider switching to WQ_UNBOUND
-Jan 01 00:44:21 runnervmtxfie kernel: /dev/sr0: Can't lookup blockdev
-Jan 01 00:44:21 runnervmtxfie kernel: faux_driver regulatory: Direct firmware load for regulatory.db failed with error -2
-Jan 01 00:44:21 runnervmtxfie kernel: ephemeral0: Can't lookup blockdev
-Jan 01 00:44:21 runnervmtxfie systemd-fstab-generator[1050]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 00:44:21 runnervmtxfie kernel: ephemeral0: Can't lookup blockdev
-Jan 01 00:44:21 runnervmtxfie kernel: kauditd_printk_skb: 174 callbacks suppressed
-Jan 01 00:44:21 runnervmtxfie systemd-fstab-generator[1852]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 00:44:21 runnervmtxfie systemd-fstab-generator[2064]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 00:44:21 runnervmtxfie kernel: workqueue: drm_fb_helper_damage_work hogged CPU for >10000us 11 times, consider switching to WQ_UNBOUND
-Jan 01 00:44:26 runnervmtxfie systemd[1]: console-getty.service: Start request repeated too quickly.
-Jan 01 00:44:26 runnervmtxfie systemd[1]: console-getty.service: Failed with result 'start-limit-hit'.
-Jan 01 00:44:26 runnervmtxfie systemd[1]: Failed to start Console Getty.
-grep: nova/hands.log: No such file or directory
+   Main PID: 3956 (login)
+      Tasks: 0 (limit: 2615)
+     Memory: 1M (peak: 2.1M)
+        CPU: 106ms
+     CGroup: /system.slice/system-getty.slice/getty@tty1.service
+             ‣ 3956 "login -- tester"
+
+Jan 01 00:48:17 runnervmtxfie systemd[1]: Started Getty on tty1.
+Jan 01 00:48:17 runnervmtxfie login[3956]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
+Jan 01 00:48:22 runnervmtxfie wireplumber[4319]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 00:48:22 runnervmtxfie wireplumber[4319]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 00:48:22 runnervmtxfie wireplumber[4319]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 00:48:22 runnervmtxfie wireplumber[4319]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 00:48:22 runnervmtxfie wireplumber[4319]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 00:48:22 runnervmtxfie wireplumber[4319]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 00:48:22 runnervmtxfie dbus-broker-launch[3929]: Activation request for 'org.freedesktop.Avahi' failed: The systemd unit 'dbus-org.freedesktop.Avahi.service' could not be found.
+Jan 01 00:48:22 runnervmtxfie geoclue[4321]: Failed to connect to avahi service: Daemon not running
+Jan 01 00:48:22 runnervmtxfie wireplumber[4319]: spa.bluez5: BlueZ system service is not available
+Jan 01 00:48:22 runnervmtxfie udisksd[4250]: Error statting /swapfile: No such file or directory
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.Lockdown as a last-resort fallback
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.Access as a last-resort fallback
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.Settings as a last-resort fallback
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.FileChooser as a last-resort fallback
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.AppChooser as a last-resort fallback
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.Print as a last-resort fallback
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.Notification as a last-resort fallback
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.Inhibit as a last-resort fallback
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.Account as a last-resort fallback
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.Email as a last-resort fallback
+Jan 01 00:48:22 runnervmtxfie /usr/lib/xdg-desktop-portal[4438]: Choosing gtk.portal for org.freedesktop.impl.portal.DynamicLauncher as a last-resort fallback
+Jan 01 00:49:21 runnervmtxfie systemd[3967]: xdg-desktop-portal-gtk.service: Failed with result 'exit-code'.
