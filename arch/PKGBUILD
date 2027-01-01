@@ -14,7 +14,11 @@ makedepends=(git go)
 optdepends=('claude-code: everything that is not a fixed command (AUR, or the installer of Anthropic)'
             'v4l2loopback-dkms: the phone as webcam (also needs the headers of your kernel, such as linux-headers)'
             'power-profiles-daemon: a slow processor while she sleeps'
-            'python-opencv: the LEGO stand under the face phone')
+            'spectacle: pictures of the screen on KDE'
+            'python: the LEGO stand under the face phone'
+            'xdg-terminal-exec: starting the stand from the icon next to the clock'
+            'bluez-utils: the connection with the stand'
+            'python-opencv: training the stand')
 provides=(nova-voice ratel)
 conflicts=(nova-voice ratel)
 options=(!debug !strip)

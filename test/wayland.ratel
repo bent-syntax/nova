@@ -30,7 +30,7 @@ fn wl_like(a: [int], b: [int]) -> bool { abs(a[0] - b[0]) < 5 && abs(a[1] - b[1]
 
 test "wayland: the list of windows, and which one is in front" {
     print("desktop:", LX_DESK, lx_screens(), pc_monitors())
-    assert len(pc_monitors()) == 2
+    assert has(pc_monitors(), 3)
     let a = wl_foot("een", "#204060", "cat > " + wl_file("een.txt"))?
     let b = wl_foot("twee", "#604020", "cat > " + wl_file("twee.txt"))?
     for w in lx_windows() { print(w) }
@@ -49,10 +49,17 @@ test "wayland: a window to another screen and back" {
     let before = pc_where(a)
     print("on 3:", before.area)
     assert inside(a, 3)
-    lx_place(a, 2)?
-    sleep(0.5)
-    print("on 2:", lx_window(a).area)
-    assert inside(a, 2) && !inside(a, 3)
+    if has(mons, 2) {
+        lx_place(a, 2)?
+        sleep(0.5)
+        print("on 2:", lx_window(a).area)
+        assert inside(a, 2) && !inside(a, 3)
+    } else {                                        // one screen in a live login
+        lx_put(a, lx_box(mons[3].left + 90, mons[3].top + 80, 500, 300))
+        sleep(0.5)
+        print("moved:", lx_window(a).area)
+        assert lx_window(a).area == lx_box(mons[3].left + 90, mons[3].top + 80, 500, 300)
+    }
     pc_place([before])
     sleep(0.5)
     let now_at = lx_window(a).area
@@ -62,15 +69,17 @@ test "wayland: a window to another screen and back" {
 
 test "wayland: large, small and back" {
     let a = wl_find("een")
-    let wide = fn() -> int { lx_window(a).area.right - lx_window(a).area.left }
+    let high = fn() -> int { lx_window(a).area.bottom - lx_window(a).area.top }
+    let m = pc_monitors()[3]
+    let was = high()
     lx_do(a, "maximize")
     sleep(1.0)
     print("large:", lx_window(a).area)
-    assert wide() > 1500
+    assert lx_window(a).area.right - lx_window(a).area.left == m.right - m.left && high() > was && high() > m.bottom - m.top - 80
     lx_do(a, "restore")
     sleep(1.0)
     print("back:", lx_window(a).area)
-    assert wide() < 1500
+    assert abs(high() - was) < 3
     lx_do(a, "minimize")
     sleep(1.0)
     print("in front when it is small:", lx_window(lx_front()).win.title)
@@ -111,6 +120,9 @@ test "wayland: her bar, and not in her own pictures" {
     assert !equal(wl_at(clear, middle, 20), wl_at(with, middle, 20)) && wl_like(wl_at(clear, middle, 20), wl_at(hers, middle, 20))
     to.close()?
     c.wait()?
+    let read = redact_words(with.cut(middle - 200, 0, 400, 70).size(1600, 0))?
+    print("reads:", read)
+    assert strings.contains(read, "luister")
 }
 
 test "wayland: the clipboard" {

@@ -70,7 +70,7 @@ if not WINDOWS:                         # the package puts this file where nobod
     HERE = os.path.join(os.environ.get("NOVA_DATA") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "nova"), "stand")
     os.makedirs(HERE, exist_ok=True)
 SAVED = os.path.join(HERE, "directions.json")
-ifos.path.exists(SAVED):
+if os.path.exists(SAVED):
     with open(SAVED, encoding="utf-8") as f:
         SIGN.update(json.load(f))
 SIGN.pop("view", None)                  # from when it had to learn that

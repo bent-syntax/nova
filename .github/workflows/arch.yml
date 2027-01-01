@@ -57,8 +57,8 @@ jobs:
       matrix:
         include:
           - {desk: sway, packages: sway seatd swayidle}
-          - {desk: kde, packages: kwin spectacle}
-          - {desk: gnome, packages: gnome-shell}
+          - {desk: kde, packages: kwin spectacle gdb}
+          - {desk: gnome, packages: gnome-shell python-dbusmock}
     steps:
       - name: Packages
         run: |
@@ -83,6 +83,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p /run/dbus; dbus-daemon --system --fork || true
+          if [ ${{ matrix.desk }} = gnome ]; then python -m dbusmock --system --template logind > /tmp/login.log 2>&1 & fi      # GNOME does not start without a login
           if command -v seatd; then SEATD_VTBOUND=0 seatd -g tester > /tmp/seatd.log 2>&1 & fi
           cd nova       # in the network of the machine: only there udev tells about a new mouse
           nsenter -t 1 -n sudo -u tester env HOME=/home/tester PATH=/usr/local/bin:/usr/bin bash arch/wayland.sh ${{ matrix.desk }} 2>&1 | tee /tmp/hands.log
@@ -90,6 +91,31 @@ jobs:
         if: always() && github.ref_name != 'main'
         env: {TOKEN: "${{ github.token }}"}
         run: bash nova/arch/ci-log.sh ${{ matrix.desk }}.txt /tmp/hands.log nova/fake/window.jpg nova/fake/bar.jpg
+
+  # KDE and GNOME again, in an Arch that really starts and with a login on its console: only so they read a mouse and a keyboard.
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {desk: kde, packages: kwin spectacle}
+          - {desk: gnome, packages: gnome-shell}
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: nova}
+      - run: git clone -q -b "$GITHUB_REF_NAME" https://github.com/bent-syntax/ratel || git clone -q https://github.com/bent-syntax/ratel
+      - name: Try her hands
+        timeout-minutes: 18
+        shell: bash
+        run: |
+          set -o pipefail
+          bash nova/arch/live.sh ${{ matrix.desk }} ${{ matrix.packages }} 2>&1 | tee /tmp/live.log
+      - name: The output of the test on the branch ci-log
+        if: always() && github.ref_name != 'main'
+        env: {TOKEN: "${{ github.token }}"}
+        run: bash nova/arch/ci-log.sh ${{ matrix.desk }}-live.txt /tmp/live.log nova/fake/window.jpg nova/fake/bar.jpg
 
   # The program of the LEGO stand, on a pretend brick.
   stand:
