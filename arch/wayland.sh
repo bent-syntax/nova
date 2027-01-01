@@ -23,7 +23,7 @@ sway)
     there
     ;;
 kde)
-    export XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6
+    export XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES='kwin_scripting.debug=true;js.debug=true;kwin_core.debug=true'
     how=(--virtual --width 1600 --height 900 --output-count 2)
     [ -z "$live" ] || { how=(--drm); export KWIN_DRM_DEVICES=$(ls /dev/dri/by-path/*vkms*card 2> /dev/null | head -1); [ -n "$KWIN_DRM_DEVICES" ] || KWIN_DRM_DEVICES=$(ls /dev/dri/card* | tail -1); }
     for draw in '' Q; do

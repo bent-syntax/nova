@@ -4,7 +4,7 @@
 desk=$1; shift
 cd "$(dirname "$0")/../.." || exit 1
 sudo apt-get install -y "linux-modules-extra-$(uname -r)" > /dev/null 2>&1
-sudo modprobe uinput; sudo modprobe vkms; sudo systemctl stop getty@tty1
+sudo modprobe uinput; sudo modprobe vkms; sudo modprobe vgem; sudo systemctl stop getty@tty1
 docker run -d --name arch --privileged --network host --cgroupns=private --tmpfs /run --tmpfs /tmp:exec -v /dev:/dev -v "$PWD:/w" archlinux:latest /usr/lib/systemd/systemd > /dev/null
 in_arch() { timeout 420 docker exec arch bash -c "$1" < /dev/null; }
 in_arch "systemctl mask --now systemd-udev-trigger systemd-networkd systemd-resolved systemd-sysctl" > /dev/null 2>&1

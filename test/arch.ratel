@@ -147,12 +147,12 @@ test "arch: the bar and the aura" {
     assert !equal(at(clear, 800, 20), at(shot()?, 800, 20))
     let read = redact_words(with.cut(600, 0, 400, 70).size(1600, 0))?
     print("reads:", read)
-    assert strings.contains(read, "luister")
     io.writeString(to, "\{\}\n")?
     sleep(2.0)
-    assert equal(at(clear, 800, 20), at(shot()?, 800, 20))
+    let gone = shot()?
     to.close()?
     c.wait()?
+    assert equal(at(clear, 800, 20), at(gone, 800, 20)) && strings.contains(read, "luister")
 }
 
 test "arch: the test screen" {

@@ -1,7 +1,7 @@
 // What Nova does in another way on Linux. The other files ask LINUX (base.ratel) at the head of a function that needs Windows, and then come here.
 // Everything goes through small programs that a desktop already has or that the package brings: pactl, parec and pacat for sound, notify-send for the status,
 // hyprctl, swaymsg or wmctrl and xdotool for windows, wtype or xdotool for keys, grim or maim for a picture, tesseract to read it, loginctl for the lock.
-// Windows: Hyprland, Sway and every X11 desktop. KDE and GNOME on Wayland give no other program a list of windows, so there she only opens things.
+// Windows: Hyprland, Sway, every X11 desktop, and KDE and GNOME on Wayland with a script in KWin and an extension in GNOME.
 // All of it compiles on Windows too, so "ratel check" there looks at this file as well.
 use "./base.ratel"
 use "bufio"

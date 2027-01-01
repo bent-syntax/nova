@@ -45,7 +45,7 @@ jobs:
       - name: The output of the test on the branch ci-log
         if: always() && github.ref_name != 'main'
         env: {TOKEN: "${{ github.token }}"}
-        run: bash nova/arch/ci-log.sh log.txt /tmp/arch.log
+        run: bash nova/arch/ci-log.sh log.txt /tmp/arch.log nova/fake/bar.png
 
   # Windows, typing, clicking and pictures on the other desktops. Without the package and the models: only her hands.
   wayland:
@@ -67,7 +67,7 @@ jobs:
           useradd -m tester
       - name: A mouse, a keyboard and a graphics card in the kernel of the machine below
         run: |
-          nsenter -t 1 -m -u -n -i sh -c 'apt-get install -y linux-modules-extra-$(uname -r) > /dev/null 2>&1; modprobe uinput; modprobe vkms; sleep 1
+          nsenter -t 1 -m -u -n -i sh -c 'apt-get install -y linux-modules-extra-$(uname -r) > /dev/null 2>&1; modprobe uinput; modprobe vkms; modprobe vgem; sleep 1
             chmod 666 /dev/uinput /dev/dri/*; ls -l /dev/uinput /dev/dri' || true
       - uses: actions/checkout@v4
         with: {path: nova}
