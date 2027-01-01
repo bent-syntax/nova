@@ -448,7 +448,8 @@ let mut overlay_where = fn(screen: int) -> Spot {
         let all = pc_monitors()
         if len(all) == 0 { return Spot{screen: Area{left: 0, top: 0, right: overlay_desk.W, bottom: overlay_desk.H}, top: 0, scale: 1.0} }
         let r: int = if has(all, role) { role } else if has(all, 3) { 3 } else { keys(all)[0] }
-        return Spot{screen: all[r], top: all[r].top, scale: 1.0}
+        let under: int = if LX_DESK == "oxide" { 38 } else { 0 }        // its own bar lies over every window, and it does not tell how high that is
+        return Spot{screen: all[r], top: all[r].top + under, scale: 1.0}
     }
     let a = pc_monitors()[role]                             // 0, 0 when it is not there
     let h = dll.of("user32.dll").call("MonitorFromPoint", dll.u32(a.left) | a.top << 32, 1)

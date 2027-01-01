@@ -158,12 +158,16 @@ fn lx_oxide(ask: &json.Value) -> &json.Value {
 fn lx_oxide_state() -> &json.Value { lx_oxide(json.object().set("cmd", "get_state")).at("state") }
 fn lx_oxide_do(h: int, what: str) { lx_oxide(json.object().set("cmd", "window_op").set("uid", h).set("op", what)) }
 // Its "maximize" makes a window float over the others and its "restore" does not undo that, so how it was before is remembered here.
+// A small window is on a place of its own (workspace 100), and "focus" only shows that place: it has to come back first.
 struct LxWas { lock: &sync.Mutex, all: {int: &json.Value} }
 let lx_oxide_was = &LxWas{lock: &sync.Mutex{}, all: {}}
-fn lx_oxide_size(h: int, what: str) {
+fn lx_oxide_size(h: int, asked: str) {
     lx_oxide_was.lock.lock()
-    if what == "maximize" && !has(lx_oxide_was.all, h) {
-        for w in lx_oxide_state().at("windows").items() { if w.at("uid").int() == h { lx_oxide_was.all[h] = w } }
+    let mut what = asked
+    for w in lx_oxide_state().at("windows").items() {
+        if w.at("uid").int() != h { continue }
+        if what == "focus" && w.at("workspace").int() == 100 { what = "restore" }
+        if what == "maximize" && !has(lx_oxide_was.all, h) { lx_oxide_was.all[h] = w }
     }
     lx_oxide_do(h, what)
     if what == "maximize" { lx_oxide_do(h, "focus") }

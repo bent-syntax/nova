@@ -120,13 +120,12 @@ jobs:
     runs-on: ubuntu-latest
     container: {image: "archlinux:latest", options: --privileged}
     timeout-minutes: 60
-    strategy: {fail-fast: false, matrix: {in: [sway, kde]}}
     env: {OXIDE: 2b046eeec9e905fd63d5caae9646a25f7ba3335a}
     steps:
       - name: Packages
         run: |
           pacman -Syu --noconfirm --needed base-devel git go rust sudo python dbus foot zenity at-spi2-core ttf-dejavu xorg-xwayland wl-clipboard wtype grim ffmpeg mesa \
-            wayland libxkbcommon libinput seatd libdrm libdisplay-info fontconfig openssl libxcb quickshell kwin sway swayidle chromium \
+            wayland libxkbcommon libinput seatd libdrm libdisplay-info fontconfig openssl libxcb quickshell sway swayidle chromium \
             tesseract tesseract-data-eng tesseract-data-nld > /dev/null
           useradd -m tester
       - uses: actions/checkout@v4
@@ -156,11 +155,11 @@ jobs:
         shell: bash
         run: |
           set -o pipefail; cd nova
-          sudo -u tester env HOME=/home/tester PATH=/usr/local/bin:/usr/bin bash arch/oxide.sh ${{ matrix.in }} 2>&1 | tee /tmp/oxide.log
+          sudo -u tester env HOME=/home/tester PATH=/usr/local/bin:/usr/bin bash arch/oxide.sh 2>&1 | tee /tmp/oxide.log
       - name: The output of the test on the branch ci-log
         if: always() && github.ref_name != 'main'
         env: {TOKEN: "${{ github.token }}"}
-        run: bash nova/arch/ci-log.sh oxide-${{ matrix.in }}.txt /tmp/oxide.log nova/fake/{off,panel,answers,chat}.png nova/fake/{window,bar}.jpg
+        run: bash nova/arch/ci-log.sh oxide.txt /tmp/oxide.log nova/fake/{off,panel,answers,chat}.png nova/fake/{window,bar}.jpg
         shell: bash
 
   # The same on Windows: the window in Edge, also a real one, and the checks of the main loop.

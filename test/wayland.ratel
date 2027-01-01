@@ -110,6 +110,8 @@ test "wayland: her bar, and not in her own pictures" {
     let m = pc_monitors()[3]
     let area = lx_box(m.left, m.top, m.right - m.left, 200)
     let middle = (m.right - m.left) / 2
+    let down: int = if LX_DESK == "oxide" { 38 } else { 0 }      // under its own bar
+    let y = 20 + down
     let clear = camera.decode(lx_grab_all(area)?)?
     let mut c = exec.command("nova", "overlay")
     let to = c.stdinPipe()?
@@ -121,12 +123,12 @@ test "wayland: her bar, and not in her own pictures" {
     let with = camera.decode(lx_grab_all(area)?)?
     let t = now()
     let hers = camera.decode(lx_grab(area)?)?
-    print("bar:", wl_at(clear, middle, 20), wl_at(with, middle, 20), "in her own picture, {now() - t:.2} s:", wl_at(hers, middle, 20))
+    print("bar:", wl_at(clear, middle, y), wl_at(with, middle, y), "in her own picture, {now() - t:.2} s:", wl_at(hers, middle, y))
     write_file(wl_file("bar.jpg"), str(with.jpeg()))?
-    assert !equal(wl_at(clear, middle, 20), wl_at(with, middle, 20)) && wl_like(wl_at(clear, middle, 20), wl_at(hers, middle, 20))
+    assert !equal(wl_at(clear, middle, y), wl_at(with, middle, y)) && wl_like(wl_at(clear, middle, y), wl_at(hers, middle, y))
     to.close()?
     c.wait()?
-    let read = redact_words(with.cut(middle - 25, 25, 78, 24).size(780, 0))?
+    let read = redact_words(with.cut(middle - 25, 25 + down, 78, 24).size(780, 0))?
     print("reads:", read)
     assert strings.contains(read, "luister")
 }
