@@ -1,59 +1,23 @@
-ba9aeff20bd66a7dba388b36b29dca5153ce3dab
+c7613ac7a3f04cc63f8609b9de074cf1c04e5467
 === sway : wayland-1 :0
---- FAIL: TestFont (0.03s)
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: b has ink 0, rows 11 wide 11 pitch 7 buffer 23bb0660 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: d has ink 0, rows 11 wide 11 pitch 8 buffer 23bb0660 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: f has ink 0, rows 11 wide 11 pitch 5 buffer 23bb0620 kind 2 left 5 top 5
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: g has ink 0, rows 10 wide 10 pitch 8 buffer 23bb0800 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: h has ink 0, rows 11 wide 11 pitch 7 buffer 23bb0660 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: i has ink 0, rows 10 wide 10 pitch 2 buffer 23bb0860 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: j has ink 0, rows 13 wide 13 pitch 4 buffer 23bb0620 kind 2 left 4 top 4
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: k has ink 0, rows 11 wide 11 pitch 7 buffer 23bb0660 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: l has ink 0, rows 11 wide 11 pitch 2 buffer 23bb0860 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: p has ink 0, rows 10 wide 10 pitch 7 buffer 23bb08f0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: q has ink 0, rows 10 wide 10 pitch 8 buffer 23bb0660 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: r has ink 0, rows 7 wide 7 pitch 5 buffer 23bb0880 kind 2 left 5 top 5
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: t has ink 0, rows 9 wide 9 pitch 5 buffer 23bb08b0 kind 2 left 5 top 5
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: y has ink 0, rows 10 wide 10 pitch 8 buffer 23bb0660 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: B has ink 0, rows 9 wide 9 pitch 7 buffer 23bb08f0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: E has ink 0, rows 9 wide 9 pitch 7 buffer 23bb06c0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: F has ink 0, rows 9 wide 9 pitch 6 buffer 23bb08b0 kind 2 left 6 top 6
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: H has ink 0, rows 9 wide 9 pitch 8 buffer 23bb06c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: I has ink 0, rows 9 wide 9 pitch 2 buffer 23bb0860 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: J has ink 0, rows 12 wide 12 pitch 4 buffer 23bb0620 kind 2 left 4 top 4
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: K has ink 0, rows 9 wide 9 pitch 8 buffer 23bb06c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: L has ink 0, rows 9 wide 9 pitch 7 buffer 23bb06c0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: N has ink 0, rows 9 wide 9 pitch 8 buffer 23bb06c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: P has ink 0, rows 9 wide 9 pitch 7 buffer 23bb08f0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: Q has ink 0, rows 11 wide 11 pitch 10 buffer 23bb0710 kind 2 left 10 top 10
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: R has ink 0, rows 9 wide 9 pitch 8 buffer 23bb06c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: S has ink 0, rows 9 wide 9 pitch 8 buffer 23bb06c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: U has ink 0, rows 9 wide 9 pitch 8 buffer 23bb08f0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 0 has ink 0, rows 9 wide 9 pitch 8 buffer 23bb06c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 1 has ink 0, rows 9 wide 9 pitch 7 buffer 23bb08f0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 2 has ink 0, rows 9 wide 9 pitch 7 buffer 23bb06c0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 3 has ink 0, rows 9 wide 9 pitch 8 buffer 23bb06c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 4 has ink 0, rows 9 wide 9 pitch 8 buffer 23bb06c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 5 has ink 0, rows 9 wide 9 pitch 7 buffer 23bb06c0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 6 has ink 0, rows 9 wide 9 pitch 8 buffer 23bb06c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 7 has ink 0, rows 9 wide 9 pitch 7 buffer 23bb06c0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 8 has ink 0, rows 9 wide 9 pitch 8 buffer 23bb08f0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 9 has ink 0, rows 9 wide 9 pitch 8 buffer 23bb06c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: é has ink 0, rows 10 wide 10 pitch 8 buffer 23bb0660 kind 2 left 8 top 8
+ok  	ratel.app/addon/glass	0.040s
 desktop: sway [LxScreen{name: "HEADLESS-2", area: Area{left: 1600, top: 0, right: 2880, bottom: 720}, main: false}, LxScreen{name: "HEADLESS-1", area: Area{left: 0, top: 0, right: 1600, bottom: 900}, main: false}] {2: Area{left: 1600, top: 0, right: 2880, bottom: 720}, 3: Area{left: 0, top: 0, right: 1600, bottom: 900}}
-LxWin{win: Win{h: 7, title: "een", exe: "foot"}, pid: 9180, area: Area{left: 1600, top: 25, right: 2240, bottom: 720}, front: false}
-LxWin{win: Win{h: 8, title: "twee", exe: "foot"}, pid: 9192, area: Area{left: 2240, top: 25, right: 2880, bottom: 720}, front: true}
+LxWin{win: Win{h: 7, title: "een", exe: "foot"}, pid: 9023, area: Area{left: 1600, top: 25, right: 2240, bottom: 720}, front: false}
+LxWin{win: Win{h: 8, title: "twee", exe: "foot"}, pid: 9035, area: Area{left: 2240, top: 25, right: 2880, bottom: 720}, front: true}
 on 3: Area{left: 0, top: 25, right: 1600, bottom: 900}
 on 2: Area{left: 2240, top: 25, right: 2880, bottom: 720}
 back: Area{left: 0, top: 25, right: 1600, bottom: 900}
 large: Area{left: 0, top: 0, right: 1600, bottom: 900}
 back: Area{left: 0, top: 25, right: 1600, bottom: 900}
 in front when it is small: 
-picture: Area{left: 398, top: 124, right: 1200, bottom: 789} 802 665 [32, 64, 96]
-bar: [0, 0, 0] [14, 10, 22] in her own picture, 0.18 s: [0, 0, 0]
-reads: l |
+back in front: Area{left: 0, top: 25, right: 1600, bottom: 900}
+picture: Area{left: 0, top: 25, right: 1600, bottom: 900} 1600 875 [32, 64, 96]
+bar: [40, 85, 119] [17, 17, 31] in her own picture, 0.18 s: [40, 85, 119]
+reads: il Ik luister
 typed: één twee
-mouse: 
+mouse: 27  91  77  32  99  66
+mouse: 27  91  77  34  99  66
+idle: 0 2.998058319091797
 zenity | Naam
 1 text "Naam"
 2 edit "Voornaam" (focused)
@@ -66,19 +30,17 @@ ok     wayland: the list of windows, and which one is in front
 ok     wayland: a window to another screen and back
 ok     wayland: large, small and back
 ok     wayland: a picture
-FAILED wayland: her bar, and not in her own pictures: assert strings.contains(read, "luister") failed
-  wayland.ratel:125 in the test
+ok     wayland: her bar, and not in her own pictures
 ok     wayland: the clipboard
 ok     wayland: typing
-FAILED wayland: the mouse: assert strings.hasPrefix(strings.join(strings.fields(wl_read("muis.txt")), " "), pick(right, "27 91 77 34", "27 91 77 32")) failed
-  wayland.ratel:156 in the test
+ok     wayland: the mouse
 ok     wayland: buttons by their text
 ok     wayland: closing
-8 of 10 tests passed, none checked for memory leaks
-ended with 1
+10 of 10 tests passed, none checked for memory leaks
+ended with 0
 
 === the desktop itself
-00:00:00.009 [ERROR] [sway/config/output.c:1219] failed to execute 'swaybg' (background configuration probably not applied): No such file or directory
+00:00:00.011 [ERROR] [sway/config/output.c:1219] failed to execute 'swaybg' (background configuration probably not applied): No such file or directory
 Xwayland glamor: GBM Wayland interfaces not available
 Failed to initialize glamor, falling back to sw
 The XKEYBOARD keymap compiler (xkbcomp) reports:
