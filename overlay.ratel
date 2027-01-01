@@ -8,12 +8,15 @@ use "glass"
 use "io"
 use "json"
 use "math"
+use "net"
 use "os"
 use "os/exec"
 use "runtime"
 use "slices"
 use "strings"
+use "sync"
 use "task"
+use "time"
 
 let OVERLAY_COLOR = {"listen": 0xC084FC, "think": 0xC4B5FD, "act": 0xC084FC, "done": 0x4ADE80, "error": 0xFB7185}
 fn overlay_busy(state: str) -> bool { state == "think" || state == "act" }      // one clock runs through both, so the seconds cover the whole job
@@ -411,6 +414,7 @@ impl Layer {
     // Shows it, alpha is 0 to 1. Without pixels only the alpha changes.
     fn push_out(mut self, alpha: float, pixels: bool) -> bool {
         if LINUX {                                          // every step draws it again there, so only steps that show
+            let alpha: float = if overlay_away.asks > 0 { 0.0 } else { alpha }
             if self.alpha == alpha || alpha > 0.0 && alpha < 1.0 && math.abs(self.alpha - alpha) < 0.02 { return true }
             self.alpha = alpha
             self.pane.show(alpha) catch { return false }
@@ -509,6 +513,35 @@ fn overlay_clock(seconds: int) -> str {
     if seconds < 3 { "" } else if seconds < 60 { "{seconds} s" } else { "{seconds / 60}:" + two[len(two) - 2..] }
 }
 
+// Linux: who takes a picture holds a line open (lx_unseen in linux.ratel), and as long as that is open nothing shows. It hears 1 when something went away, 2 when nothing was there.
+struct OverlayAway { lock: &sync.Mutex, asks: int, up: bool, rounds: int }
+let overlay_away = &OverlayAway{lock: &sync.Mutex{}, asks: 0, up: false, rounds: 0}
+impl OverlayAway {
+    fn add(mut self, n: int) {
+        self.lock.lock()
+        self.asks += n
+        self.lock.unlock()
+    }
+}
+fn overlay_listen() -> ! {
+    let l = net.listen("unix", "@nova-overlay-{os.getuid()}")?
+    while true {
+        let c = l.accept()?
+        task.start(fn() {
+            overlay_away.add(1)
+            let was = overlay_away.rounds
+            let said: byte = if overlay_away.up { 1 } else { 2 }
+            let end = now() + 1.0
+            while overlay_away.up && overlay_away.rounds < was + 2 && now() < end { sleep(0.01) }      // the second round began after the question
+            c.setDeadline(time.now().add(time.Duration(20000000000))) catch { }
+            c.write([said]) catch { }
+            io.copy(io.discard, c) catch { }                // until the picture is there, or the other program is gone
+            c.close() catch { }
+            overlay_away.add(-1)
+        })
+    }
+}
+
 fn overlay_serve(q: &task.Queue<Show>) -> ! {
     runtime.lockOSThread()
     let u = dll.of("user32.dll")
@@ -576,6 +609,7 @@ fn overlay_serve(q: &task.Queue<Show>) -> ! {
                 spot = pill.pic.cut(pill.x, pill.y, n)
                 if box == nil {
                     box = new_layer()?
+                    overlay_away.up = true
                     bl = 0.3
                     check = 0.0
                 }
@@ -643,6 +677,11 @@ fn overlay_serve(q: &task.Queue<Show>) -> ! {
             box.close()
             box = nil
         }
+        if LINUX {
+            overlay_desk.ok()?                  // everything of this round is on the screen
+            overlay_away.up = box != nil
+            overlay_away.rounds += 1
+        }
         while !LINUX && dll.i32(u.call("PeekMessageW", msg, nil, 0, 0, 1)) != 0 { u.call("DispatchMessageW", msg) }
     }
 }
@@ -665,6 +704,7 @@ fn overlay_main() -> ! {
             lx_overlay()?
             return
         }
+        task.start(fn() { overlay_listen() catch e { print("overlay:", e) } })
     }
     let none: [Show] = []
     let q = task.newQueue(none)

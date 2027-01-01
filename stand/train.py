@@ -14,7 +14,7 @@ import stand
 TRIES = {"turn": (2.5, 3.0), "look": (2.5, 3.0, 3.5), "lean": (8.0, 12.0, 17.0, 23.0)}      # only speeds with which following passes test_nova.py: faster looks fine to a camera, but overshoots the user
 SIZE = {"turn": 30, "look": 15, "lean": 10}
 SEEN = 2                # a gesture must move the picture this many times more than the noise of the camera
-PICTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "train")
+PICTURES = os.path.join(stand.HERE, "train")
 
 
 class Camera:
@@ -23,7 +23,7 @@ class Camera:
     def __init__(self, number=0):
         import cv2
         self.cv2, self.seen, self.small, self.on = cv2, [], [], True
-        self.film = cv2.VideoCapture(number, cv2.CAP_DSHOW)
+        self.film = cv2.VideoCapture(number, cv2.CAP_DSHOW if stand.WINDOWS else cv2.CAP_V4L2)
         self.film.set(3, 640)
         self.film.set(4, 360)
         if not self.film.read()[0]:

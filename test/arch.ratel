@@ -125,7 +125,7 @@ test "arch: the mouse, idle, the clipboard, pausing and windows that go back" {
 }
 
 test "arch: the bar and the aura" {
-    let shot = fn() -> &camera.Picture! { camera.decode(lx_grab(lx_box(0, 0, 1600, 900))?)? }
+    let shot = fn() -> &camera.Picture! { camera.decode(lx_grab_all(lx_box(0, 0, 1600, 900))?)? }
     let at = fn(p: &camera.Picture, x: int, y: int) -> [int] { map(p.Pix[(y * p.W + x) * 3..(y * p.W + x) * 3 + 3], fn(b: byte) -> int { int(b) }) }
     let clear = shot()?
     let mut c = exec.command("nova", "overlay")
@@ -137,8 +137,14 @@ test "arch: the bar and the aura" {
     sleep(4.0)
     let with = shot()?
     print("bar:", at(clear, 800, 20), at(with, 800, 20), "edge:", at(clear, 2, 450), at(with, 2, 450), "middle:", at(clear, 1200, 600), at(with, 1200, 600))
-    os.writeFile(env("NOVA_SHOTS") + "/bar.png", lx_grab(lx_box(500, 0, 600, 90))?, 420)?
+    os.writeFile(env("NOVA_SHOTS") + "/bar.png", lx_grab_all(lx_box(500, 0, 600, 90))?, 420)?
     assert !equal(at(clear, 800, 20), at(with, 800, 20)) && !equal(at(clear, 2, 450), at(with, 2, 450)) && equal(at(clear, 1200, 600), at(with, 1200, 600))
+    let t = now()
+    let hers = camera.decode(lx_grab(lx_box(0, 0, 1600, 900))?)?
+    print("her own picture: {now() - t:.2} s", at(hers, 800, 20), at(hers, 2, 450))
+    assert equal(at(clear, 800, 20), at(hers, 800, 20)) && equal(at(clear, 2, 450), at(hers, 2, 450))       // without the bar, and then it is back
+    sleep(0.5)
+    assert !equal(at(clear, 800, 20), at(shot()?, 800, 20))
     print("reads:", redact_words(with.cut(500, 0, 600, 90).size(1800, 0))?)
     io.writeString(to, "\{\}\n")?
     sleep(2.0)
@@ -228,7 +234,8 @@ test "arch: his voice and a sound in a call" {
     let main = lx_default_mic()
     assert main == "mic" && lx_voice_mic() == "mic" && len(filter(lx_mics(), fn(m: LxMic) -> bool { m.name == LX_MIC })) == 0 && len(call_apps()) == 0
     run_hidden(5.0, "cp", ["/usr/bin/parec", dir + "/discord"])?
-    let mut app = exec.command(dir + "/discord", "--device=" + LX_MIC, "--raw", "--rate=16000", "--channels=1", "--format=s16le")
+    let mut app = exec.command(dir + "/discord", "--record", "--device=" + LX_MIC,      // by another name parec does not know that it records
+"--raw", "--rate=16000", "--channels=1", "--format=s16le")
     let from = app.stdoutPipe()?
     app.start()?
     let loud = fn(seconds: int) -> [int]! {              // how much of 440 (his voice) and 1000 (the sound) is in it

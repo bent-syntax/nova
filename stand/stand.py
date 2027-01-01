@@ -65,8 +65,12 @@ BLEND = 1.5             # seconds in which one status changes into the next
 
 RATIO = {"B": 3, "C": 4, "A": 3}        # motor degrees for one stand degree
 SIGN = {"B": 1, "C": 1, "A": 1}         # +1 or -1: which way the motor runs. "calibrate" finds these and keeps them in SAVED
-SAVED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "directions.json")
-if os.path.exists(SAVED):
+HERE = os.path.dirname(os.path.abspath(__file__))
+if not WINDOWS:                         # the package puts this file where nobody may write
+    HERE = os.path.join(os.environ.get("NOVA_DATA") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "nova"), "stand")
+    os.makedirs(HERE, exist_ok=True)
+SAVED = os.path.join(HERE, "directions.json")
+ifos.path.exists(SAVED):
     with open(SAVED, encoding="utf-8") as f:
         SIGN.update(json.load(f))
 SIGN.pop("view", None)                  # from when it had to learn that
@@ -92,8 +96,8 @@ PUSH = 25               # percent of full speed that a motor gets extra for each
 NEAR = 3                # motor degrees: a small step that ends this close is good enough
 PATIENCE = 1.5          # seconds that it may take to come back from there
 HELP = 18               # motor degrees that the PC may aim higher against the weight: 72 % power. More would overheat the motor
-HOME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "position.json")       # when the brick was switched on, for known_position()
-LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stand.log")
+HOME = os.path.join(HERE, "position.json")       # when the brick was switched on, for known_position()
+LOG = os.path.join(HERE, "stand.log")
 
 LEAN = (0.0, 40.0)
 HEAD = (-10.0, 50.0)    # head = lean - tilt. Where the head cannot get in reality, "nova" finds out and keeps in SAVED

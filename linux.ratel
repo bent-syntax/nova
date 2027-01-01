@@ -10,6 +10,7 @@ use "fmt"
 use "io"
 use "input"
 use "json"
+use "net"
 use "os"
 use "os/exec"
 use "path/filepath"
@@ -530,8 +531,24 @@ fn lx_big_cut(a: Area, file: str) -> [byte]! {
     let cut = "crop=iw*{float(a.right - a.left) / w}:ih*{float(a.bottom - a.top) / h}:iw*{float(a.left) / w}:ih*{float(a.top) / h}"
     bytes(run_hidden(15.0, "ffmpeg", ["-nostdin", "-loglevel", "error", "-i", file, "-vf", cut, "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"])?)
 }
-// A part of the screens as a PNG file.
+// No window can stay out of a picture there by itself, as on Windows. So the process of her bar (overlay.ratel) takes it away as long as this line is open. nil: no bar.
+fn lx_unseen() -> net.Conn {
+    let c = net.dialTimeout("unix", "@nova-overlay-{os.getuid()}", time.Duration(1000000000)) catch { return nil }
+    c.setReadDeadline(time.now().add(time.Duration(2000000000))) catch { }
+    let b = [byte(0)]
+    c.read(b) catch { }
+    if b[0] == byte(1) { sleep(0.1) }                           // the desktop still has to draw without it
+    c
+}
+// A part of the screens as a PNG file, without her own bar.
 fn lx_grab(a: Area) -> [byte]! {
+    let bar = lx_unseen()
+    let out, err = lx_grab_all(a)
+    if bar != nil { bar.close() catch { } }
+    if err != nil { fail "{err}" }
+    out
+}
+fn lx_grab_all(a: Area) -> [byte]! {
     let w = a.right - a.left
     let h = a.bottom - a.top
     if w < 1 || h < 1 { fail "RuntimeError: There is nothing to take a picture of." }
