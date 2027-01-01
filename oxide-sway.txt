@@ -1,0 +1,239 @@
+151d20ae7e7338ca42c83e0a0c897a36121b96e4
+=== with a made-up panel and an invisible browser
+ok: test_oxide
+typed: xhallo
+say: Gestopt.
+say: Gestopt.
+typed: xkoop
+asks: Mag ik kopen? | 
+say: Mag ik kopen?
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xhallo
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op xhallo
+29 checks, all right
+ok: test_chat
+typed: xkoop
+asks: Mag ik kopen: <b>twee</b> lampen? | 
+say: Mag ik kopen: <b>twee</b> lampen?
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xhang
+say: Gestopt.
+typed: xklaar goed
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op xklaar goed
+Antwoord op xklaar goed
+10 checks, all right
+fake/serve for linux, 4.68 s
+Ready. In Oxide: Settings > Advanced > Shells > Oxide with Nova > Use. Then Super+A.
+Back: choose Oxide there again.
+ok: nova-oxide makes the shell
+ok: and again, as after an update
+/home/tester/.config/oxide/shells/nova/AIClient.qml:229:        command: ["nova", "oxide"]
+/home/tester/.config/oxide/shells/nova/Theme.qml:19:    property color accent: "#c084fc"
+/home/tester/.config/oxide/shells/nova/Theme.qml:104:        set("text", t.text); set("muted", t.muted); set("accent", "#c084fc"); set("accentSoft", "#d8b4fe");
+ok: Oxide runs
+=== Oxide on wayland-2
+{
+  "status": "state",
+  "state": {
+    "active_workspace": 1,
+    "workspaces": [
+      {
+        "id": 1,
+        "windows": 0,
+        "visible": true,
+        "special": false
+      },
+      {
+        "id": 2,
+        "windows": 0,
+        "visible": true,
+        "special": false
+      }
+    ],
+    "layout": "dwindle",
+    "focused": null,
+    "windows": [],
+    "outputs": [
+      {
+        "name": "winit",
+        "width": 1280,
+        "height": 1080,
+        "x": 0,
+        "y": 0,
+        "scale": 1.0,
+        "refresh": 60.0,
+        "workspace": 1,
+        "focused": true
+      },
+      {
+        "name": "winit-2",
+        "width": 1280,
+        "height": 1080,
+        "x": 1280,
+        "y": 0,
+        "scale": 1.0,
+        "refresh": 60.0,
+        "workspace": 2,
+        "focused": false
+      }
+    ],
+    "config_error": null,
+    "whats_new": null,
+    "super_held": false,
+    "switcher": null,
+    "profile": "",
+    "profile_choice": "normal",
+    "on_ac": true,
+    "animations": true,
+    "mode": null,
+    "groups": [],
+    "sticky": [],
+    "sticky_locked": [],
+    "zoom": 1.0,
+    "locked": false
+  }
+}
+
+=== the panel
+ok: Nova listens
+ok: only for this user
+ok: typed in the panel, and an answer
+ok: a question
+Allow is at no place
+WRONG: the button Allow
+Deny is at no place
+WRONG: the button Deny
+WRONG: a locked PC refuses
+ok: and Claude does not hear it
+=== her own window
+ok: nova chat opens a window
+WRONG: typed in the window, and an answer
+Toestaan is at no place
+WRONG: the button Toestaan
+ok: a second one ends
+ok: and there is one window
+ok: it ends with its window
+=== what Nova heard
+typed: xhallo
+took 0.1 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op xhallo
+typed: xkoop
+asks: Mag ik kopen: <b>twee</b> lampen? | 
+say: Mag ik kopen: <b>twee</b> lampen?
+typed: xvenster
+=== her hands
+desktop: oxide [LxScreen{name: "winit", area: Area{left: 0, top: 0, right: 1280, bottom: 1080}, main: false}, LxScreen{name: "winit-2", area: Area{left: 1280, top: 0, right: 2560, bottom: 1080}, main: false}] {2: Area{left: 1280, top: 0, right: 2560, bottom: 1080}, 3: Area{left: 0, top: 0, right: 1280, bottom: 1080}}
+LxWin{win: Win{h: 2, title: "een", exe: "foot"}, pid: 10705, area: Area{left: 3, top: 39, right: 637, bottom: 1077}, front: false}
+LxWin{win: Win{h: 3, title: "twee", exe: "foot"}, pid: 10705, area: Area{left: 643, top: 39, right: 1277, bottom: 1077}, front: true}
+on 3: Area{left: 3, top: 39, right: 637, bottom: 1077}
+on 2: Area{left: 1283, top: 39, right: 2557, bottom: 1077}
+back: Area{left: 3, top: 39, right: 637, bottom: 1077}
+large: Area{left: 0, top: 36, right: 1280, bottom: 1080}
+back: Area{left: 3, top: 39, right: 637, bottom: 1077}
+in front when it is small: twee
+back in front: Area{left: 102, top: 182, right: 1177, bottom: 933}
+picture: Area{left: 102, top: 182, right: 1177, bottom: 933} 1075 751 [32, 64, 96]
+bar: [117, 110, 103] [117, 110, 103] in her own picture, 0.28 s: [117, 110, 103]
+not tested: no keyboard here
+not tested: no mouse here
+not tested: nobody can touch this one
+zenity | Naam
+1 text "Naam"
+2 edit "Voornaam" (focused)
+3 text "Wie ben je"
+4 button "Weg"
+5 button "Bewaren"
+(the page itself cannot be read yet: wait, or take a screenshot)
+clicked button "Bewaren"
+not tested: no lock on this one
+ok     wayland: the list of windows, and which one is in front
+ok     wayland: a window to another screen and back
+FAILED wayland: large, small and back: assert abs(high() - was) < 3 failed: left = 287, right = 3
+  wayland.ratel:93 in the test
+ok     wayland: a picture
+FAILED wayland: her bar, and not in her own pictures: assert !equal(wl_at(clear, middle, 20), wl_at(with, middle, 20)) && wl_like(wl_at(clear, middle, 20), wl_at(hers, middle, 20)) failed
+  wayland.ratel:126 in the test
+ok     wayland: the clipboard
+ok     wayland: typing
+ok     wayland: the mouse
+ok     wayland: her sleep, until somebody touches the PC
+ok     wayland: buttons by their text
+ok     wayland: the lock
+ok     wayland: closing
+10 of 12 tests passed, none checked for memory leaks
+ended with 1
+
+=== Oxide itself
+2027-01-01T09:14:43.993997Z  INFO smithay::xwayland::xwm: Got X11 Error err=X11Error { error_kind: Window, error_code: 3, sequence: 120, bad_value: 4194306, minor_opcode: 0, major_opcode: 7, extension_name: None, request_name: Some("ReparentWindow") 
+2027-01-01T09:14:44.134249Z  INFO oxide::winit: slow frame render_ms=12 total_ms=12
+2027-01-01T09:14:45.199832Z  INFO oxide::winit: slow frame render_ms=14 total_ms=15
+2027-01-01T09:14:45.201238Z ERROR smithay::backend::egl::ffi: [EGL] 0x300d (BAD_SURFACE) eglQuerySurface: eglQuerySurface
+2027-01-01T09:14:45.258578Z  INFO oxide::winit: slow frame render_ms=57 total_ms=57
+2027-01-01T09:14:47.122338Z  WARN oxide::state: client disconnected: "closed"
+2027-01-01T09:14:47.129679Z ERROR smithay::backend::egl::ffi: [EGL] 0x300d (BAD_SURFACE) eglQuerySurface: eglQuerySurface
+2027-01-01T09:14:47.168773Z  INFO oxide::winit: slow frame render_ms=39 total_ms=39
+2027-01-01T09:14:47.207939Z  INFO oxide::winit: slow frame render_ms=38 total_ms=38
+2027-01-01T09:14:47.249438Z  INFO oxide::winit: slow frame render_ms=41 total_ms=41
+2027-01-01T09:14:47.287205Z  INFO oxide::winit: slow frame render_ms=37 total_ms=37
+2027-01-01T09:14:47.323840Z  INFO oxide::winit: slow frame render_ms=36 total_ms=36
+2027-01-01T09:14:47.362276Z  INFO oxide::winit: slow frame render_ms=38 total_ms=38
+2027-01-01T09:14:47.399271Z  INFO oxide::winit: slow frame render_ms=36 total_ms=36
+2027-01-01T09:14:47.436302Z  INFO oxide::winit: slow frame render_ms=36 total_ms=36
+2027-01-01T09:14:47.475623Z  INFO oxide::winit: slow frame render_ms=36 total_ms=37
+2027-01-01T09:14:47.512490Z  INFO oxide::winit: slow frame render_ms=36 total_ms=36
+2027-01-01T09:14:47.548322Z  INFO oxide::winit: slow frame render_ms=35 total_ms=35
+2027-01-01T09:14:47.584119Z  INFO oxide::winit: slow frame render_ms=35 total_ms=35
+2027-01-01T09:14:47.830596Z  INFO oxide::winit: slow frame render_ms=37 total_ms=37
+2027-01-01T09:14:48.070180Z  INFO oxide::winit: slow frame render_ms=62 total_ms=62
+2027-01-01T09:14:48.110821Z  INFO oxide::winit: slow frame render_ms=40 total_ms=40
+2027-01-01T09:14:48.111135Z  WARN oxide::state: client disconnected: "closed"
+2027-01-01T09:14:48.940629Z  INFO oxide::winit: slow frame render_ms=23 total_ms=23
+2027-01-01T09:14:48.955583Z  WARN oxide::state: client disconnected: "closed"
+=== what it is hidden in
+00:00:00.016 [ERROR] [sway/config/output.c:1219] failed to execute 'swaybg' (background configuration probably not applied): No such file or directory
+=== its shell
+==> /home/tester/.cache/oxide/shell.log <==
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @ModHost.qml[48:5]: Read of /home/tester/.config/oxide/mods.json failed: File does not exist.
+
+==> /home/tester/.cache/oxide/assistant.log <==
+[33m  WARN[0m: [31mQuickshell was built against Qt 6.12.0 but the system has updated to Qt 6.12.1 without rebuilding the package. This is likely to cause crashes, so the quickshell package must be rebuilt.
+
+[32m  INFO[0m: Launching config: "/home/tester/.config/oxide/active-shell/assistant.qml"
+[32m  INFO[0m: Shell ID: "16185372c0dd3fde6894d9c28c54445e" Path ID "16185372c0dd3fde6894d9c28c54445e"
+[32m  INFO[0m: Saving logs to "/tmp/run-1000/quickshell/by-id/8e72xeyqt/log.qslog"
+[31m ERROR[97m quickshell.service.pipewire.loop[0m: Failed to connect pipewire context. Errno: 112
+[33m  WARN[97m quickshell.service.upower[0m: Could not connect to DBus. UPower service will not work.
+[33m  WARN[97m quickshell.bluetooth[0m: Could not connect to DBus. Bluetooth integration is not available.
+[33m  WARN[97m quickshell.network.networkmanager[0m: Could not connect to DBus. NetworkManager backend will not work.
+[31m ERROR[97m quickshell.network[0m: Network will not work. Could not find an available backend.
+[32m  INFO[0m: Configuration Loaded
+[33m  WARN[97m scene[0m: QML FileView at @Companion.qml[928:5]: Read of /home/tester/.config/oxide/ai-tasks.json failed: File does not exist.
+[33m  WARN[97m scene[0m: QML FileView at @Companion.qml[26:5]: Read of /home/tester/.config/oxide/companion.json failed: File does not exist.
