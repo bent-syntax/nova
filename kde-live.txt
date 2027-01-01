@@ -1,0 +1,15 @@
+ba9aeff20bd66a7dba388b36b29dca5153ce3dab
+Unable to find image 'archlinux:latest' locally
+latest: Pulling from library/archlinux
+0a0da0168956: Pulling fs layer
+fc2a2c0be02e: Pulling fs layer
+0a0da0168956: Download complete
+06b3d7720148: Download complete
+f11fe21086db: Download complete
+fc2a2c0be02e: Download complete
+0a0da0168956: Pull complete
+fc2a2c0be02e: Pull complete
+Digest: sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
+Status: Downloaded newer image for archlinux:latest
+warning: dbus-1.16.6-1 is up to date -- skipping
+/usr/local/bin/nova for linux, 9.83 s
