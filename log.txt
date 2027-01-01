@@ -1,4 +1,4 @@
-151d20ae7e7338ca42c83e0a0c897a36121b96e4
+baee3c2861b23cae3b9a79d7b1cb27d803416477
 
 === the addons of Ratel
 --- PASS: TestBytes (0.00s)
@@ -6,12 +6,12 @@
 --- PASS: TestReal (0.00s)
 PASS
 ok  	ratel.app/addon/bus	0.005s
-    access_test.go:38: 16 items in 19.091857ms true
---- PASS: TestWindow (1.83s)
+    access_test.go:38: 16 items in 33.993816ms true
+--- PASS: TestWindow (1.88s)
 PASS
-ok  	ratel.app/addon/access	1.837s
---- PASS: TestPane (1.08s)
---- PASS: TestFont (0.08s)
+ok  	ratel.app/addon/access	1.887s
+--- PASS: TestPane (1.20s)
+--- PASS: TestFont (0.07s)
 --- PASS: TestCanvas (0.00s)
     glass_test.go:154: no xdotool:  exit status 1 X Error of failed request:  BadWindow (invalid Window parameter)
           Major opcode of failed request:  3 (X_GetWindowAttributes)
@@ -19,39 +19,39 @@ ok  	ratel.app/addon/access	1.837s
           Serial number of failed request:  35
           Current serial number in output stream:  36
         
---- SKIP: TestWindow (0.73s)
+--- SKIP: TestWindow (0.75s)
 --- PASS: TestAt (0.00s)
 PASS
-ok  	ratel.app/addon/glass	1.897s
+ok  	ratel.app/addon/glass	2.034s
 --- PASS: TestIcon (0.01s)
 PASS
 ok  	ratel.app/addon/tray	0.013s
 --- PASS: TestCodes (0.00s)
 PASS
-ok  	ratel.app/addon/input	0.002s
+ok  	ratel.app/addon/input	0.003s
 --- PASS: TestPicture (0.03s)
     out_linux_test.go:35: Nova Camera /dev/video0 tells who looks: true
     out_linux_test.go:45: ffmpeg: <nil>
---- PASS: TestOut (3.07s)
-    camera_test.go:176: open 133.185953ms
-    camera_test.go:184: late 100 ms
-    camera_test.go:145: /tmp/TestFile2585559519/002/-i %d 'a.mkv: there is no video in it
+--- PASS: TestOut (3.08s)
+    camera_test.go:176: open 150.444064ms
     camera_test.go:184: late 80 ms
+    camera_test.go:184: late 60 ms
+    camera_test.go:145: /tmp/TestFile2364708378/002/-i %d 'a.mkv: there is no video in it
     camera_test.go:145: camera.go: this is not a file or address with video
     camera_test.go:145: there is no camera, file or address "no such camera". These cameras are there: none
     camera_test.go:145: http://127.0.0.1:1/x: nothing answers at this address
+    camera_test.go:184: late 100 ms
     camera_test.go:145: http://user:xxxxx@127.0.0.1:1/x: nothing answers at this address
     camera_test.go:145: there is no camera, file or address "-version". These cameras are there: none
     camera_test.go:145: there is no camera, file or address "video=x:audio=y". These cameras are there: none
---- PASS: TestFile (1.06s)
-    camera_test.go:184: late 80 ms
-    camera_test.go:184: late 80 ms
-    camera_test.go:184: late 80 ms
-    camera_test.go:184: late 60 ms
-    camera_test.go:196: http://127.0.0.1:41031/stop sends nothing
---- PASS: TestLive (15.43s)
+--- PASS: TestFile (1.22s)
+    camera_test.go:184: late 100 ms
+    camera_test.go:184: late 100 ms
+    camera_test.go:184: late 100 ms
+    camera_test.go:196: http://127.0.0.1:41135/stop sends nothing
+--- PASS: TestLive (15.48s)
 PASS
-ok  	ratel.app/addon/camera	18.535s
+ok  	ratel.app/addon/camera	18.598s
 
 === the checks on the desktop
 light.png | Plain words stay mail jan.peeters@example.com | Plain words stay
@@ -67,19 +67,19 @@ typed 11 characters in edit "Voornaam"
 typed 3 characters in edit "Voornaam"
 clicked button "Bewaren"
 back: Area{left: 102, top: 140, right: 466, bottom: 404} was Area{left: 102, top: 140, right: 466, bottom: 404}
-idle: 0.002 2.005
-bar: [0, 0, 0] [31, 15, 57] edge: [0, 0, 0] [101, 64, 148] middle: [0, 0, 0] [0, 0, 0]
-her own picture: 0.30 s [0, 0, 0] [0, 0, 0]
+idle: 0.001 2.003
+bar: [0, 0, 0] [21, 10, 39] edge: [0, 0, 0] [70, 44, 101] middle: [0, 0, 0] [0, 0, 0]
+her own picture: 0.25 s [0, 0, 0] [0, 0, 0]
 screen: Area{left: 0, top: 0, right: 1280, bottom: 1024}
 reads: Ik luister
 test screen: Area{left: 58, top: 203, right: 1224, bottom: 879} 11 68
-09:10:48 webcam: on
+10:14:13 webcam: on
 webcam: 2073600 238 51 119
-09:10:52 webcam: off, 125 pictures
-0.9 s | Verplaats dat venster naar het grote scherm. | Verplaats dat venster naar het grote scherm. | nl
-0.8 s | Hoe laat is het? | Hoe laat is het? | nl
-0.7 s | Stop. | Stop! | nl
-5.6 s | Ja. | Ja? | nl
+10:14:17 webcam: off, 126 pictures
+0.3 s | Verplaats dat venster naar het grote scherm. | Verplaats dat venster naar het grote scherm. | nl
+0.2 s | Hoe laat is het? | Hoe laat is het? | nl
+0.2 s | Stop. | Stop. | nl
+4.4 s | Ja. | Ja? | nl
 call: on, discord with mic
 a call: ["discord"] 		application.name = "discord"
 		application.process.binary = "discord"
@@ -104,7 +104,7 @@ ok     arch: his voice and a sound in a call
 11 of 11 tests passed, none checked for memory leaks
 
 === the whole program
-fake/speak for linux, 1.67 s
+fake/speak for linux, 1.82 s
 volume: 100%, then 88%
 volume: 88%, then 76%
 volume: 76%, then 64%
@@ -122,25 +122,25 @@ ready: zeg 'hey nova'
 wake via transcript: hey nova
 reel: taste: no notes: exit status 255
 heard (nl): Volume omlaag.
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 3933, needs 150
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 3781, needs 150
 say: Oké.
-voice: first sound after 0.25 s
+voice: first sound after 0.08 s
 watch agenda: Hermes gave no list
 wake via transcript: hey nova
 heard (nl): Volume omlaag.
-understood (5 guesses, 0 waiting) 0.9 s after the last word, sound level 3212, needs 150
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 3242, needs 150
 say: Oké.
-own voice in the microphone: 0.31
-voice: first sound after 0.24 s
-wake via transcript: hey nova
+own voice in the microphone: 0.33
+voice: first sound after 0.06 s
+wake via transcript: heynova
 heard (nl): Volume omlaag.
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 1831, needs 150
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 2027, needs 150
 say: Oké.
 own voice in the microphone: 0.00
-voice: first sound after 0.20 s
+voice: first sound after 0.08 s
 wake via transcript: hey nova
 heard (nl): Volume omlaag.
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 2180, needs 150
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 1970, needs 150
 say: De pc is vergrendeld.
 own voice in the microphone: 0.00
-voice: first sound after 0.49 s
+voice: first sound after 0.14 s
