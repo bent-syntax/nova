@@ -1,9 +1,9 @@
-151d20ae7e7338ca42c83e0a0c897a36121b96e4
+baee3c2861b23cae3b9a79d7b1cb27d803416477
 === kde : nova-0 :0
-ok  	ratel.app/addon/glass	0.034s
+ok  	ratel.app/addon/glass	0.047s
 desktop: kde [LxScreen{name: "Virtual-0", area: Area{left: 0, top: 0, right: 1600, bottom: 900}, main: true}, LxScreen{name: "Virtual-1", area: Area{left: 1600, top: 0, right: 3200, bottom: 900}, main: false}] {2: Area{left: 1600, top: 0, right: 3200, bottom: 900}, 3: Area{left: 0, top: 0, right: 1600, bottom: 900}}
-LxWin{win: Win{h: 2661443611715, title: "een", exe: "foot"}, pid: 9902, area: Area{left: 500, top: 237, right: 1100, bottom: 663}, front: false}
-LxWin{win: Win{h: 232056035259685, title: "twee", exe: "foot"}, pid: 9913, area: Area{left: 533, top: 255, right: 1133, bottom: 681}, front: true}
+LxWin{win: Win{h: 72882482130573, title: "een", exe: "foot"}, pid: 9922, area: Area{left: 500, top: 237, right: 1100, bottom: 663}, front: false}
+LxWin{win: Win{h: 248451122877612, title: "twee", exe: "foot"}, pid: 9933, area: Area{left: 533, top: 255, right: 1133, bottom: 681}, front: true}
 on 3: Area{left: 40, top: 40, right: 640, bottom: 466}
 on 2: Area{left: 1640, top: 40, right: 2240, bottom: 466}
 back: Area{left: 40, top: 40, right: 640, bottom: 466}
@@ -12,7 +12,7 @@ back: Area{left: 40, top: 40, right: 640, bottom: 466}
 in front when it is small: twee
 back in front: Area{left: 40, top: 40, right: 640, bottom: 466}
 picture: Area{left: 40, top: 40, right: 640, bottom: 466} 600 426 [32, 64, 96]
-bar: [0, 0, 0] [13, 10, 22] in her own picture, 0.61 s: [0, 0, 0]
+bar: [0, 0, 0] [13, 10, 22] in her own picture, 0.75 s: [0, 0, 0]
 reads: Ik luister
 not tested: no keyboard here
 not tested: no mouse here
@@ -46,14 +46,14 @@ Using host libthread_db library "/usr/lib/libthread_db.so.1".
 Failed to gain real time thread priority (See CAP_SYS_NICE in the capabilities(7) man page). error: Operation not permitted
 Accepting client connections on sockets: QList("nova-0")
 kwin_screencast: Failed to connect PipeWire context
-[Detaching after vfork from child process 8110]
-[Detaching after vfork from child process 10118]
+[Detaching after vfork from child process 8112]
+[Detaching after vfork from child process 10140]
 Refusing to try glamor on llvmpipe
 XWAYLAND: Disabling GLAMOR support
 EGL setup failed, disabling glamor
 Failed to initialize glamor, falling back to sw
-[Detaching after vfork from child process 10129]
-[Detaching after vfork from child process 10130]
+[Detaching after vfork from child process 10151]
+[Detaching after vfork from child process 10152]
 kwin_xwl: Failed to start Xwayland startup script "/usr/lib/plasma-setup-xwayland"
 The XKEYBOARD keymap compiler (xkbcomp) reports:
 > Warning:          Unsupported maximum keycode 709, clipping.
