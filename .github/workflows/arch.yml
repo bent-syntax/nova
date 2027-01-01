@@ -2,6 +2,7 @@ name: Arch Linux
 on:
   push:
   workflow_dispatch:
+permissions: {contents: write}
 jobs:
   arch:
     runs-on: ubuntu-latest
@@ -35,4 +36,16 @@ jobs:
         run: sudo -u tester nova-setup --no-start < /dev/null 2>&1 | tr '\r' '\n' | grep -v '%\|MB'
       - name: Try her
         timeout-minutes: 9
-        run: cd nova && sudo -u tester --preserve-env=GITHUB_WORKSPACE env HOME=/home/tester RATEL_SOURCE=$GITHUB_WORKSPACE/nova/arch/src/ratel bash arch/test.sh
+        shell: bash
+        run: |
+          set -o pipefail
+          cd nova
+          sudo -u tester --preserve-env=GITHUB_WORKSPACE env HOME=/home/tester RATEL_SOURCE=$GITHUB_WORKSPACE/nova/arch/src/ratel bash arch/test.sh 2>&1 | tee /tmp/arch.log
+      - name: The output of the test on the branch ci-log
+        if: always() && github.ref_name != 'main'
+        shell: bash
+        run: |
+          mkdir /tmp/out; cd /tmp/out; git init -q -b ci-log
+          { echo "$GITHUB_SHA"; cat /tmp/arch.log || echo 'it did not come to the test: see the steps before'; } > log.txt
+          git add log.txt; git -c user.name=ci -c user.email=ci@localhost commit -q -m "Test of $GITHUB_SHA"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" ci-log
