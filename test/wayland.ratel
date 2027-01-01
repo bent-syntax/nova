@@ -211,6 +211,21 @@ test "wayland: buttons by their text" {
     assert !pc_there(h)
 }
 
+test "wayland: the lock" {
+    if LX_DESK != "sway" { print("not tested: no lock on this one"); return }
+    let there = fn() -> bool {
+        let all = lx_procs()
+        len(filter(keys(all), fn(p: int) -> bool { all[p] == "swaylock" })) > 0
+    }
+    lx_start("swaylock", ["-c", "000000"])?
+    sleep(4.0)                                      // the answer is kept for a moment
+    let shut = there() && lx_locked()
+    lx_unlock()
+    sleep(1.0)
+    print("locked:", shut, "and then:", there())
+    assert shut && !there()
+}
+
 test "wayland: closing" {
     for t in ["een", "twee"] {
         let h = wl_find(t)

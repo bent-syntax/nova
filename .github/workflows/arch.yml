@@ -56,7 +56,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {desk: sway, packages: sway seatd swayidle}
+          - {desk: sway, packages: sway seatd swayidle swaylock}
           - {desk: kde, packages: kwin spectacle gdb}
     steps:
       - name: Packages
