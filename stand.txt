@@ -1,4 +1,4 @@
-151d20ae7e7338ca42c83e0a0c897a36121b96e4
+baee3c2861b23cae3b9a79d7b1cb27d803416477
 === stand
 idle       at most 0.00 degrees beside the asked movement
 waking     at most 0.02 degrees beside the asked movement
@@ -48,7 +48,7 @@ The stand still knows where it is: turn 0, lean 16, tilt 16 degrees.
 Not confirmed: nothing moves.
 keys: ok, a heavy arm stops at 35 degrees
 ok
-test_calibrate.py ended with 0 after 8 s
+test_calibrate.py ended with 0 after 7 s
 === test_nova
 lean 25.8 degrees:   8 % power
 lean 28.0 degrees:   5 % power
