@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.." || exit 1
 sudo apt-get install -y "linux-modules-extra-$(uname -r)" > /dev/null 2>&1
 sudo modprobe uinput; sudo modprobe vkms; sudo systemctl stop getty@tty1
 docker run -d --name arch --privileged --network host --cgroupns=private --tmpfs /run --tmpfs /tmp:exec -v /dev:/dev -v "$PWD:/w" archlinux:latest /usr/lib/systemd/systemd > /dev/null
-in_arch() { docker exec -i arch bash -c "$1"; }
+in_arch() { timeout 420 docker exec arch bash -c "$1" < /dev/null; }
 in_arch "systemctl mask --now systemd-udev-trigger systemd-networkd systemd-resolved systemd-sysctl" > /dev/null 2>&1
 in_arch "pacman -Syu --noconfirm --needed git go dbus foot zenity at-spi2-core ttf-dejavu xorg-xwayland wl-clipboard wtype grim ffmpeg mesa tesseract tesseract-data-eng tesseract-data-nld $* > /dev/null
     useradd -m tester; chmod 666 /dev/uinput; cd /w
@@ -19,8 +19,8 @@ in_arch "pacman -Syu --noconfirm --needed git go dbus foot zenity at-spi2-core t
     printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin tester --noclear %%I linux\n' > /etc/systemd/system/getty@tty1.service.d/login.conf
     systemctl daemon-reload; systemctl restart systemd-udevd systemd-logind
     udevadm trigger --subsystem-match=input --subsystem-match=drm --subsystem-match=misc --subsystem-match=graphics; udevadm settle
-    systemctl restart getty@tty1; chvt 1"
-for i in $(seq 84); do [ -e nova/ended ] && break; sleep 5; done
+    systemctl restart getty@tty1; timeout 10 chvt 1"
+for i in $(seq 66); do [ -e nova/ended ] && break; [ "$i" -lt 12 ] || [ -e nova/begun ] || { echo "FAILED: nobody logged in"; break; }; sleep 5; done
 cat nova/hands.log 2> /dev/null
-echo; echo "=== the login"; in_arch "loginctl list-sessions; loginctl seat-status seat0 | head -30; ls -l /dev/dri; journalctl -b -p warning --no-pager | tail -25"
+echo; echo "=== the login"; in_arch "loginctl list-sessions; loginctl seat-status seat0 | head -30; ls -l /dev/dri /dev/tty1 /dev/uinput; systemctl status getty@tty1 --no-pager | tail -12; journalctl -b -p warning --no-pager | tail -25"
 grep -q '^ended with 0$' nova/hands.log
