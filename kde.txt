@@ -1,9 +1,9 @@
-f6e0e9aadbf6f64d057da3e00312b0890d732917
+95fe4869e7a86ba02198d8395e242e1f0966d600
 === kde : nova-0 :0
-ok  	ratel.app/addon/glass	0.034s
+ok  	ratel.app/addon/glass	0.059s
 desktop: kde [LxScreen{name: "Virtual-0", area: Area{left: 0, top: 0, right: 1600, bottom: 900}, main: true}, LxScreen{name: "Virtual-1", area: Area{left: 1600, top: 0, right: 3200, bottom: 900}, main: false}] {2: Area{left: 1600, top: 0, right: 3200, bottom: 900}, 3: Area{left: 0, top: 0, right: 1600, bottom: 900}}
-LxWin{win: Win{h: 108792240110901, title: "een", exe: "foot"}, pid: 9798, area: Area{left: 500, top: 237, right: 1100, bottom: 663}, front: false}
-LxWin{win: Win{h: 254410053636673, title: "twee", exe: "foot"}, pid: 9809, area: Area{left: 533, top: 255, right: 1133, bottom: 681}, front: true}
+LxWin{win: Win{h: 185846624708626, title: "een", exe: "foot"}, pid: 9896, area: Area{left: 500, top: 237, right: 1100, bottom: 663}, front: false}
+LxWin{win: Win{h: 128147686738711, title: "twee", exe: "foot"}, pid: 9907, area: Area{left: 533, top: 255, right: 1133, bottom: 681}, front: true}
 on 3: Area{left: 40, top: 40, right: 640, bottom: 466}
 on 2: Area{left: 1640, top: 40, right: 2240, bottom: 466}
 back: Area{left: 40, top: 40, right: 640, bottom: 466}
@@ -12,8 +12,8 @@ back: Area{left: 40, top: 40, right: 640, bottom: 466}
 in front when it is small: twee
 back in front: Area{left: 40, top: 40, right: 640, bottom: 466}
 picture: Area{left: 40, top: 40, right: 640, bottom: 466} 600 426 [32, 64, 96]
-bar: [0, 0, 0] [13, 10, 22] in her own picture, 0.63 s: [0, 0, 0]
-reads: /’ ‘\ ‚ dj Ik luister |
+bar: [0, 0, 0] [13, 10, 22] in her own picture, 0.80 s: [0, 0, 0]
+reads: /’ ‘\ ( i Ik luister |
 not tested: no keyboard here
 not tested: no mouse here
 zenity | Naam
