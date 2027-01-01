@@ -435,7 +435,8 @@ fn lx_type(text: str, soft: bool) -> ! {
     for i, p in parts {
         if i > 0 { lx_press(["shift", "enter"])? }
         if p == "" { continue }
-        let words: [str] = if typer == "wtype" { ["-"] } else { ["type", "--clearmodifiers", "--delay", "4", "--file", "-"] }
+        let slow = regex.new(`[^\x00-\x7f]`).is(p)                                              // xdotool puts such a letter on a key first, and the program must have seen that
+        let words: [str] = if typer == "wtype" { ["-"] } else { ["type", "--clearmodifiers", "--delay", pick(slow, "25", "4"), "--file", "-"] }
         lx_feed(60.0, typer, words, bytes(p))?
     }
 }
@@ -444,12 +445,7 @@ fn lx_click(x: int, y: int) -> ! { lx_mouse(x, y, false, false)? }
 fn lx_mouse(x: int, y: int, double: bool, right: bool) -> ! {
     let times: int = if double { 2 } else { 1 }
     if env("WAYLAND_DISPLAY") != "" {
-        let all = map(lx_screens(), fn(s: LxScreen) -> Area { s.area })
-        if len(all) == 0 { fail "RuntimeError: Nova does not know where the screens are." }
-        let mut a = all[0]
-        for s in all { a = Area{left: min(a.left, s.left), top: min(a.top, s.top), right: max(a.right, s.right), bottom: max(a.bottom, s.bottom)} }
-        input.move((float(x - a.left) + 0.5) / float(a.right - a.left), (float(y - a.top) + 0.5) / float(a.bottom - a.top))?
-        sleep(0.1)
+        lx_point(x, y)?
         input.click(right, times)?
         return
     }
@@ -459,6 +455,19 @@ fn lx_mouse(x: int, y: int, double: bool, right: bool) -> ! {
         sleep(0.2)
         lx_ask("xdotool", ["mousemove", was.group(1), was.group(2)])
     }
+}
+// Puts the mouse there.
+fn lx_point(x: int, y: int) -> ! {
+    if env("WAYLAND_DISPLAY") == "" {
+        run_hidden(5.0, "xdotool", ["mousemove", str(x), str(y)])?
+        return
+    }
+    let all = map(lx_screens(), fn(s: LxScreen) -> Area { s.area })
+    if len(all) == 0 { fail "RuntimeError: Nova does not know where the screens are." }
+    let mut a = all[0]
+    for s in all { a = Area{left: min(a.left, s.left), top: min(a.top, s.top), right: max(a.right, s.right), bottom: max(a.bottom, s.bottom)} }
+    input.move((float(x - a.left) + 0.5) / float(a.right - a.left), (float(y - a.top) + 0.5) / float(a.bottom - a.top))?
+    sleep(0.1)
 }
 // The folder of a USB stick that is plugged in and opened, or "".
 fn lx_usb() -> str { lx_usb_in(lx_json("lsblk", ["-J", "-o", "TRAN,RM,MOUNTPOINT"]).at("blockdevices"), false) }
@@ -506,7 +515,10 @@ fn lx_next_tab(exe: str) -> [str] {
 }
 fn lx_scroll(direction: str, amount: int) {
     if env("WAYLAND_DISPLAY") == "" { lx_ask("xdotool", ["click", "--repeat", str(amount), str({"up": 4, "down": 5, "left": 6, "right": 7}[direction])]) }
-    else { lx_press([{"up": "pageup", "down": "pagedown", "left": "left", "right": "right"}[direction]]) catch err { print("scroll:", err) } }      // wtype has no mouse
+    else {
+        let steps: int = if direction == "up" || direction == "right" { amount } else { -amount }
+        input.scroll(steps, direction == "left" || direction == "right") catch err { print("scroll:", err) }
+    }
 }
 
 // Runs a program that gets this to read. Gives what it writes.
@@ -721,7 +733,7 @@ struct LxTouch { lock: &sync.Mutex, on: bool, since: float }
 let lx_touch = &LxTouch{lock: &sync.Mutex{}, on: false, since: 0.0}
 fn lx_idle() -> float {
     if LX_DESK == "x11" { return (parse_float(strings.trimSpace(lx_ask("xprintidle", []))) catch { 0.0 }) / 1000.0 }
-    if LX_DESK == "hyprland" || LX_DESK == "sway" {
+    if contains(["hyprland", "sway", "kde"], LX_DESK) {
         lx_touch.lock.lock()
         if !lx_touch.on {
             lx_touch.on = true
@@ -790,6 +802,7 @@ fn lx_pause(pid: int, on: bool) -> bool {
 fn lx_light(on: bool) -> bool {
     let how: str = if on { "on" } else { "off" }
     let c: [str] = if LX_DESK == "hyprland" { ["hyprctl", "dispatch", "dpms", how] } else if LX_DESK == "sway" { ["swaymsg", "output * power " + how] } else if LX_DESK == "x11" { ["xset", "dpms", "force", how] }
+        else if LX_DESK == "gnome" { ["gdbus", "call", "--session", "--dest", "org.gnome.Mutter.DisplayConfig", "--object-path", "/org/gnome/Mutter/DisplayConfig", "--method", "org.freedesktop.DBus.Properties.Set", "org.gnome.Mutter.DisplayConfig", "PowerSaveMode", "<int32 {pick(on, "0", "3")}>"] }
         else if lx_has("kscreen-doctor") { ["kscreen-doctor", "--dpms", how] } else { [] }
     if len(c) == 0 { return false }
     run_hidden(10.0, c[0], c[1..]) catch err {
@@ -815,9 +828,15 @@ fn lx_sleep(done: &task.Flag) {
     print("disconnect screens: 0")                              // Nova waits for these two lines
     print("muted mics: 0")
     let dark = lx_light(false)
+    lx_idle()                                                    // starts to count
     sleep(2.0)
     let begin = now()
-    while !done.wait(1.0) { if dark && now() > begin + 3.0 && lx_lit() { break } }
+    let mut alone = false                                       // most desktops leave the screens off when somebody touches the PC
+    while !done.wait(0.5) {
+        let quiet = lx_idle() >= 1.0
+        if dark && now() > begin + 3.0 && (lx_lit() || alone && !quiet) { break }
+        alone = alone || quiet
+    }
     if dark { lx_light(true) }
     if c.process != nil { lx_kill(c.process.pid) }
 }

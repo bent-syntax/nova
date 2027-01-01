@@ -15,30 +15,41 @@ nova-setup
 
 `makepkg` builds Ratel and Nova and installs them as a package. `nova-setup` gets the models (about 1.1 GB, each with a check of its SHA-256), listens how loud your microphone is, and starts Nova now and at every login. Then say "hey Nova, volume omlaag", or "hey Nova, leer mijn stem" (learn my voice): until she knows your voice she obeys everybody.
 
-Also install, for what you use:
-
-```
-sudo pacman -S --needed playerctl tesseract tesseract-data-eng tesseract-data-nld
-sudo pacman -S --needed wtype grim                                          # Hyprland, Sway
-sudo pacman -S --needed xdotool wmctrl xorg-xrandr xorg-xset maim           # X11
-```
+The package brings the small programs that she uses. Also install, for what you want:
 
 - **Claude Code**, signed in, for everything that is not a fixed command.
+- **KDE**: `spectacle`, for pictures of the screen.
+- **GNOME**: log out and in after installing, then run `nova-setup` again. That switches on the extension of Nova, without which she cannot see or move windows. The icon next to the clock also needs an extension for tray icons, such as AppIndicator.
+- **The phone as webcam**: `v4l2loopback-dkms` and the headers of your kernel (`linux-headers`), then run `nova-setup` again. Programs then see "Nova Camera".
+- **In calls**: choose the microphone "Nova-Microphone" in the program. Your voice and the sounds of the soundboard are both in it.
+- **The LEGO stand**: `python`, `bluez-utils` and `xdg-terminal-exec`, and `python-opencv` for its training. Its files are in `~/.local/share/nova/stand`.
 - Hyprland and Sway without a session manager do not start user services by themselves. Put this in their settings: `exec-once = systemctl --user import-environment && systemctl --user start nova` (Sway: `exec` instead of `exec-once =`).
 - Learning your voice asks your password through polkit. That needs an agent: KDE and GNOME have one, for Hyprland there is `hyprpolkitagent`.
-- Settings are in `~/.config/nova/env`: `NOVA_MIC`, `NOVA_GAIN`, `NOVA_SCREEN`. The log: `journalctl --user -fu nova`. Stop her: `systemctl --user disable --now nova`.
+- Settings are in `~/.config/nova/env`: `NOVA_MIC`, `NOVA_GAIN`, `NOVA_SCREEN`, and `NOVA_KEYS` for the layout of your keyboard (such as `be`) when `localectl` does not know it. The log: `journalctl --user -fu nova`. Stop her: `systemctl --user disable --now nova`.
 
 | | Hyprland, Sway, X11 | KDE and GNOME on Wayland |
 |---|---|---|
 | Wake word, speech, Claude, music, volume, files, commands | yes | yes |
 | Open programs and sites | yes | yes |
-| Focus, close, move and list windows | yes | no |
-| Type and press keys | yes | no |
-| Screenshot, with private text blurred | yes | no |
+| Focus, close, move and list windows | yes | yes, on GNOME with the extension |
+| Type and press keys | yes | yes, text goes by the clipboard, which then gets back what it had |
+| Click, also on buttons by their text | yes | yes |
+| Screenshot, with private text blurred and without her own bar | yes | yes |
+| The bar and the aura, the icon next to the clock | yes | yes |
+| Her sleep with the screens off, until somebody touches the PC | yes | yes |
 
-Not on Linux: clicking on buttons by their text, the icon next to the clock (her status comes as a notification), webcam and memes in calls, unlocking the PC, Orca Slicer. Speech runs on the processor with Parakeet; the small Whisper only gets the last word on a short word that is not clear. The trained voice is only protected by the rights on its file, Windows encrypts it.
+Different from Windows:
 
-She never uses `sudo`. A command that does more than show something is asked first, every time. The rules are in `linux.ratel`, and [this check](.github/workflows/arch.yml) installs the package on a clean Arch, says "hey Nova, volume omlaag" to her with a computer voice and looks whether the volume goes down. That is X11 without a real microphone: Wayland, the password prompt and Claude on Linux were never tried on a real desktop.
+- A tiled window only goes back to its screen, not to its exact place.
+- On Wayland she clicks and types with a mouse and a keyboard of her own (`uinput`). The package lets everybody who sits at the computer make those.
+- On X11 without a compositor, the bar has black corners.
+- Speech runs on the processor with Parakeet; the small Whisper only gets the last word on a short word that is not clear. She mishears a bit more often than on Windows with an NVIDIA card.
+- The trained voice is only protected by the rights on its file, Windows encrypts it.
+- No sign-in on the locked screen of Windows, of course: she opens the lock of the desktop itself (`loginctl unlock-session`), after the same proof of who asks.
+
+She never uses `sudo`. A command that does more than show something is asked first, every time. The rules are in `linux.ratel`.
+
+**What was tested, and where.** [This check](.github/workflows/arch.yml) runs after every push, on computers of GitHub without a real screen, microphone or user. It installs the package on a clean Arch, says "hey Nova, volume omlaag" to her with a computer voice and looks whether the volume goes down, and then that a locked PC refuses. It tries windows, typing, the mouse, pictures, the bar and buttons on X11, Sway, KDE and GNOME, a call and the webcam with programs that only pretend, and the stand with a pretend brick. **Never tried:** a real desktop that somebody uses, Hyprland, a real microphone or phone, a call in a real program, really opening a lock, the password question of polkit, Claude Code on Linux, Orca Slicer, and a real LEGO EV3.
 
 ## Windows
 
@@ -147,7 +158,7 @@ One program, `nova.exe`. Some parts run as a process of their own: `nova.exe cov
 
 ## Linux
 
-The same sources also build on Linux. `LINUX` and `SSH` are in `base.ratel`; a function that needs Windows starts with `if LINUX { return lx_... }`, and everything `lx_` is in `linux.ratel`. `ratel check nova.ratel` on Windows also checks that code. `arch/` holds the package for Arch, `nova-setup`, the service and `test.sh`, that GitHub runs on a clean Arch after every push.
+The same sources also build on Linux. `LINUX` and `SSH` are in `base.ratel`; a function that needs Windows starts with `if LINUX { return lx_... }`, and everything `lx_` is in `linux.ratel`. `ratel check nova.ratel` on Windows also checks that code. `arch/` holds the package for Arch, `nova-setup`, the services and the extension for GNOME, and what GitHub runs after every push: `test.sh` (the package on X11), `wayland.sh` (Sway, KDE and GNOME without a screen) and `live.sh` (KDE and GNOME in a real login, with a mouse and a keyboard).
 
 ## The stand under her face
 

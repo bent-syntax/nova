@@ -1247,7 +1247,12 @@ let mut ui_keys = fn(text: str) -> str! {
 
 let mut ui_scroll = fn(direction: str, amount: int) -> str! {
     if !contains(["up", "down", "left", "right"], direction) { fail "ValueError: Scroll up, down, left or right." }
-    if LINUX { lx_scroll(direction, amount); return "scrolled {direction}" }
+    if LINUX {
+        let a = lx_window(ui_active()?.h).area
+        lx_point(pc_half(a.left + a.right), pc_half(a.top + a.bottom))?
+        lx_scroll(direction, max(1, min(amount, 50)))
+        return "scrolled {direction}"
+    }
     let h = ui_active()?.h
     let r = ui_rect(h)
     ui_hit(h, h, pc_half(r.left + r.right), pc_half(r.top + r.bottom), nil, false)?

@@ -25,13 +25,13 @@ sway)
 kde)
     export XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES='kwin_scripting.debug=true;js.debug=true;kwin_core.warning=false'
     how=(--virtual --width 1600 --height 900 --output-count 2)
-    [ -z "$live" ] || { how=(--drm); export KWIN_DRM_DEVICES=/dev/dri/$(basename /sys/devices/*/vkms/drm/card?); }
-    for draw in '' Q; do
-        [ -z "$draw" ] || export KWIN_COMPOSE=$draw
-        see=(); [ -n "$live" ] || see=(gdb -batch -ex 'handle all nostop noprint pass' -ex 'handle SIGSEGV SIGABRT stop print' -ex run -ex bt --args)      # says where KWin falls over
-        env -u XDG_CURRENT_DESKTOP -u KDE_FULL_SESSION "${see[@]}" kwin_wayland "${how[@]}" --xwayland --no-lockscreen --socket nova-0 "$shots/env.sh" >> fake/desk.log 2>&1 &
-        there && break
-        echo "KWin does not start${draw:+ with KWIN_COMPOSE=$draw}"
+    see=(gdb -batch -ex 'handle all nostop noprint pass' -ex 'handle SIGSEGV SIGABRT stop print' -ex run -ex bt --args)      # says where KWin falls over
+    [ -z "$live" ] || { how=(--drm); see=(); unset LIBGL_ALWAYS_SOFTWARE; export QT_LOGGING_RULES='kwin_*.debug=true'; }
+    for with in DRAW=any KWIN_DRM_DEVICES=/dev/dri/$(basename /sys/devices/*/vkms/drm/card?) KWIN_COMPOSE=Q KWIN_DRM_NO_AMS=1 LIBGL_ALWAYS_SOFTWARE=1; do      # a made-up card does not like every way
+        rm -f fake/env
+        env -u XDG_CURRENT_DESKTOP -u KDE_FULL_SESSION "$with" "${see[@]}" kwin_wayland "${how[@]}" --xwayland --no-lockscreen --socket nova-0 "$shots/env.sh" >> fake/desk.log 2>&1 &
+        there && sleep 1 && ! gdbus call --session --timeout 5 --dest org.kde.KWin --object-path /KWin --method org.kde.KWin.supportInformation | grep -q Placeholder && break
+        echo "KWin: no screen with $with"; kill $! 2> /dev/null; sleep 2
     done
     ;;
 gnome)

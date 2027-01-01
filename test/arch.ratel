@@ -145,7 +145,9 @@ test "arch: the bar and the aura" {
     assert equal(at(clear, 800, 20), at(hers, 800, 20)) && equal(at(clear, 2, 450), at(hers, 2, 450))       // without the bar, and then it is back
     sleep(0.5)
     assert !equal(at(clear, 800, 20), at(shot()?, 800, 20))
-    let read = redact_words(with.cut(600, 0, 400, 70).size(1600, 0))?
+    let m = pc_monitors()[3]
+    print("screen:", m)
+    let read = redact_words(with.cut(pc_half(m.left + m.right) - 25, 25, 78, 24).size(780, 0))?
     print("reads:", read)
     io.writeString(to, "\{\}\n")?
     sleep(2.0)

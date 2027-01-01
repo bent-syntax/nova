@@ -1,10 +1,12 @@
 // Nova's hands on a Wayland desktop: Sway, KDE or GNOME, with two screens that nobody sees. Only for arch/wayland.sh.
 use "../nova.ratel"
 use "camera"
+use "input"
 use "io"
 use "os"
 use "os/exec"
 use "strings"
+use "task"
 
 let WL_KEYS = env("NOVA_NO_INPUT") == ""            // does this desktop read the mouse and keyboard of the addon input here?
 
@@ -123,7 +125,7 @@ test "wayland: her bar, and not in her own pictures" {
     assert !equal(wl_at(clear, middle, 20), wl_at(with, middle, 20)) && wl_like(wl_at(clear, middle, 20), wl_at(hers, middle, 20))
     to.close()?
     c.wait()?
-    let read = redact_words(with.cut(middle - 200, 0, 400, 70).size(1600, 0))?
+    let read = redact_words(with.cut(middle - 25, 25, 78, 24).size(780, 0))?
     print("reads:", read)
     assert strings.contains(read, "luister")
 }
@@ -158,10 +160,39 @@ test "wayland: the mouse" {
         print("mouse:", wl_read("muis.txt"))
         assert strings.hasPrefix(strings.join(strings.fields(wl_read("muis.txt")), " "), pick(right, "27 91 77 34", "27 91 77 32"))
     }
+    let h = wl_foot("wiel", "#206040", "stty raw -echo; printf '\\033[?1000h'; head -c 6 | od -An -tu1 > " + wl_file("wiel.txt"))?
+    assert lx_focus(h)
+    sleep(0.5)
+    print(ui_scroll("up", 1)?)
+    sleep(1.0)
+    print("wheel:", wl_read("wiel.txt"))
+    assert strings.hasPrefix(strings.join(strings.fields(wl_read("wiel.txt")), " "), "27 91 77 96")
     let idle = away_idle()
     sleep(3.0)
     print("idle:", idle, away_idle())
     assert away_idle() >= 2.0
+}
+
+test "wayland: her sleep, until somebody touches the PC" {
+    if !WL_KEYS { print("not tested: nobody can touch this one"); return }
+    assert lx_light(false) && lx_light(true)
+    let done = task.newFlag()
+    let awake = task.newFlag()
+    task.start(fn() {
+        lx_sleep(done)
+        awake.set()
+    })
+    sleep(8.0)
+    let slept = !awake.isSet()
+    print("asleep:", slept, "screens on:", lx_lit())
+    assert LX_DESK != "sway" || !lx_lit()
+    input.press(["shift"], lx_layout())?
+    let woke = awake.wait(3.0)
+    done.set()
+    awake.wait(3.0)
+    sleep(1.0)
+    print("awake:", woke, pc_monitors())
+    assert slept && woke && has(pc_monitors(), 3) && (LX_DESK != "sway" || lx_lit())
 }
 
 test "wayland: buttons by their text" {
