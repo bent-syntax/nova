@@ -49,7 +49,7 @@ Different from Windows:
 
 She never uses `sudo`. A command that does more than show something is asked first, every time. The rules are in `linux.ratel`.
 
-**What was tested, and where.** [This check](.github/workflows/arch.yml) runs after every push, on computers of GitHub without a real screen, microphone or user. It installs the package on a clean Arch, says "hey Nova, volume omlaag" to her with a computer voice and looks whether the volume goes down, and then that a locked PC refuses. It tries windows, typing, the mouse, pictures, the bar and buttons on X11, Sway, KDE and GNOME, a call and the webcam with programs that only pretend, and the stand with a pretend brick. **Never tried:** a real desktop that somebody uses, Hyprland, a real microphone or phone, a call in a real program, really opening a lock, the password question of polkit, Claude Code on Linux, Orca Slicer, and a real LEGO EV3.
+**What was tested, and where.** [This check](.github/workflows/arch.yml) runs after every push, on computers of GitHub without a real screen, microphone or user. It installs the package on a clean Arch, says "hey Nova, volume omlaag" to her with a computer voice and looks whether the volume goes down, and then that a locked PC refuses. It tries windows, typing, the mouse, pictures, the bar and buttons on X11, Sway, KDE and GNOME, a call and the webcam with programs that only pretend, and the stand with a pretend brick. **Never tried:** a real desktop that somebody uses, Hyprland, a real microphone or phone, a call in a real program, opening another lock than swaylock, the password question of polkit, Claude Code on Linux, Orca Slicer, and a real LEGO EV3.
 
 ## Windows
 
