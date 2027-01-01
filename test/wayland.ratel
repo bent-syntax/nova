@@ -59,8 +59,9 @@ test "wayland: a window to another screen and back" {
     } else {                                        // one screen in a live login
         lx_put(a, lx_box(mons[3].left + 90, mons[3].top + 80, 500, 300))
         sleep(0.5)
-        print("moved:", lx_window(a).area)
-        assert lx_window(a).area == lx_box(mons[3].left + 90, mons[3].top + 80, 500, 300)
+        let r = lx_window(a).area
+        print("moved:", r)
+        assert r.left == mons[3].left + 90 && r.top == mons[3].top + 80 && abs(r.right - r.left - 500) < 20 && abs(r.bottom - r.top - 300) < 20      // a terminal has whole letters
     }
     pc_place([before])
     sleep(0.5)

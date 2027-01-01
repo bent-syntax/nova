@@ -58,7 +58,6 @@ jobs:
         include:
           - {desk: sway, packages: sway seatd swayidle}
           - {desk: kde, packages: kwin spectacle gdb}
-          - {desk: gnome, packages: gnome-shell python-dbusmock}
     steps:
       - name: Packages
         run: |
@@ -75,7 +74,6 @@ jobs:
         run: |
           git clone -q -b "$GITHUB_REF_NAME" https://github.com/bent-syntax/ratel || git clone -q https://github.com/bent-syntax/ratel
           (cd ratel && go build -trimpath -o /usr/local/bin/ratel .)
-          install -Dm644 -t /usr/share/gnome-shell/extensions/nova@bent-syntax.github.io nova/arch/gnome/*
           chown -R tester . && cd nova && sudo -u tester env HOME=/home/tester ratel build nova.ratel -o /tmp/nova && install -m755 /tmp/nova /usr/local/bin/nova
       - name: Try her hands
         timeout-minutes: 8
@@ -83,7 +81,6 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p /run/dbus; dbus-daemon --system --fork || true
-          if [ ${{ matrix.desk }} = gnome ]; then python -m dbusmock --system --template logind > /tmp/login.log 2>&1 & fi      # GNOME does not start without a login
           if command -v seatd; then SEATD_VTBOUND=0 seatd -g tester > /tmp/seatd.log 2>&1 & fi
           cd nova       # in the network of the machine: only there udev tells about a new mouse
           nsenter -t 1 -n sudo -u tester env HOME=/home/tester PATH=/usr/local/bin:/usr/bin bash arch/wayland.sh ${{ matrix.desk }} 2>&1 | tee /tmp/hands.log

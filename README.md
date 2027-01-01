@@ -43,7 +43,7 @@ Different from Windows:
 - A tiled window only goes back to its screen, not to its exact place.
 - On Wayland she clicks and types with a mouse and a keyboard of her own (`uinput`). The package lets everybody who sits at the computer make those.
 - On X11 without a compositor, the bar has black corners.
-- Speech runs on the processor with Parakeet; the small Whisper only gets the last word on a short word that is not clear. She mishears a bit more often than on Windows with an NVIDIA card.
+- Speech runs on the processor with Parakeet; the small Whisper only gets the last word on a short word that is not clear. In the check below she now and then misheard "volume omlaag" in a computer voice.
 - The trained voice is only protected by the rights on its file, Windows encrypts it.
 - No sign-in on the locked screen of Windows, of course: she opens the lock of the desktop itself (`loginctl unlock-session`), after the same proof of who asks.
 
@@ -158,7 +158,7 @@ One program, `nova.exe`. Some parts run as a process of their own: `nova.exe cov
 
 ## Linux
 
-The same sources also build on Linux. `LINUX` and `SSH` are in `base.ratel`; a function that needs Windows starts with `if LINUX { return lx_... }`, and everything `lx_` is in `linux.ratel`. `ratel check nova.ratel` on Windows also checks that code. `arch/` holds the package for Arch, `nova-setup`, the services and the extension for GNOME, and what GitHub runs after every push: `test.sh` (the package on X11), `wayland.sh` (Sway, KDE and GNOME without a screen) and `live.sh` (KDE and GNOME in a real login, with a mouse and a keyboard).
+The same sources also build on Linux. `LINUX` and `SSH` are in `base.ratel`; a function that needs Windows starts with `if LINUX { return lx_... }`, and everything `lx_` is in `linux.ratel`. `ratel check nova.ratel` on Windows also checks that code. `arch/` holds the package for Arch, `nova-setup`, the services and the extension for GNOME, and what GitHub runs after every push: `test.sh` (the package on X11), `wayland.sh` (Sway and KDE without a screen) and `live.sh` (KDE and GNOME in a real login, with a mouse and a keyboard).
 
 ## The stand under her face
 

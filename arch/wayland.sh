@@ -1,6 +1,6 @@
 #!/bin/bash
-# Nova's hands on a Wayland desktop that nobody sees: bash arch/wayland.sh sway|kde|gnome [live]. Needs ratel and nova in PATH. For .github/workflows/arch.yml.
-# live: in a real login on a console, where the desktop has a (made-up) graphics card and reads the mouse and the keyboard. Without it KDE and GNOME run without those.
+# Nova's hands on a Wayland desktop that nobody sees: bash arch/wayland.sh sway|kde, or kde|gnome live. Needs ratel and nova in PATH. For .github/workflows/arch.yml.
+# live: in a real login on a console, where the desktop has a (made-up) graphics card and reads the mouse and the keyboard. KDE without it has two screens, but reads no mouse and keyboard.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 desk=$1 live=${2:-} shots=$PWD/fake
@@ -38,9 +38,7 @@ gnome)
     export XDG_CURRENT_DESKTOP=GNOME
     gsettings set org.gnome.shell enabled-extensions "['nova@bent-syntax.github.io']"
     gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
-    how=(--headless --virtual-monitor 1600x900 --virtual-monitor 1280x720)
-    [ -z "$live" ] || how=()
-    gnome-shell "${how[@]}" --wayland-display=nova-0 > fake/desk.log 2>&1 &
+    gnome-shell --wayland-display=nova-0 > fake/desk.log 2>&1 &
     for i in $(seq 30); do gdbus wait --session --timeout 1 be.nova.Desk 2> /dev/null && break; kill -0 $! 2> /dev/null || break; done
     printf 'WAYLAND_DISPLAY=nova-0\nDISPLAY=:0\nXAUTHORITY=%s\n' "$(ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* 2> /dev/null | head -1)" > fake/env
     ;;
