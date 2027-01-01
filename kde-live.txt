@@ -1,4 +1,4 @@
-151d20ae7e7338ca42c83e0a0c897a36121b96e4
+baee3c2861b23cae3b9a79d7b1cb27d803416477
 KWin: no screen with TRY=1
 KWin: no screen with TRY=2
 KWin: no screen with TRY=3
@@ -72,26 +72,26 @@ kwin_core: We are going to quit KWin now as it is broken
 
 === the login
 warning: dbus-1.16.6-1 is up to date -- skipping
-/usr/local/bin/nova for linux, 15.45 s
+/usr/local/bin/nova for linux, 11.76 s
 Initializing machine ID from random generator.
 prepared
 running
 No jobs running.
 SESSION  UID USER   SEAT  LEADER CLASS   TTY  IDLE SINCE
-     c1 1000 tester seat0 3868   user    tty1 no   -
-     c2 1000 tester -     3879   manager -    no   -
+     c1 1000 tester seat0 3840   user    tty1 no   -
+     c2 1000 tester -     3851   manager -    no   -
 
 2 sessions listed.
 tty1
-crw------- 1 root tty   4,   1 Jan  1 09:09 /dev/tty1
-crw-rw-rw- 1 root root 10, 223 Jan  1 09:09 /dev/uinput
+crw------- 1 root tty   4,   1 Jan  1 10:12 /dev/tty1
+crw-rw-rw- 1 root root 10, 223 Jan  1 10:12 /dev/uinput
 
 /dev/dri:
 total 0
-crw-rw----+ 1 root  44 226,   0 Jan  1 09:09 card0
-crw-rw----+ 1 root  44 226,   1 Jan  1 09:09 card1
-crw-rw----+ 1 root  44 226,   2 Jan  1 09:09 card2
-crw-rw----  1 root kvm 226, 128 Jan  1 09:09 renderD128
+crw-rw----+ 1 root  44 226,   0 Jan  1 10:12 card0
+crw-rw----+ 1 root  44 226,   1 Jan  1 10:12 card1
+crw-rw----+ 1 root  44 226,   2 Jan  1 10:12 card2
+crw-rw----  1 root kvm 226, 128 Jan  1 10:12 renderD128
 seat0
 Sessions: *c1
  Devices: n/a
@@ -122,37 +122,37 @@ Sessions: *c1
        Docs: man:agetty(8)
              man:systemd-getty-generator(8)
              https://0pointer.de/blog/projects/serial-console.html
-   Main PID: 3868 (login)
+   Main PID: 3840 (login)
       Tasks: 0 (limit: 2615)
-     Memory: 1M (peak: 2.1M)
-        CPU: 105ms
+     Memory: 1M (peak: 1.7M)
+        CPU: 18ms
      CGroup: /system.slice/system-getty.slice/getty@tty1.service
-             ‣ 3868 "login -- tester"
+             ‣ 3840 "login -- tester"
 
-Jan 01 09:09:07 runnervmtxfie systemd[1]: Started Getty on tty1.
-Jan 01 09:09:07 runnervmtxfie login[3868]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
-Jan 01 09:09:06 runnervmtxfie systemd-fstab-generator[1829]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 09:09:06 runnervmtxfie kernel: workqueue: drm_fb_helper_damage_work hogged CPU for >10000us 7 times, consider switching to WQ_UNBOUND
-Jan 01 09:09:06 runnervmtxfie systemd-fstab-generator[2060]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 09:09:06 runnervmtxfie kernel: workqueue: drm_fb_helper_damage_work hogged CPU for >10000us 11 times, consider switching to WQ_UNBOUND
-Jan 01 09:09:07 runnervmtxfie dbus-broker-launch[3838]: Activation request for 'org.freedesktop.home1' failed: The systemd unit 'dbus-org.freedesktop.home1.service' could not be found.
-Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: pw.resource: can't create node: No such file or directory
-Jan 01 09:09:47 runnervmtxfie kernel: workqueue: drm_fb_helper_damage_work hogged CPU for >10000us 19 times, consider switching to WQ_UNBOUND
+Jan 01 10:12:10 runnervmtxfie systemd[1]: Started Getty on tty1.
+Jan 01 10:12:10 runnervmtxfie login[3840]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
+Jan 01 10:12:09 runnervmtxfie systemd-fstab-generator[1673]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 10:12:09 runnervmtxfie systemd-fstab-generator[1900]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 10:12:09 runnervmtxfie systemd-fstab-generator[1970]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 10:12:09 runnervmtxfie systemd-fstab-generator[2049]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 10:12:09 runnervmtxfie systemd-fstab-generator[2354]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 10:12:10 runnervmtxfie dbus-broker-launch[3809]: Activation request for 'org.freedesktop.home1' failed: The systemd unit 'dbus-org.freedesktop.home1.service' could not be found.
+Jan 01 10:12:13 runnervmtxfie pipewire[3904]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 10:12:13 runnervmtxfie pipewire[3904]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 10:12:13 runnervmtxfie pipewire[3904]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 10:12:13 runnervmtxfie pipewire[3904]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 10:12:13 runnervmtxfie pipewire[3904]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 10:12:13 runnervmtxfie pipewire[3904]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 10:12:13 runnervmtxfie wireplumber[3907]: pw.resource: can't create node: No such file or directory
