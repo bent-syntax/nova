@@ -1,4 +1,4 @@
-528b09931fab0b7bbdcc9d5e9c003f62f7919362
+151d20ae7e7338ca42c83e0a0c897a36121b96e4
 KWin: no screen with TRY=1
 KWin: no screen with TRY=2
 KWin: no screen with TRY=3
@@ -72,26 +72,26 @@ kwin_core: We are going to quit KWin now as it is broken
 
 === the login
 warning: dbus-1.16.6-1 is up to date -- skipping
-/usr/local/bin/nova for linux, 13.54 s
+/usr/local/bin/nova for linux, 15.45 s
 Initializing machine ID from random generator.
 prepared
 running
 No jobs running.
 SESSION  UID USER   SEAT  LEADER CLASS   TTY  IDLE SINCE
-     c1 1000 tester seat0 3839   user    tty1 no   -
-     c2 1000 tester -     3850   manager -    no   -
+     c1 1000 tester seat0 3868   user    tty1 no   -
+     c2 1000 tester -     3879   manager -    no   -
 
 2 sessions listed.
 tty1
-crw------- 1 root tty   4,   1 Jan  1 09:00 /dev/tty1
-crw-rw-rw- 1 root root 10, 223 Jan  1 08:59 /dev/uinput
+crw------- 1 root tty   4,   1 Jan  1 09:09 /dev/tty1
+crw-rw-rw- 1 root root 10, 223 Jan  1 09:09 /dev/uinput
 
 /dev/dri:
 total 0
-crw-rw----+ 1 root  44 226,   0 Jan  1 08:59 card0
-crw-rw----+ 1 root  44 226,   1 Jan  1 08:59 card1
-crw-rw----+ 1 root  44 226,   2 Jan  1 08:59 card2
-crw-rw----  1 root kvm 226, 128 Jan  1 08:59 renderD128
+crw-rw----+ 1 root  44 226,   0 Jan  1 09:09 card0
+crw-rw----+ 1 root  44 226,   1 Jan  1 09:09 card1
+crw-rw----+ 1 root  44 226,   2 Jan  1 09:09 card2
+crw-rw----  1 root kvm 226, 128 Jan  1 09:09 renderD128
 seat0
 Sessions: *c1
  Devices: n/a
@@ -122,37 +122,37 @@ Sessions: *c1
        Docs: man:agetty(8)
              man:systemd-getty-generator(8)
              https://0pointer.de/blog/projects/serial-console.html
-   Main PID: 3839 (login)
-      Tasks: 0 (limit: 2614)
+   Main PID: 3868 (login)
+      Tasks: 0 (limit: 2615)
      Memory: 1M (peak: 2.1M)
-        CPU: 15ms
+        CPU: 105ms
      CGroup: /system.slice/system-getty.slice/getty@tty1.service
-             ‣ 3839 "login -- tester"
+             ‣ 3868 "login -- tester"
 
-Jan 01 08:59:25 runnervmtxfie systemd[1]: Started Getty on tty1.
-Jan 01 08:59:25 runnervmtxfie login[3839]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
-Jan 01 08:59:23 runnervmtxfie systemd-fstab-generator[1922]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 08:59:23 runnervmtxfie systemd-fstab-generator[2101]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 08:59:23 runnervmtxfie systemd-fstab-generator[2173]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 08:59:23 runnervmtxfie systemd-fstab-generator[2255]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 08:59:23 runnervmtxfie systemd-fstab-generator[2550]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 08:59:25 runnervmtxfie dbus-broker-launch[3819]: Activation request for 'org.freedesktop.home1' failed: The systemd unit 'dbus-org.freedesktop.home1.service' could not be found.
-Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: pw.resource: can't create node: No such file or directory
+Jan 01 09:09:07 runnervmtxfie systemd[1]: Started Getty on tty1.
+Jan 01 09:09:07 runnervmtxfie login[3868]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
+Jan 01 09:09:06 runnervmtxfie systemd-fstab-generator[1829]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 09:09:06 runnervmtxfie kernel: workqueue: drm_fb_helper_damage_work hogged CPU for >10000us 7 times, consider switching to WQ_UNBOUND
+Jan 01 09:09:06 runnervmtxfie systemd-fstab-generator[2060]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 09:09:06 runnervmtxfie kernel: workqueue: drm_fb_helper_damage_work hogged CPU for >10000us 11 times, consider switching to WQ_UNBOUND
+Jan 01 09:09:07 runnervmtxfie dbus-broker-launch[3838]: Activation request for 'org.freedesktop.home1' failed: The systemd unit 'dbus-org.freedesktop.home1.service' could not be found.
+Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 09:09:11 runnervmtxfie pipewire[3932]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 09:09:11 runnervmtxfie wireplumber[3933]: pw.resource: can't create node: No such file or directory
+Jan 01 09:09:47 runnervmtxfie kernel: workqueue: drm_fb_helper_damage_work hogged CPU for >10000us 19 times, consider switching to WQ_UNBOUND
