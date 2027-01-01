@@ -1,4 +1,4 @@
-528b09931fab0b7bbdcc9d5e9c003f62f7919362
+151d20ae7e7338ca42c83e0a0c897a36121b96e4
 === stand
 idle       at most 0.00 degrees beside the asked movement
 waking     at most 0.02 degrees beside the asked movement
@@ -22,7 +22,7 @@ offline    at most 0.01 degrees beside the asked movement
 highest speeds: turn 38, lean 30, tilt 31
 head between -9.1 and 30.3
 ok
-stand.py test ended with 0 after 3 s
+stand.py test ended with 0 after 4 s
 === test_calibrate
 Battery 7.9 volt.
 Set the arm upright, the screen level and facing forward. KEEP HOLDING IT.
