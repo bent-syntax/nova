@@ -23,9 +23,9 @@ sway)
     there
     ;;
 kde)
-    export XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES='kwin_scripting.debug=true;js.debug=true;kwin_core.debug=true'
+    export XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES='kwin_scripting.debug=true;js.debug=true;kwin_core.warning=false'
     how=(--virtual --width 1600 --height 900 --output-count 2)
-    [ -z "$live" ] || { how=(--drm); export KWIN_DRM_DEVICES=$(ls /dev/dri/by-path/*vkms*card 2> /dev/null | head -1); [ -n "$KWIN_DRM_DEVICES" ] || KWIN_DRM_DEVICES=$(ls /dev/dri/card* | tail -1); }
+    [ -z "$live" ] || { how=(--drm); export KWIN_DRM_DEVICES=/dev/dri/$(basename /sys/devices/*/vkms/drm/card?); }
     for draw in '' Q; do
         [ -z "$draw" ] || export KWIN_COMPOSE=$draw
         see=(); [ -n "$live" ] || see=(gdb -batch -ex 'handle all nostop noprint pass' -ex 'handle SIGSEGV SIGABRT stop print' -ex run -ex bt --args)      # says where KWin falls over

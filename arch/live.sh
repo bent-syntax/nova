@@ -20,7 +20,8 @@ END
     printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin tester --noclear %%I linux\n' > $at/getty@tty1.service.d/login.conf
     printf '[Unit]\nAfter=systemd-udevd.service\nBefore=systemd-logind.service getty@tty1.service\n[Service]\nType=oneshot\nExecStart=/usr/bin/udevadm trigger --settle --subsystem-match=input --subsystem-match=drm --subsystem-match=misc --subsystem-match=graphics\nExecStart=/usr/bin/chmod 666 /dev/uinput\nTimeoutStartSec=20\n' > $at/devices.service
     ln -sf $at/devices.service $at/multi-user.target.wants/
-    for u in systemd-firstboot systemd-homed-firstboot systemd-udev-trigger systemd-networkd systemd-networkd-wait-online systemd-resolved systemd-sysctl systemd-timesyncd; do ln -sf /dev/null $at/$u.service; done
+    ln -sf /usr/lib/systemd/system/getty@.service $at/multi-user.target.wants/getty@tty1.service
+    for u in console-getty systemd-firstboot systemd-homed-firstboot systemd-udev-trigger systemd-networkd systemd-networkd-wait-online systemd-resolved systemd-sysctl systemd-timesyncd; do ln -sf /dev/null $at/$u.service; done
     systemd-machine-id-setup; ln -sf multi-user.target /usr/lib/systemd/system/default.target
     echo prepared; touch /w/nova/prepared
     exec /usr/lib/systemd/systemd
