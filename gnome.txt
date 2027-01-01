@@ -1,90 +1,58 @@
-ba9aeff20bd66a7dba388b36b29dca5153ce3dab
+c7613ac7a3f04cc63f8609b9de074cf1c04e5467
 === gnome : nova-0 :0
---- FAIL: TestFont (0.06s)
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: b has ink 0, rows 11 wide 11 pitch 7 buffer 1fb03660 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: d has ink 0, rows 11 wide 11 pitch 8 buffer 1fb03660 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: f has ink 0, rows 11 wide 11 pitch 5 buffer 1fb03620 kind 2 left 5 top 5
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: g has ink 0, rows 10 wide 10 pitch 8 buffer 1fb03800 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: h has ink 0, rows 11 wide 11 pitch 7 buffer 1fb03660 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: i has ink 0, rows 10 wide 10 pitch 2 buffer 1fb03860 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: j has ink 0, rows 13 wide 13 pitch 4 buffer 1fb03620 kind 2 left 4 top 4
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: k has ink 0, rows 11 wide 11 pitch 7 buffer 1fb03660 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: l has ink 0, rows 11 wide 11 pitch 2 buffer 1fb03860 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: p has ink 0, rows 10 wide 10 pitch 7 buffer 1fb038f0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: q has ink 0, rows 10 wide 10 pitch 8 buffer 1fb03660 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: r has ink 0, rows 7 wide 7 pitch 5 buffer 1fb03880 kind 2 left 5 top 5
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: t has ink 0, rows 9 wide 9 pitch 5 buffer 1fb038b0 kind 2 left 5 top 5
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: y has ink 0, rows 10 wide 10 pitch 8 buffer 1fb03660 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: B has ink 0, rows 9 wide 9 pitch 7 buffer 1fb038f0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: E has ink 0, rows 9 wide 9 pitch 7 buffer 1fb036c0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: F has ink 0, rows 9 wide 9 pitch 6 buffer 1fb038b0 kind 2 left 6 top 6
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: H has ink 0, rows 9 wide 9 pitch 8 buffer 1fb036c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: I has ink 0, rows 9 wide 9 pitch 2 buffer 1fb03860 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: J has ink 0, rows 12 wide 12 pitch 4 buffer 1fb03620 kind 2 left 4 top 4
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: K has ink 0, rows 9 wide 9 pitch 8 buffer 1fb036c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: L has ink 0, rows 9 wide 9 pitch 7 buffer 1fb036c0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: N has ink 0, rows 9 wide 9 pitch 8 buffer 1fb036c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: P has ink 0, rows 9 wide 9 pitch 7 buffer 1fb038f0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: Q has ink 0, rows 11 wide 11 pitch 10 buffer 1fb03710 kind 2 left 10 top 10
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: R has ink 0, rows 9 wide 9 pitch 8 buffer 1fb036c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: S has ink 0, rows 9 wide 9 pitch 8 buffer 1fb036c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: U has ink 0, rows 9 wide 9 pitch 8 buffer 1fb038f0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 0 has ink 0, rows 9 wide 9 pitch 8 buffer 1fb036c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 1 has ink 0, rows 9 wide 9 pitch 7 buffer 1fb038f0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 2 has ink 0, rows 9 wide 9 pitch 7 buffer 1fb036c0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 3 has ink 0, rows 9 wide 9 pitch 8 buffer 1fb036c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 4 has ink 0, rows 9 wide 9 pitch 8 buffer 1fb036c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 5 has ink 0, rows 9 wide 9 pitch 7 buffer 1fb036c0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 6 has ink 0, rows 9 wide 9 pitch 8 buffer 1fb036c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 7 has ink 0, rows 9 wide 9 pitch 7 buffer 1fb036c0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 8 has ink 0, rows 9 wide 9 pitch 8 buffer 1fb038f0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 9 has ink 0, rows 9 wide 9 pitch 8 buffer 1fb036c0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: é has ink 0, rows 10 wide 10 pitch 8 buffer 1fb03660 kind 2 left 8 top 8
+ok  	ratel.app/addon/glass	0.042s
 desktop: gnome [LxScreen{name: "Meta-0", area: Area{left: 0, top: 0, right: 1600, bottom: 900}, main: true}, LxScreen{name: "Meta-1", area: Area{left: 1600, top: 0, right: 2880, bottom: 720}, main: false}] {2: Area{left: 1600, top: 0, right: 2880, bottom: 720}, 3: Area{left: 0, top: 0, right: 1600, bottom: 900}}
-LxWin{win: Win{h: 1990622852, title: "een", exe: "foot"}, pid: 10330, area: Area{left: 500, top: 271, right: 1100, bottom: 661}, front: false}
-LxWin{win: Win{h: 1990622853, title: "twee", exe: "foot"}, pid: 10355, area: Area{left: 550, top: 321, right: 1150, bottom: 711}, front: false}
+LxWin{win: Win{h: 1077416034, title: "een", exe: "foot"}, pid: 10507, area: Area{left: 500, top: 271, right: 1100, bottom: 661}, front: false}
+LxWin{win: Win{h: 1077416035, title: "twee", exe: "foot"}, pid: 10530, area: Area{left: 550, top: 321, right: 1150, bottom: 711}, front: false}
 on 3: Area{left: 40, top: 40, right: 640, bottom: 430}
 on 2: Area{left: 1640, top: 40, right: 2240, bottom: 430}
 back: Area{left: 40, top: 40, right: 640, bottom: 430}
 large: Area{left: 0, top: 32, right: 1600, bottom: 900}
 back: Area{left: 40, top: 40, right: 640, bottom: 430}
 in front when it is small: twee
-picture: Area{left: 40, top: 40, right: 640, bottom: 430} 600 390 [2, 60, 136]
-bar: [34, 34, 38] [34, 34, 38] in her own picture, 0.24 s: [34, 34, 38]
+back in front: Area{left: 40, top: 40, right: 640, bottom: 430}
+picture: Area{left: 40, top: 40, right: 640, bottom: 430} 600 390 [32, 64, 96]
+bar: [0, 0, 0] [0, 0, 0] in her own picture, 0.15 s: [0, 0, 0]
 not tested: no keyboard here
 not tested: no mouse here
 overlay: read unix @->@/tmp/.X11-unix/X0: i/o timeout
+zenity | Naam
+1 text "Naam"
+2 edit "Voornaam"
+3 text "Wie ben je"
+4 button "Weg"
+5 button "Bewaren"
+(the page itself cannot be read yet: wait, or take a screenshot)
+clicked button "Bewaren"
 ok     wayland: the list of windows, and which one is in front
 ok     wayland: a window to another screen and back
 ok     wayland: large, small and back
-FAILED wayland: a picture: assert abs(p.W - (r.right - r.left)) < 3 && wl_like(wl_at(p, p.W / 2, p.H / 2), [0x20, 0x40, 0x60]) failed
-  wayland.ratel:98 in the test
+ok     wayland: a picture
 FAILED wayland: her bar, and not in her own pictures: assert !equal(wl_at(clear, middle, 20), wl_at(with, middle, 20)) && wl_like(wl_at(clear, middle, 20), wl_at(hers, middle, 20)) failed
-  wayland.ratel:120 in the test
-FAILED wayland: the clipboard: exit status 1
+  wayland.ratel:123 in the test
+ok     wayland: the clipboard
 ok     wayland: typing
 ok     wayland: the mouse
-FAILED wayland: buttons by their text: assert h != 0 failed: left = 0, right = 0
-  wayland.ratel:167 in the test
+ok     wayland: buttons by their text
 ok     wayland: closing
-6 of 10 tests passed, none checked for memory leaks
+9 of 10 tests passed, none checked for memory leaks
 ended with 1
 
 === the desktop itself
-libmutter-Message: 00:24:51.586: Using public X11 display :0, (using unix:/tmp/.X11-unix/X1 for managed services)
-libmutter-Message: 00:24:51.586: Using Wayland display name 'nova-0'
+libmutter-Message: 00:33:03.876: Using public X11 display :0, (using unix:/tmp/.X11-unix/X1 for managed services)
+libmutter-Message: 00:33:03.876: Using Wayland display name 'nova-0'
 
-(gnome-shell:8218): libmutter-WARNING **: 00:24:51.663: Failed to connect to colord daemon: Error calling StartServiceByName for org.freedesktop.ColorManager: Failed to execute program org.freedesktop.ColorManager: Permission denied
+(gnome-shell:8417): libmutter-WARNING **: 00:33:03.916: Failed to connect to colord daemon: Error calling StartServiceByName for org.freedesktop.ColorManager: Failed to execute program org.freedesktop.ColorManager: Permission denied
 Xwayland glamor: GBM Wayland interfaces not available
 Failed to initialize glamor, falling back to sw
 
-(gnome-shell:8218): IBUS-WARNING **: 00:24:51.910: Unable to load /var/lib/dbus/machine-id: Failed to open file “/var/lib/dbus/machine-id”: No such file or directory
-GNOME Shell-Message: 00:24:52.061: Registering session with GDM
-GNOME Shell-Message: 00:24:52.075: Error loading calendars: Error calling StartServiceByName for org.gnome.Shell.CalendarServer: Process org.gnome.Shell.CalendarServer exited with status 127
-GNOME Shell-Message: 00:24:52.076: Error registering session with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.DisplayManager was not provided by any .service files
-GNOME Shell-Message: 00:24:52.091: Error calling StartServiceByName for org.freedesktop.UPower: Failed to execute program org.freedesktop.UPower: Permission denied
+(gnome-shell:8417): IBUS-WARNING **: 00:33:04.058: Unable to load /var/lib/dbus/machine-id: Failed to open file “/var/lib/dbus/machine-id”: No such file or directory
+GNOME Shell-Message: 00:33:04.147: Registering session with GDM
+GNOME Shell-Message: 00:33:04.155: Error loading calendars: Error calling StartServiceByName for org.gnome.Shell.CalendarServer: Process org.gnome.Shell.CalendarServer exited with status 127
+GNOME Shell-Message: 00:33:04.155: Error registering session with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.DisplayManager was not provided by any .service files
+GNOME Shell-Message: 00:33:04.170: Error calling StartServiceByName for org.freedesktop.UPower: Failed to execute program org.freedesktop.UPower: Permission denied
 
-(gnome-shell:8218): GNOME Shell-CRITICAL **: 00:24:52.203: Could not get a proxy for user 1000: Gio.IOErrorEnum: GDBus.Error:org.freedesktop.DBus.Python.TypeError: Traceback (most recent call last):
+(gnome-shell:8417): GNOME Shell-CRITICAL **: 00:33:04.227: Could not get a proxy for user 1000: Gio.IOErrorEnum: GDBus.Error:org.freedesktop.DBus.Python.TypeError: Traceback (most recent call last):
   File "/usr/lib/python3.14/site-packages/dbus/service.py", line 712, in _message_cb
     retval = candidate_method(self, *args, **keywords)
   File "/usr/lib/python3.14/site-packages/dbusmock/mockobject.py", line 485, in <lambda>
@@ -107,27 +75,27 @@ Stack trace:
   @resource:///org/gnome/shell/ui/init.js:20:20
   
 
-(gnome-shell:8218): GNOME Shell-WARNING **: 00:24:52.204: Failed to start state machine: can't access property "connectObject", this._loginUser is null
-GNOME Shell-Message: 00:24:52.208: Error looking up permission: GDBus.Error:org.freedesktop.portal.Error.NotFound: No entry for geolocation
+(gnome-shell:8417): GNOME Shell-WARNING **: 00:33:04.228: Failed to start state machine: can't access property "connectObject", this._loginUser is null
+GNOME Shell-Message: 00:33:04.265: Error looking up permission: GDBus.Error:org.freedesktop.portal.Error.NotFound: No entry for geolocation
 
-(gnome-shell:8218): GVFS-RemoteVolumeMonitor-WARNING **: 00:24:52.234: remote volume monitor with dbus name org.gtk.vfs.UDisks2VolumeMonitor is not supported
-GNOME Shell-Message: 00:24:52.239: Failed to register AuthenticationAgent
-GNOME Shell-Message: 00:24:52.579: GNOME Shell started at Fri Jan 01 2027 00:24:52 GMT+0000 (Coordinated Universal Time)
-GNOME Shell-Message: 00:24:52.579: Registering display with GDM
-GNOME Shell-Message: 00:24:52.596: Error registering display with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.DisplayManager was not provided by any .service files
+(gnome-shell:8417): GVFS-RemoteVolumeMonitor-WARNING **: 00:33:04.285: remote volume monitor with dbus name org.gtk.vfs.UDisks2VolumeMonitor is not supported
+GNOME Shell-Message: 00:33:04.293: Failed to register AuthenticationAgent
 
-(gnome-shell:8218): GNOME Shell-WARNING **: 00:24:52.617: Missing required core component Settings, expect trouble…
-** Message: 00:24:52.623: Failed to start camera monitor
-GNOME Shell-Message: 00:24:52.654: Failed to get PolKit permission: Gio.DBusError: Error initializing authority: Error calling StartServiceByName for org.freedesktop.PolicyKit1: Failed to execute program org.freedesktop.PolicyKit1: Permission denied
+(gnome-shell:8417): GNOME Shell-WARNING **: 00:33:04.309: Missing required core component Settings, expect trouble…
+** Message: 00:33:04.313: Failed to start camera monitor
+GNOME Shell-Message: 00:33:04.329: Failed to get PolKit permission: Gio.DBusError: Error initializing authority: Error calling StartServiceByName for org.freedesktop.PolicyKit1: Failed to execute program org.freedesktop.PolicyKit1: Permission denied
 
-(gnome-shell:8218): GNOME Shell-CRITICAL **: 00:24:52.654: Error calling StartServiceByName for org.freedesktop.UPower: Failed to execute program org.freedesktop.UPower: Permission denied
-GNOME Shell-Message: 00:24:52.654: Error calling StartServiceByName for org.freedesktop.GeoClue2: Failed to execute program org.freedesktop.GeoClue2: Permission denied
-GNOME Shell-Message: 00:24:52.734: No permission to control network connections: Gio.DBusError: Error initializing authority: Error calling StartServiceByName for org.freedesktop.PolicyKit1: Failed to execute program org.freedesktop.PolicyKit1: Permi
-GNOME Shell-Message: 00:24:52.784: Error starting X11 services: Error fetching own systemd unit: Protocol driver not attached
+(gnome-shell:8417): GNOME Shell-CRITICAL **: 00:33:04.329: Error calling StartServiceByName for org.freedesktop.UPower: Failed to execute program org.freedesktop.UPower: Permission denied
+GNOME Shell-Message: 00:33:04.329: Error calling StartServiceByName for org.freedesktop.GeoClue2: Failed to execute program org.freedesktop.GeoClue2: Permission denied
+GNOME Shell-Message: 00:33:04.519: GNOME Shell started at Fri Jan 01 2027 00:33:04 GMT+0000 (Coordinated Universal Time)
+GNOME Shell-Message: 00:33:04.520: Registering display with GDM
+GNOME Shell-Message: 00:33:04.520: No permission to control network connections: Gio.DBusError: Error initializing authority: Error calling StartServiceByName for org.freedesktop.PolicyKit1: Failed to execute program org.freedesktop.PolicyKit1: Permi
+GNOME Shell-Message: 00:33:04.527: Error registering display with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.DisplayManager was not provided by any .service files
+GNOME Shell-Message: 00:33:04.527: Error starting X11 services: Error fetching own systemd unit: Protocol driver not attached
 
-(gnome-shell:8218): libmutter-CRITICAL **: 00:24:52.784: Failed to init X11 display: Unknown error
-GNOME Shell-Message: 00:25:16.934: Error connecting to the screencast service
+(gnome-shell:8417): libmutter-CRITICAL **: 00:33:04.527: Failed to init X11 display: Unknown error
+GNOME Shell-Message: 00:33:29.072: Error connecting to the screencast service
 
-(gnome-shell:8218): libmutter-WARNING **: 00:25:38.762: Tried to ping window W0 (een) with a bad serial! Not allowed.
+(gnome-shell:8417): libmutter-WARNING **: 00:33:37.677: Tried to ping window W0 (een) with a bad serial! Not allowed.
 
-(gnome-shell:8218): libmutter-WARNING **: 00:25:39.325: Tried to ping window W1 (twee) with a bad serial! Not allowed.
+(gnome-shell:8417): libmutter-WARNING **: 00:33:38.181: Tried to ping window W1 (twee) with a bad serial! Not allowed.
