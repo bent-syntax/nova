@@ -1,28 +1,14 @@
-053e164a47389ea0a2988f1e1d8fd462789b5779
+bb1299d20bde4ab64cc492e055d0832afdb15519
 === kde live: nova-0 :0
-desktop: kde [LxScreen{name: "Virtual-2", area: Area{left: 0, top: 0, right: 1024, bottom: 768}, main: true}] {3: Area{left: 0, top: 0, right: 1024, bottom: 768}}
-LxWin{win: Win{h: 39504526817345, title: "een", exe: "foot"}, pid: 5773, area: Area{left: 212, top: 171, right: 812, bottom: 597}, front: false}
-LxWin{win: Win{h: 92654668903097, title: "twee", exe: "foot"}, pid: 5784, area: Area{left: 233, top: 187, right: 833, bottom: 613}, front: true}
-on 3: Area{left: 40, top: 40, right: 640, bottom: 466}
-moved: Area{left: 90, top: 80, right: 588, bottom: 376}
-back: Area{left: 40, top: 40, right: 640, bottom: 466}
-large: Area{left: 0, top: 0, right: 1024, bottom: 768}
-back: Area{left: 40, top: 40, right: 640, bottom: 466}
-in front when it is small: twee
-back in front: Area{left: 40, top: 40, right: 640, bottom: 466}
-picture: Area{left: 40, top: 40, right: 640, bottom: 466} 600 426 [32, 64, 96]
-bar: [0, 0, 0] [14, 10, 22] in her own picture, 0.48 s: [0, 0, 0]
-reads: Ik luister
-typed: één twee
-mouse: 27  91  77  32  83  46
-mouse: 27  91  77  34  83  46
-scrolled up
-wheel: 27  91  77  96  83  46
-idle: 0 2.9480135440826416
+desktop: kde [LxScreen{name: "Placeholder-1", area: Area{left: 0, top: 0, right: 1920, bottom: 1080}, main: true}] {3: Area{left: 0, top: 0, right: 1920, bottom: 1080}}
+on 3: Area{left: 0, top: 0, right: 0, bottom: 0}
+moved: Area{left: 0, top: 0, right: 0, bottom: 0}
+large: Area{left: 0, top: 0, right: 0, bottom: 0}
+typed: 
 disconnect screens: 0
 muted mics: 0
 asleep: true screens on: false
-awake: true {3: Area{left: 0, top: 0, right: 1024, bottom: 768}}
+awake: true {3: Area{left: 0, top: 0, right: 1920, bottom: 1080}}
 zenity | Naam
 1 text "Naam"
 2 edit "Voornaam" (focused)
@@ -31,21 +17,67 @@ zenity | Naam
 5 button "Bewaren"
 (the page itself cannot be read yet: wait, or take a screenshot)
 clicked button "Bewaren"
-ok     wayland: the list of windows, and which one is in front
-ok     wayland: a window to another screen and back
-ok     wayland: large, small and back
-ok     wayland: a picture
-ok     wayland: her bar, and not in her own pictures
+not tested: no lock on this one
+FAILED wayland: the list of windows, and which one is in front: RuntimeError: foot could not open this.
+FAILED wayland: a window to another screen and back: assert r.left == mons[3].left + 90 && r.top == mons[3].top + 80 && abs(r.right - r.left - 500) < 20 && abs(r.bottom - r.top - 300) < 20 failed
+  wayland.ratel:64 in the test
+FAILED wayland: large, small and back: assert lx_window(a).area.right - lx_window(a).area.left == m.right - m.left && high() > was && high() > m.bottom - m.top - 80 failed
+  wayland.ratel:81 in the test
+FAILED wayland: a picture: RuntimeError: There is nothing to take a picture of.
+FAILED wayland: her bar, and not in her own pictures: ffmpeg: exit status 254
 ok     wayland: the clipboard
-ok     wayland: typing
-ok     wayland: the mouse
+FAILED wayland: typing: assert wl_read("een.txt") == "één twee" && lx_copied() == "van hem" failed
+  wayland.ratel:148 in the test
+FAILED wayland: the mouse: RuntimeError: foot could not open this.
 ok     wayland: her sleep, until somebody touches the PC
 ok     wayland: buttons by their text
-ok     wayland: closing
-11 of 11 tests passed, none checked for memory leaks
-ended with 0
+ok     wayland: the lock
+FAILED wayland: closing: assert pc_close(t) failed
+  wayland.ratel:232 in the test
+4 of 12 tests passed, none checked for memory leaks
+ended with 1
 
 === the desktop itself
+kwin_core: OpenGL compositing has been successfully initialized
+kwin_decorations: Trying to load decoration plugin:  "/usr/lib/qt6/plugins/org.kde.kdecoration3/org.kde.breeze.so"
+kwin_core: Empty tiles configuration for monitor "" : Creating default setup
+kwin_xkbcommon: XKB: Compiling from RMLVO: rules 'evdev', model 'pc104', layout 'us', variant '(null)', options '(null)'
+kwin_xkbcommon: XKB: Include extensions path failed: /usr/share/xkeyboard-config-2.d (No such file or directory)
+kwin_xkbcommon: XKB: Include extensions path failed: /usr/share/xkeyboard-config.d (No such file or directory)
+kwin_xkbcommon: XKB: Compiling from KcCGST: keycodes 'evdev+aliases(qwerty)', types 'complete', compat 'complete', symbols 'pc+us+inet(evdev)'
+kwin_xkbcommon: XKB: Compiling xkb_keycodes "(unnamed map)"
+kwin_xkbcommon: XKB: Compiling xkb_types "(unnamed map)"
+kwin_xkbcommon: XKB: Compiling xkb_compatibility "(unnamed map)"
+kwin_xkbcommon: XKB: The "group" statement in compat is unsupported; Ignored
+kwin_xkbcommon: XKB: The "allowExplicit" field in indicator statements is unsupported; Ignored
+kwin_xkbcommon: XKB: The "indicatorDrivesKeyboard" field in indicator statements is unsupported; Ignored
+kwin_xkbcommon: XKB: The "allowExplicit" field in indicator statements is unsupported; Ignored
+kwin_xkbcommon: XKB: Indicator name "Shift Lock" was not declared in the keycodes section; Adding new indicator
+kwin_xkbcommon: XKB: Indicator name "Group 2" was not declared in the keycodes section; Adding new indicator
+kwin_xkbcommon: XKB: Indicator name "Mouse Keys" was not declared in the keycodes section; Adding new indicator
+kwin_xkbcommon: XKB: Compiling xkb_symbols "(unnamed map)"
+kwin_virtualkeyboard: Registering the DBus interface
+kwin_core: Effect is not supported:  "blendchanges"
+kwin_core: Enabled by default function disables effect:  "blur"
+kwin_core: Successfully loaded plugin effect:  "colorpicker"
+kwin_core: Successfully loaded plugin effect:  "highlightwindow"
+kwin_core: Successfully loaded plugin effect:  "kscreen"
+kwin_core: Successfully loaded plugin effect:  "outputlocator"
+kwin_core: Successfully loaded plugin effect:  "overview"
+kwin_core: Successfully loaded plugin effect:  "screenedge"
+kwin_core: Effect is not supported:  "screentransform"
+kwin_core: Successfully loaded plugin effect:  "shakecursor"
+kwin_core: Effect is not supported:  "slide"
+kwin_core: Effect is not supported:  "slidingnotifications"
+kwin_core: Effect is not supported:  "slidingpopups"
+kwin_core: Effect is not supported:  "startupfeedback"
+kwin_core: Successfully loaded plugin effect:  "systembell"
+kwin_core: Successfully loaded plugin effect:  "tileseditor"
+kwin_core: Successfully loaded plugin effect:  "windowview"
+kwin_core: Successfully loaded plugin effect:  "zoom"
+kwin_scene_opengl: Created EGL context with attributes: 
+Version requested:	true
+Version:	2.0
 Robust:	true
 Reset on video memory purge:	false
 Forward compatible:	false
@@ -53,74 +85,34 @@ Core profile:	false
 Compatibility profile:	false
 Priority:	normal
 
-kwin_core: Effect is not supported:  "maximize"
-kwin_core: Effect is not supported:  "logout"
-kwin_core: Effect is not supported:  "sessionquit"
+kwin_core: Effect is not supported:  "login"
 kwin_core: Effect is not supported:  "fullscreen"
+kwin_core: Effect is not supported:  "scale"
 kwin_core: Effect is not supported:  "dialogparent"
+kwin_core: Effect is not supported:  "maximize"
+kwin_core: Effect is not supported:  "squash"
+kwin_core: Effect is not supported:  "windowaperture"
+kwin_core: Effect is not supported:  "sessionquit"
 kwin_core: Effect is not supported:  "dimscreen"
+kwin_core: Effect is not supported:  "logout"
 kwin_core: Effect is not supported:  "frozenapp"
 kwin_core: Effect is not supported:  "fadingpopups"
-kwin_core: Effect is not supported:  "squash"
-kwin_core: Effect is not supported:  "scale"
-kwin_core: Effect is not supported:  "login"
-kwin_core: Effect is not supported:  "windowaperture"
-kwin_core: Workspace::slotReconfigure()
-linux_dmabuf_feedback.main_device: Failed to fetch DRM device
-linux_dmabuf_feedback.tranche_target_device: Failed to fetch DRM device
-No main linux-dmabuf device advertised by compositor
-EGL setup failed, disabling glamor
-Failed to initialize glamor, falling back to sw
-MESA-EGL: warning: failed to open /dev/dri/card2: Permission denied
-kwin_core: Extensions: shape: 0x "11"  composite: 0x "4"  render: 0x "b"  fixes: 0x "50"  randr: 0x "14"  sync: 0x "31"  res: 0x "12"
-kwin_xwl: Setting primary KWin::LogicalOutput(0x55a6dedf4de0, name="Virtual-2", geometry=KWin::Rect(0,0 1024x768), scale=1) 33
-kwin_xwl: Running Xwayland startup script "/etc/xdg/Xwayland-session.d/00-at-spi"
-kwin_xwl: Running Xwayland startup script "/usr/lib/plasma-setup-xwayland"
-kwin_xwl: Setting primary KWin::LogicalOutput(0x55a6dedf4de0, name="Virtual-2", geometry=KWin::Rect(0,0 1024x768), scale=1) 33
-kwin_xwl: Failed to start Xwayland startup script "/usr/lib/plasma-setup-xwayland"
-kwin_core: Denied set_cursor request from unfocused client
-The XKEYBOARD keymap compiler (xkbcomp) reports:
-> Warning:          Unsupported maximum keycode 709, clipping.
->                   X11 cannot support keycodes above 255.
-> Warning:          Virtual modifier Hyper multiply defined
->                   Using 0, ignoring 0
-> Warning:          Virtual modifier ScrollLock multiply defined
->                   Using 0, ignoring 0
-Errors from xkbcomp are not fatal to the X server
-kwin_xwl: Finished Xwayland startup script "/etc/xdg/Xwayland-session.d/00-at-spi"
-kwin_core: Could not create udmabuf: Invalid argument
-linux_dmabuf_feedback.main_device: Failed to fetch DRM device
-linux_dmabuf_feedback.tranche_target_device: Failed to fetch DRM device
-kwin_core: Could not create udmabuf: Invalid argument
-kwin_libinput: Libinput: event2  - middlebutton state: MIDDLEBUTTON_IDLE → MIDDLEBUTTON_EVENT_L_DOWN → MIDDLEBUTTON_LEFT_DOWN, rc 1
-
-kwin_libinput: Libinput: event2  - middlebutton state: MIDDLEBUTTON_LEFT_DOWN → MIDDLEBUTTON_EVENT_L_UP → MIDDLEBUTTON_IDLE, rc 1
-
-kwin_libinput: Libinput: event2  - middlebutton state: MIDDLEBUTTON_IDLE → MIDDLEBUTTON_EVENT_ALL_UP → MIDDLEBUTTON_IDLE, rc 1
-
-kwin_libinput: Libinput: event2  - middlebutton state: MIDDLEBUTTON_IDLE → MIDDLEBUTTON_EVENT_R_DOWN → MIDDLEBUTTON_RIGHT_DOWN, rc 1
-
-kwin_libinput: Libinput: event2  - middlebutton state: MIDDLEBUTTON_RIGHT_DOWN → MIDDLEBUTTON_EVENT_R_UP → MIDDLEBUTTON_IDLE, rc 1
-
-kwin_libinput: Libinput: event2  - middlebutton state: MIDDLEBUTTON_IDLE → MIDDLEBUTTON_EVENT_ALL_UP → MIDDLEBUTTON_IDLE, rc 1
-
-kwin_core: Cannot grant a token to Window(0x0)
 kwin_core: Could not create udmabuf: Invalid argument
 
 === the login
 warning: dbus-1.16.6-1 is up to date -- skipping
-/usr/local/bin/nova for linux, 10.55 s
+/usr/local/bin/nova for linux, 11.68 s
 Initializing machine ID from random generator.
 prepared
 running
 No jobs running.
 SESSION  UID USER   SEAT  LEADER CLASS   TTY  IDLE SINCE
-     c1 1000 tester seat0 3840   user    tty1 no   -
-     c2 1000 tester -     3851   manager -    no   -
+     c1 1000 tester seat0 3852   user    tty1 no   -
+     c2 1000 tester -     3863   manager -    no   -
 
 2 sessions listed.
 tty1
-crw------- 1 root tty   4,   1 Jan  1 01:00 /dev/tty1
+crw------- 1 root tty   4,   1 Jan  1 01:01 /dev/tty1
 crw-rw-rw- 1 root root 10, 223 Jan  1 00:59 /dev/uinput
 
 /dev/dri:
@@ -159,37 +151,37 @@ Sessions: *c1
        Docs: man:agetty(8)
              man:systemd-getty-generator(8)
              https://0pointer.de/blog/projects/serial-console.html
-   Main PID: 3840 (login)
+   Main PID: 3852 (login)
       Tasks: 0 (limit: 2615)
-     Memory: 1M (peak: 1.9M)
-        CPU: 16ms
+     Memory: 1M (peak: 2M)
+        CPU: 92ms
      CGroup: /system.slice/system-getty.slice/getty@tty1.service
-             ‣ 3840 "login -- tester"
+             ‣ 3852 "login -- tester"
 
-Jan 01 00:59:25 runnervmtxfie systemd[1]: Started Getty on tty1.
-Jan 01 00:59:25 runnervmtxfie login[3840]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
-Jan 01 00:59:28 runnervmtxfie wireplumber[3915]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 00:59:28 runnervmtxfie wireplumber[3915]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 00:59:28 runnervmtxfie wireplumber[3915]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 00:59:28 runnervmtxfie wireplumber[3915]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 00:59:28 runnervmtxfie wireplumber[3915]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 00:59:28 runnervmtxfie wireplumber[3915]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 00:59:28 runnervmtxfie wireplumber[3915]: pw.resource: can't create node: No such file or directory
-Jan 01 00:59:58 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.Lockdown as a last-resort fallback
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.Access as a last-resort fallback
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.Settings as a last-resort fallback
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.FileChooser as a last-resort fallback
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.AppChooser as a last-resort fallback
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.Print as a last-resort fallback
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.Notification as a last-resort fallback
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.Inhibit as a last-resort fallback
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.Account as a last-resort fallback
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.Email as a last-resort fallback
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing kwallet.portal for org.freedesktop.impl.portal.Secret via the deprecated UseIn key
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: The preferred method to match portal implementations to desktop environments is to use the portals.conf(5) configuration file
-Jan 01 00:59:59 runnervmtxfie /usr/lib/xdg-desktop-portal[5801]: Choosing gtk.portal for org.freedesktop.impl.portal.DynamicLauncher as a last-resort fallback
-Jan 01 01:00:36 runnervmtxfie systemd[3851]: dbus-:1.2-org.freedesktop.impl.portal.desktop.kwallet@0.service: Failed with result 'exit-code'.
-Jan 01 01:00:36 runnervmtxfie systemd[3851]: xdg-desktop-portal-gtk.service: Failed with result 'exit-code'.
+Jan 01 00:59:58 runnervmee2he systemd[1]: Started Getty on tty1.
+Jan 01 00:59:58 runnervmee2he login[3852]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
+Jan 01 01:00:02 runnervmee2he wireplumber[3926]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 01:00:02 runnervmee2he wireplumber[3926]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 01:00:02 runnervmee2he wireplumber[3926]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 01:00:02 runnervmee2he wireplumber[3926]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 01:00:02 runnervmee2he wireplumber[3926]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 01:00:02 runnervmee2he wireplumber[3926]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 01:00:02 runnervmee2he wireplumber[3926]: pw.resource: can't create node: No such file or directory
+Jan 01 01:00:57 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.Lockdown as a last-resort fallback
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.Access as a last-resort fallback
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.Settings as a last-resort fallback
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.FileChooser as a last-resort fallback
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.AppChooser as a last-resort fallback
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.Print as a last-resort fallback
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.Notification as a last-resort fallback
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.Inhibit as a last-resort fallback
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.Account as a last-resort fallback
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.Email as a last-resort fallback
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing kwallet.portal for org.freedesktop.impl.portal.Secret via the deprecated UseIn key
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: The preferred method to match portal implementations to desktop environments is to use the portals.conf(5) configuration file
+Jan 01 01:00:58 runnervmee2he /usr/lib/xdg-desktop-portal[5800]: Choosing gtk.portal for org.freedesktop.impl.portal.DynamicLauncher as a last-resort fallback
+Jan 01 01:01:35 runnervmee2he systemd[3863]: xdg-desktop-portal-gtk.service: Failed with result 'exit-code'.
+Jan 01 01:01:35 runnervmee2he systemd[3863]: dbus-:1.2-org.freedesktop.impl.portal.desktop.kwallet@0.service: Failed with result 'exit-code'.
