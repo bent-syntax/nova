@@ -1,8 +1,8 @@
-bb1299d20bde4ab64cc492e055d0832afdb15519
+bfc67fe8fef64b36161a4ae86512976a197de4dc
 === gnome live: nova-0 :0
-desktop: gnome [LxScreen{name: "Virtual-1", area: Area{left: 0, top: 0, right: 1024, bottom: 768}, main: true}, LxScreen{name: "None-1", area: Area{left: 1024, top: 0, right: 1824, bottom: 600}, main: false}] {2: Area{left: 1024, top: 0, right: 1824, bottom: 600}, 3: Area{left: 0, top: 0, right: 1024, bottom: 768}}
-LxWin{win: Win{h: 1966692670, title: "een", exe: "foot"}, pid: 6298, area: Area{left: 212, top: 205, right: 812, bottom: 595}, front: false}
-LxWin{win: Win{h: 1966692671, title: "twee", exe: "foot"}, pid: 6322, area: Area{left: 262, top: 255, right: 862, bottom: 645}, front: false}
+desktop: gnome [LxScreen{name: "Virtual-1", area: Area{left: 0, top: 0, right: 1024, bottom: 768}, main: true}, LxScreen{name: "Virtual-2", area: Area{left: 1024, top: 0, right: 2048, bottom: 768}, main: false}] {2: Area{left: 1024, top: 0, right: 2048, bottom: 768}, 3: Area{left: 0, top: 0, right: 1024, bottom: 768}}
+LxWin{win: Win{h: 125650875, title: "een", exe: "foot"}, pid: 6333, area: Area{left: 212, top: 205, right: 812, bottom: 595}, front: false}
+LxWin{win: Win{h: 125650876, title: "twee", exe: "foot"}, pid: 6360, area: Area{left: 262, top: 255, right: 862, bottom: 645}, front: false}
 on 3: Area{left: 40, top: 40, right: 640, bottom: 430}
 on 2: Area{left: 1064, top: 40, right: 1664, bottom: 430}
 back: Area{left: 40, top: 40, right: 640, bottom: 430}
@@ -11,18 +11,18 @@ back: Area{left: 40, top: 40, right: 640, bottom: 430}
 in front when it is small: twee
 back in front: Area{left: 40, top: 40, right: 640, bottom: 430}
 picture: Area{left: 40, top: 40, right: 640, bottom: 430} 600 390 [32, 64, 96]
-bar: [0, 0, 0] [14, 10, 22] in her own picture, 0.26 s: [0, 0, 0]
+bar: [0, 0, 0] [14, 10, 22] in her own picture, 0.33 s: [0, 0, 0]
 reads: Ik luister
 typed: één twee
 mouse: 27  91  77  32  83  46
 mouse: 27  91  77  34  83  46
 scrolled up
 wheel: 27  91  77  96  83  46
-idle: 1.007 4.013
+idle: 1.008 4.015
 disconnect screens: 0
 muted mics: 0
 asleep: true screens on: false
-awake: true {2: Area{left: 1024, top: 0, right: 1824, bottom: 600}, 3: Area{left: 0, top: 0, right: 1024, bottom: 768}}
+awake: true {2: Area{left: 1024, top: 0, right: 2048, bottom: 768}, 3: Area{left: 0, top: 0, right: 1024, bottom: 768}}
 zenity | Naam
 1 text "Naam"
 2 edit "Voornaam" (focused)
@@ -53,14 +53,14 @@ Stack trace:
   @resource:///org/gnome/shell/ui/init.js:20:20
   
 
-(gnome-shell:4008): GNOME Shell-WARNING **: 00:59:48.970: Missing required core component Settings, expect trouble…
-GNOME Shell-Message: 00:59:49.005: Failed to get PolKit permission: Polkit.Error: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: Action org.freedesktop.bolt.enroll is not registered
+(gnome-shell:4010): libmutter-WARNING **: 01:07:47.588: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+GNOME Shell-Message: 01:07:47.593: GNOME Shell started at Fri Jan 01 2027 01:07:46 GMT+0000 (Coordinated Universal Time)
+GNOME Shell-Message: 01:07:47.593: Registering display with GDM
+GNOME Shell-Message: 01:07:47.607: Error registering display with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
 
-(gnome-shell:4008): libmutter-WARNING **: 00:59:49.271: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
-GNOME Shell-Message: 00:59:49.276: GNOME Shell started at Fri Jan 01 2027 00:59:48 GMT+0000 (Coordinated Universal Time)
-GNOME Shell-Message: 00:59:49.276: Registering display with GDM
-GNOME Shell-Message: 00:59:49.277: No permission to control network connections: Polkit.Error: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: Action org.freedesktop.NetworkManager.network-control is not registered
-GNOME Shell-Message: 00:59:49.288: Error registering display with GDM: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+(gnome-shell:4010): GNOME Shell-WARNING **: 01:07:47.632: Missing required core component Settings, expect trouble…
+GNOME Shell-Message: 01:07:47.681: Failed to get PolKit permission: Polkit.Error: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: Action org.freedesktop.bolt.enroll is not registered
+GNOME Shell-Message: 01:07:47.830: No permission to control network connections: Polkit.Error: GDBus.Error:org.freedesktop.PolicyKit1.Error.Failed: Action org.freedesktop.NetworkManager.network-control is not registered
 The XKEYBOARD keymap compiler (xkbcomp) reports:
 > Warning:          Unsupported maximum keycode 709, clipping.
 >                   X11 cannot support keycodes above 255.
@@ -69,133 +69,129 @@ The XKEYBOARD keymap compiler (xkbcomp) reports:
 > Warning:          Virtual modifier ScrollLock multiply defined
 >                   Using 0, ignoring 0
 Errors from xkbcomp are not fatal to the X server
-GNOME Shell-Message: 01:00:13.595: Error connecting to the screencast service
+GNOME Shell-Message: 01:08:11.807: Error connecting to the screencast service
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:27.932: Couldn't find suitable cursor plane format for /dev/dri/card0, disabling HW cursor
+(gnome-shell:4010): libmutter-WARNING **: 01:08:33.187: Couldn't find suitable cursor plane format for /dev/dri/card1, disabling HW cursor
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.308: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.569: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.308: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.570: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.308: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.570: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.309: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.570: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.320: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.585: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.320: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.603: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.320: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.603: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.320: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.604: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.321: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.604: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.321: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.605: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.321: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.605: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:38.322: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:43.605: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:46.392: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:51.691: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:46.392: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:51.709: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:46.392: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:51.709: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:46.392: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
+(gnome-shell:4010): libmutter-WARNING **: 01:08:51.709: Failed to make thread 'KMS thread' high priority scheduled: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Destination does not exist
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:52.156: Tried to ping window W0 (een) with a bad serial! Not allowed.
+(gnome-shell:4010): libmutter-WARNING **: 01:08:57.480: Tried to ping window W0 (een) with a bad serial! Not allowed.
 
-(gnome-shell:4008): libmutter-WARNING **: 01:00:52.662: Tried to ping window W1 (twee) with a bad serial! Not allowed.
+(gnome-shell:4010): libmutter-WARNING **: 01:08:57.988: Tried to ping window W1 (twee) with a bad serial! Not allowed.
 
 === the login
 warning: dbus-1.16.6-1 is up to date -- skipping
-/usr/local/bin/nova for linux, 10.82 s
+/usr/local/bin/nova for linux, 13.94 s
 Initializing machine ID from random generator.
 prepared
 running
 No jobs running.
 SESSION  UID USER   SEAT  LEADER CLASS   TTY  IDLE SINCE
-     c1 1000 tester seat0 3938   user    tty1 no   -
-     c2 1000 tester -     3949   manager -    no   -
+     c1 1000 tester seat0 3940   user    tty1 no   -
+     c2 1000 tester -     3951   manager -    no   -
 
 2 sessions listed.
 tty1
-crw------- 1 root tty   4,   1 Jan  1 01:00 /dev/tty1
-crw-rw-rw- 1 root root 10, 223 Jan  1 00:59 /dev/uinput
+crw------- 1 root tty   4,   1 Jan  1 01:08 /dev/tty1
+crw-rw-rw- 1 root root 10, 223 Jan  1 01:07 /dev/uinput
 
 /dev/dri:
 total 0
-drwxr-xr-x  2 root root       60 Jan  1 00:59 by-path
-crw-rw----+ 1 root   44 226,   0 Jan  1 00:59 card0
-crw-rw----+ 1 root   44 226,   1 Jan  1 00:59 card1
-crw-rw----+ 1 root   44 226,   2 Jan  1 00:59 card2
-crw-rw----  1 root kvm  226, 128 Jan  1 00:59 renderD128
+crw-rw----+ 1 root  44 226,   0 Jan  1 01:07 card0
+crw-rw----+ 1 root  44 226,   1 Jan  1 01:07 card1
+crw-rw----+ 1 root  44 226,   2 Jan  1 01:07 card2
+crw-rw----  1 root kvm 226, 128 Jan  1 01:07 renderD128
 seat0
 Sessions: *c1
  Devices: n/a
+         ├─/sys/devices/0006:045E:0621.0001/input/input1
+         │ input:input1 "Microsoft Vmbus HID-compliant Mouse"
+         ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171/drm/card1
+         │ [MASTER] drm:card1
+         │ └─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171/drm/card1/card1-Virtual-1
+         │   [MASTER] drm:card1-Virtual-1
+         ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171/graphics/fb0
+         │ [MASTER] graphics:fb0 "hyperv_drmdrmfb"
+         ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/d34b2567-b9b6-42b9-8778-0a4ec0b955bf/serio0/input/input0
+         │ input:input0 "AT Translated Set 2 keyboard"
          ├─/sys/devices/faux/vgem/drm/card2
          │ [MASTER] drm:card2
-         ├─/sys/devices/faux/vkms/drm/card1
-         │ [MASTER] drm:card1
-         │ ├─/sys/devices/faux/vkms/drm/card1/card1-Virtual-1
-         │ │ [MASTER] drm:card1-Virtual-1
-         │ └─/sys/devices/faux/vkms/drm/card1/card1-Writeback-1
-         │   [MASTER] drm:card1-Writeback-1
+         ├─/sys/devices/faux/vkms/drm/card0
+         │ [MASTER] drm:card0
+         │ ├─/sys/devices/faux/vkms/drm/card0/card0-Virtual-2
+         │ │ [MASTER] drm:card0-Virtual-2
+         │ └─/sys/devices/faux/vkms/drm/card0/card0-Writeback-1
+         │   [MASTER] drm:card0-Writeback-1
          ├─/sys/devices/faux/vkms/graphics/fb1
          │ graphics:fb1 "vkmsdrmfb"
-         ├─/sys/devices/pci0000:00/0000:00:03.0/simple-framebuffer.0/drm/card0
-         │ [MASTER] drm:card0
-         │ └─/sys/devices/pci0000:00/0000:00:03.0/simple-framebuffer.0/drm/card0/card0-Unknown-1
-         │   [MASTER] drm:card0-Unknown-1
-         ├─/sys/devices/pci0000:00/0000:00:03.0/simple-framebuffer.0/graphics/fb0
-         │ graphics:fb0 "simpledrmdrmfb"
-         ├─/sys/devices/platform/LNXPWRBN:00/input/input0
-         │ input:input0 "Power Button"
-         ├─/sys/devices/platform/LNXSLPBN:00/input/input1
-         │ input:input1 "Sleep Button"
-         ├─/sys/devices/platform/i8042/serio0/input/input2
-         │ input:input2 "AT Translated Set 2 keyboard"
-         ├─/sys/devices/platform/i8042/serio1/input/input5
-         │ input:input5 "ImPS/2 Generic Wheel Mouse"
          ├─/sys/devices/virtual/misc/rfkill
          │ misc:rfkill
          └─/sys/devices/virtual/misc/udmabuf
+           misc:udmabuf
        Docs: man:agetty(8)
              man:systemd-getty-generator(8)
              https://0pointer.de/blog/projects/serial-console.html
-   Main PID: 3938 (login)
-      Tasks: 0 (limit: 2514)
-     Memory: 1M (peak: 2.1M)
-        CPU: 13ms
+   Main PID: 3940 (login)
+      Tasks: 0 (limit: 2614)
+     Memory: 1M (peak: 2M)
+        CPU: 16ms
      CGroup: /system.slice/system-getty.slice/getty@tty1.service
-             ‣ 3938 "login -- tester"
+             ‣ 3940 "login -- tester"
 
-Jan 01 00:59:44 ip-10-0-132-12 systemd[1]: Started Getty on tty1.
-Jan 01 00:59:44 ip-10-0-132-12 login[3938]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
-Jan 01 00:59:49 ip-10-0-132-12 wireplumber[4247]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 00:59:49 ip-10-0-132-12 dbus-broker-launch[3914]: Activation request for 'org.freedesktop.Avahi' failed: The systemd unit 'dbus-org.freedesktop.Avahi.service' could not be found.
-Jan 01 00:59:49 ip-10-0-132-12 geoclue[4249]: Failed to connect to avahi service: Daemon not running
-Jan 01 00:59:49 ip-10-0-132-12 wireplumber[4247]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 00:59:49 ip-10-0-132-12 wireplumber[4247]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 00:59:49 ip-10-0-132-12 wireplumber[4247]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 00:59:49 ip-10-0-132-12 wireplumber[4247]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 00:59:49 ip-10-0-132-12 wireplumber[4247]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 00:59:49 ip-10-0-132-12 wireplumber[4247]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 00:59:49 ip-10-0-132-12 wireplumber[4247]: spa.bluez5: BlueZ system service is not available
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.Lockdown as a last-resort fallback
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.Access as a last-resort fallback
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.Settings as a last-resort fallback
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.FileChooser as a last-resort fallback
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.AppChooser as a last-resort fallback
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.Print as a last-resort fallback
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.Notification as a last-resort fallback
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.Inhibit as a last-resort fallback
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.Account as a last-resort fallback
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.Email as a last-resort fallback
-Jan 01 00:59:49 ip-10-0-132-12 /usr/lib/xdg-desktop-portal[4373]: Choosing gtk.portal for org.freedesktop.impl.portal.DynamicLauncher as a last-resort fallback
-Jan 01 01:00:53 ip-10-0-132-12 systemd[3949]: xdg-desktop-portal-gtk.service: Failed with result 'exit-code'.
+Jan 01 01:07:42 runnervmee2he systemd[1]: Started Getty on tty1.
+Jan 01 01:07:42 runnervmee2he login[3940]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
+Jan 01 01:07:47 runnervmee2he dbus-broker-launch[3920]: Activation request for 'org.freedesktop.Avahi' failed: The systemd unit 'dbus-org.freedesktop.Avahi.service' could not be found.
+Jan 01 01:07:47 runnervmee2he geoclue[4308]: Failed to connect to avahi service: Daemon not running
+Jan 01 01:07:47 runnervmee2he wireplumber[4306]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 01:07:47 runnervmee2he wireplumber[4306]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 01:07:47 runnervmee2he wireplumber[4306]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 01:07:47 runnervmee2he wireplumber[4306]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 01:07:47 runnervmee2he wireplumber[4306]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 01:07:47 runnervmee2he wireplumber[4306]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 01:07:47 runnervmee2he wireplumber[4306]: spa.bluez5: BlueZ system service is not available
+Jan 01 01:07:47 runnervmee2he udisksd[4233]: Error statting /swapfile: No such file or directory
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.Lockdown as a last-resort fallback
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.Access as a last-resort fallback
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.Settings as a last-resort fallback
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.FileChooser as a last-resort fallback
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.AppChooser as a last-resort fallback
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.Print as a last-resort fallback
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.Notification as a last-resort fallback
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.Inhibit as a last-resort fallback
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.Account as a last-resort fallback
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.Email as a last-resort fallback
+Jan 01 01:07:47 runnervmee2he /usr/lib/xdg-desktop-portal[4383]: Choosing gtk.portal for org.freedesktop.impl.portal.DynamicLauncher as a last-resort fallback
+Jan 01 01:08:58 runnervmee2he systemd[3951]: xdg-desktop-portal-gtk.service: Failed with result 'exit-code'.
