@@ -1,76 +1,57 @@
-ba9aeff20bd66a7dba388b36b29dca5153ce3dab
+c7613ac7a3f04cc63f8609b9de074cf1c04e5467
 
 === the addons of Ratel
 --- PASS: TestBytes (0.00s)
 --- PASS: TestWrong (0.00s)
 --- PASS: TestReal (0.00s)
 PASS
-ok  	ratel.app/addon/bus	0.008s
-    access_test.go:38: 16 items in 31.483154ms true
---- PASS: TestWindow (2.06s)
+ok  	ratel.app/addon/bus	0.006s
+    access_test.go:38: 16 items in 24.738231ms true
+--- PASS: TestWindow (2.09s)
 PASS
-ok  	ratel.app/addon/access	2.063s
---- PASS: TestPane (1.18s)
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: b has ink 0, rows 11 wide 11 pitch 7 buffer 7f8b9401aa80 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: d has ink 0, rows 11 wide 11 pitch 8 buffer 7f8b9401aa80 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: f has ink 0, rows 11 wide 11 pitch 5 buffer 7f8b9401aa40 kind 2 left 5 top 5
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: g has ink 0, rows 10 wide 10 pitch 8 buffer 7f8b9401ac20 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: h has ink 0, rows 11 wide 11 pitch 7 buffer 7f8b9401aa80 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: i has ink 0, rows 10 wide 10 pitch 2 buffer 7f8b9401ac80 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: j has ink 0, rows 13 wide 13 pitch 4 buffer 7f8b9401aa40 kind 2 left 4 top 4
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: k has ink 0, rows 11 wide 11 pitch 7 buffer 7f8b9401aa80 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: l has ink 0, rows 11 wide 11 pitch 2 buffer 7f8b9401ac80 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: p has ink 0, rows 10 wide 10 pitch 7 buffer 7f8b9401ad10 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: q has ink 0, rows 10 wide 10 pitch 8 buffer 7f8b9401aa80 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: r has ink 0, rows 7 wide 7 pitch 5 buffer 7f8b9401aca0 kind 2 left 5 top 5
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: t has ink 0, rows 9 wide 9 pitch 5 buffer 7f8b9401acd0 kind 2 left 5 top 5
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: y has ink 0, rows 10 wide 10 pitch 8 buffer 7f8b9401aa80 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: B has ink 0, rows 9 wide 9 pitch 7 buffer 7f8b9401ad10 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: E has ink 0, rows 9 wide 9 pitch 7 buffer 7f8b9401aae0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: F has ink 0, rows 9 wide 9 pitch 6 buffer 7f8b9401acd0 kind 2 left 6 top 6
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: H has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401aae0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: I has ink 0, rows 9 wide 9 pitch 2 buffer 7f8b9401ac80 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: J has ink 0, rows 12 wide 12 pitch 4 buffer 7f8b9401aa40 kind 2 left 4 top 4
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: K has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401aae0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: L has ink 0, rows 9 wide 9 pitch 7 buffer 7f8b9401aae0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: N has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401aae0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: P has ink 0, rows 9 wide 9 pitch 7 buffer 7f8b9401ad10 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: Q has ink 0, rows 11 wide 11 pitch 10 buffer 7f8b9401ab30 kind 2 left 10 top 10
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: R has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401aae0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: S has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401aae0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: U has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401ad10 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 0 has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401aae0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 1 has ink 0, rows 9 wide 9 pitch 7 buffer 7f8b9401ad10 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 2 has ink 0, rows 9 wide 9 pitch 7 buffer 7f8b9401aae0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 3 has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401aae0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 4 has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401aae0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 5 has ink 0, rows 9 wide 9 pitch 7 buffer 7f8b9401aae0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 6 has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401aae0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 7 has ink 0, rows 9 wide 9 pitch 7 buffer 7f8b9401aae0 kind 2 left 7 top 7
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 8 has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401ad10 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: 9 has ink 0, rows 9 wide 9 pitch 8 buffer 7f8b9401aae0 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: é has ink 0, rows 10 wide 10 pitch 8 buffer 7f8b9401aa80 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: ë has ink 0, rows 10 wide 10 pitch 8 buffer 7f8b9401aa80 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: ? has ink 0, rows 9 wide 9 pitch 6 buffer 7f8b9401aa40 kind 2 left 6 top 6
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 13 points: ! has ink 0, rows 9 wide 9 pitch 3 buffer 7f8b9401aca0 kind 2 left 3 top 3
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: b has ink 0, rows 11 wide 11 pitch 8 buffer 7f8b9401aa80 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: d has ink 0, rows 11 wide 11 pitch 9 buffer 7f8b9401abb0 kind 2 left 9 top 9
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: f has ink 0, rows 11 wide 11 pitch 6 buffer 7f8b9401a010 kind 2 left 6 top 6
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: g has ink 0, rows 11 wide 11 pitch 9 buffer 7f8b9401abb0 kind 2 left 9 top 9
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: h has ink 0, rows 11 wide 11 pitch 8 buffer 7f8b9401aa80 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: i has ink 0, rows 11 wide 11 pitch 2 buffer 7f8b9401a930 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: j has ink 0, rows 14 wide 14 pitch 4 buffer 7f8b9401acd0 kind 2 left 4 top 4
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: k has ink 0, rows 11 wide 11 pitch 8 buffer 7f8b9401aa80 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: l has ink 0, rows 11 wide 11 pitch 2 buffer 7f8b9401a930 kind 2 left 2 top 2
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: p has ink 0, rows 11 wide 11 pitch 8 buffer 7f8b9401aa80 kind 2 left 8 top 8
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: q has ink 0, rows 11 wide 11 pitch 9 buffer 7f8b9401abb0 kind 2 left 9 top 9
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: r has ink 0, rows 8 wide 8 pitch 6 buffer 7f8b94019710 kind 2 left 6 top 6
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: t has ink 0, rows 10 wide 10 pitch 6 buffer 7f8b9401a010 kind 2 left 6 top 6
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: y has ink 0, rows 11 wide 11 pitch 9 buffer 7f8b9401abb0 kind 2 left 9 top 9
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: B has ink 0, rows 11 wide 11 pitch 9 buffer 7f8b9401abb0 kind 2 left 9 top 9
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: C has ink 0, rows 11 wide 11 pitch 10 buffer 7f8b9401ab30 kind 2 left 10 top 10
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: D has ink 0, rows 11 wide 11 pitch 10 buffer 7f8b9401ab30 kind 2 left 10 top 10
-    glass_test.go:101: /usr/share/fonts/TTF/DejaVuSans.ttf Book, 15 points: E has ink 0, rows 11 wide 11 pitch 8 buffer 7f8b9401aa80 kind 2 left 8 top 8
+ok  	ratel.app/addon/access	2.100s
+--- PASS: TestPane (1.21s)
+--- PASS: TestFont (0.07s)
+--- PASS: TestCanvas (0.00s)
+    glass_test.go:154: no xdotool:  exit status 1 X Error of failed request:  BadWindow (invalid Window parameter)
+          Major opcode of failed request:  3 (X_GetWindowAttributes)
+          Resource id in failed request:  0x28
+          Serial number of failed request:  35
+          Current serial number in output stream:  36
+        
+--- SKIP: TestWindow (0.75s)
+--- PASS: TestAt (0.00s)
+PASS
+ok  	ratel.app/addon/glass	2.034s
+--- PASS: TestIcon (0.02s)
+PASS
+ok  	ratel.app/addon/tray	0.022s
+--- PASS: TestCodes (0.00s)
+PASS
+ok  	ratel.app/addon/input	0.003s
+--- PASS: TestPicture (0.04s)
+    out_linux_test.go:35: Nova Camera /dev/video0 tells who looks: true
+    out_linux_test.go:45: ffmpeg: <nil>
+--- PASS: TestOut (3.09s)
+    camera_test.go:176: open 164.485229ms
+    camera_test.go:184: late 100 ms
+    camera_test.go:184: late 80 ms
+    camera_test.go:145: /tmp/TestFile2964070527/002/-i %d 'a.mkv: there is no video in it
+    camera_test.go:145: camera.go: this is not a file or address with video
+    camera_test.go:145: there is no camera, file or address "no such camera". These cameras are there: none
+    camera_test.go:184: late 80 ms
+    camera_test.go:145: http://127.0.0.1:1/x: nothing answers at this address
+    camera_test.go:145: http://user:xxxxx@127.0.0.1:1/x: nothing answers at this address
+    camera_test.go:145: there is no camera, file or address "-version". These cameras are there: none
+    camera_test.go:145: there is no camera, file or address "video=x:audio=y". These cameras are there: none
+--- PASS: TestFile (1.32s)
+    camera_test.go:184: late 80 ms
+    camera_test.go:184: late 100 ms
+    camera_test.go:184: late 100 ms
+    camera_test.go:196: http://127.0.0.1:43829/stop sends nothing
+--- PASS: TestLive (15.46s)
+PASS
+ok  	ratel.app/addon/camera	18.589s
 
 === the checks on the desktop
 light.png | Plain words stay mail jan.peeters@example.com | Plain words stay
@@ -86,18 +67,18 @@ typed 11 characters in edit "Voornaam"
 typed 3 characters in edit "Voornaam"
 clicked button "Bewaren"
 back: Area{left: 102, top: 140, right: 466, bottom: 404} was Area{left: 102, top: 140, right: 466, bottom: 404}
-idle: 0.002 2.004
-bar: [0, 0, 0] [35, 17, 65] edge: [0, 0, 0] [115, 73, 168] middle: [0, 0, 0] [0, 0, 0]
-her own picture: 0.30 s [0, 0, 0] [0, 0, 0]
-reads: | )
+idle: 0.002 2.005
+bar: [0, 0, 0] [35, 17, 65] edge: [0, 0, 0] [117, 74, 170] middle: [0, 0, 0] [0, 0, 0]
+her own picture: 0.31 s [0, 0, 0] [0, 0, 0]
+reads: "
 test screen: Area{left: 58, top: 203, right: 1224, bottom: 879} 0 68
-00:26:40 webcam: on
+00:35:15 webcam: on
 webcam: 2073600 238 51 119
-00:26:44 webcam: off, 125 pictures
+00:35:19 webcam: off, 124 pictures
 0.3 s | Verplaats dat venster naar het grote scherm. | Verplaats dat venster naar het grote scherm. | nl
-0.2 s | Hoe laat is het? | Hoe laat is het? | nl
-0.2 s | Stop. | Stop | nl
-5.1 s | Ja. | Ja? | nl
+0.3 s | Hoe laat is het? | Hoe laat is het? | nl
+0.2 s | Stop. | Stop! | nl
+5.3 s | Ja. | Ja? | nl
 call: on, discord with mic
 a call: ["discord"] 		application.name = "discord"
 		application.process.binary = "discord"
@@ -124,11 +105,11 @@ ok     arch: his voice and a sound in a call
 9 of 11 tests passed, none checked for memory leaks
 
 === the whole program
-fake/speak for linux, 2.01 s
+fake/speak for linux, 2.09 s
 volume: 100%, then 88%
-volume: 88%, then 76%
-volume: 76%, then 76%
+volume: 88%, then 88%
 FAILED: she did not do it
+volume: 88%, then 76%
 locked: 76%, then 76%
 
 === log
@@ -143,30 +124,30 @@ ready: zeg 'hey nova'
 wake via transcript: hey nova
 reel: taste: no notes: exit status 255
 heard (nl): Volume omlaag.
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 3798, needs 150
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 3771, needs 150
 say: Oké.
-voice: first sound after 0.06 s
+voice: first sound after 0.07 s
 watch agenda: Hermes gave no list
 wake via transcript: hey nova
-heard (nl): Volume omlaag.
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 2936, needs 150
-say: Oké.
-own voice in the microphone: 0.38
-voice: first sound after 0.06 s
-wake via transcript: hey nova
-heard (nl): Volumeomlag
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 1946, needs 150
+heard (nl): Volumen omlaag.
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 2636, needs 150
 claude does not start: exec: "claude": executable file not found in $PATH
 claude does not start: exec: "claude": executable file not found in $PATH
 claude does not start: exec: "claude": executable file not found in $PATH
 claude does not start: exec: "claude": executable file not found in $PATH
 took 0.0 s, of which 0.0 s on the screen, 0 calls
 say: Claude start niet op deze laptop.
-own voice in the microphone: 0.00
-voice: first sound after 0.15 s
+own voice in the microphone: 0.33
+voice: first sound after 0.12 s
 wake via transcript: hey nova
 heard (nl): Volume omlaag.
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 1890, needs 150
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 1871, needs 150
+say: Oké.
+own voice in the microphone: 0.00
+voice: first sound after 0.07 s
+wake via transcript: hey nova
+heard (nl): Volume omlaag.
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 1989, needs 150
 say: De pc is vergrendeld.
 own voice in the microphone: 0.00
-voice: first sound after 0.11 s
+voice: first sound after 0.12 s
