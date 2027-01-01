@@ -1,0 +1,30 @@
+af8f96212968d2b66ad0b20b1922b6a1e9fc5678
+=== stand
+  File "/__w/nova/nova/nova/stand/stand.py", line 73
+    ifos.path.exists(SAVED):
+                           ^
+SyntaxError: invalid syntax
+=== test_calibrate
+Traceback (most recent call last):
+  File "/__w/nova/nova/nova/stand/test_calibrate.py", line 6, in <module>
+    import stand
+  File "/__w/nova/nova/nova/stand/stand.py", line 73
+    ifos.path.exists(SAVED):
+                           ^
+SyntaxError: invalid syntax
+=== test_nova
+Traceback (most recent call last):
+  File "/__w/nova/nova/nova/stand/test_nova.py", line 7, in <module>
+    import stand
+  File "/__w/nova/nova/nova/stand/stand.py", line 73
+    ifos.path.exists(SAVED):
+                           ^
+SyntaxError: invalid syntax
+=== test_train
+Traceback (most recent call last):
+  File "/__w/nova/nova/nova/stand/test_train.py", line 8, in <module>
+    import stand
+  File "/__w/nova/nova/nova/stand/stand.py", line 73
+    ifos.path.exists(SAVED):
+                           ^
+SyntaxError: invalid syntax
