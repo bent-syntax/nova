@@ -1,0 +1,7 @@
+{
+  "uuid": "nova@bent-syntax.github.io",
+  "name": "Nova",
+  "description": "Lets the voice assistant Nova see and move the windows, and take a picture of the screen.",
+  "url": "https://github.com/bent-syntax/nova",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51", "52"]
+}

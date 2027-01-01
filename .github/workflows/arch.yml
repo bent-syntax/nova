@@ -1,6 +1,7 @@
 name: Arch Linux
 on:
   push:
+    branches-ignore: [ci-log]
   workflow_dispatch:
 permissions: {contents: write}
 jobs:
@@ -43,9 +44,71 @@ jobs:
           sudo -u tester --preserve-env=GITHUB_WORKSPACE env HOME=/home/tester RATEL_SOURCE=$GITHUB_WORKSPACE/nova/arch/src/ratel bash arch/test.sh 2>&1 | tee /tmp/arch.log
       - name: The output of the test on the branch ci-log
         if: always() && github.ref_name != 'main'
+        env: {TOKEN: "${{ github.token }}"}
+        run: bash nova/arch/ci-log.sh log.txt /tmp/arch.log
+
+  # Windows, typing, clicking and pictures on the other desktops. Without the package and the models: only her hands.
+  wayland:
+    runs-on: ubuntu-latest
+    container: {image: "archlinux:latest", options: --privileged --pid=host -v /dev:/dev -v /run/udev:/run/udev}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {desk: sway, packages: sway seatd swayidle}
+          - {desk: kde, packages: kwin spectacle}
+          - {desk: gnome, packages: gnome-shell}
+    steps:
+      - name: Packages
+        run: |
+          pacman -Syu --noconfirm --needed git go sudo dbus foot zenity at-spi2-core ttf-dejavu xorg-xwayland wl-clipboard wtype grim ffmpeg mesa \
+            tesseract tesseract-data-eng tesseract-data-nld ${{ matrix.packages }} > /dev/null
+          useradd -m tester
+      - name: A mouse, a keyboard and a graphics card in the kernel of the machine below
+        run: |
+          nsenter -t 1 -m -u -n -i sh -c 'apt-get install -y linux-modules-extra-$(uname -r) > /dev/null 2>&1; modprobe uinput; modprobe vkms; sleep 1
+            chmod 666 /dev/uinput /dev/dri/*; ls -l /dev/uinput /dev/dri' || true
+      - uses: actions/checkout@v4
+        with: {path: nova}
+      - name: Build
+        run: |
+          git clone -q -b "$GITHUB_REF_NAME" https://github.com/bent-syntax/ratel || git clone -q https://github.com/bent-syntax/ratel
+          (cd ratel && go build -trimpath -o /usr/local/bin/ratel .)
+          install -Dm644 -t /usr/share/gnome-shell/extensions/nova@bent-syntax.github.io nova/arch/gnome/*
+          chown -R tester . && cd nova && sudo -u tester env HOME=/home/tester ratel build nova.ratel -o /tmp/nova && install -m755 /tmp/nova /usr/local/bin/nova
+      - name: Try her hands
+        timeout-minutes: 8
         shell: bash
         run: |
-          mkdir /tmp/out; cd /tmp/out; git init -q -b ci-log
-          { echo "$GITHUB_SHA"; cat /tmp/arch.log || echo 'it did not come to the test: see the steps before'; } > log.txt
-          git add log.txt; git -c user.name=ci -c user.email=ci@localhost commit -q -m "Test of $GITHUB_SHA"
-          git push -q -f "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" ci-log
+          set -o pipefail
+          mkdir -p /run/dbus; dbus-daemon --system --fork || true
+          if command -v seatd; then SEATD_VTBOUND=0 seatd -g tester > /tmp/seatd.log 2>&1 & fi
+          cd nova       # in the network of the machine: only there udev tells about a new mouse
+          nsenter -t 1 -n sudo -u tester env HOME=/home/tester PATH=/usr/local/bin:/usr/bin bash arch/wayland.sh ${{ matrix.desk }} 2>&1 | tee /tmp/hands.log
+      - name: The output of the test on the branch ci-log
+        if: always() && github.ref_name != 'main'
+        env: {TOKEN: "${{ github.token }}"}
+        run: bash nova/arch/ci-log.sh ${{ matrix.desk }}.txt /tmp/hands.log nova/fake/window.jpg nova/fake/bar.jpg
+
+  # The program of the LEGO stand, on a pretend brick.
+  stand:
+    runs-on: ubuntu-latest
+    container: {image: "archlinux:latest"}
+    timeout-minutes: 15
+    steps:
+      - run: pacman -Syu --noconfirm --needed git python > /dev/null
+      - uses: actions/checkout@v4
+        with: {path: nova}
+      - name: Its tests, all at the same time
+        shell: bash
+        run: |
+          cd nova/stand
+          try() { timeout 600 python "$@" > "/tmp/$1.log" 2>&1; echo "$* ended with $? after $SECONDS s" >> "/tmp/$1.log"; }
+          try stand.py test & try test_calibrate.py & try test_nova.py & try test_train.py & wait
+          for t in stand test_calibrate test_nova test_train; do echo "=== $t"; tail -n 25 "/tmp/$t.py.log"; done | tee /tmp/stand.log
+          [ "$(grep -c 'ended with 0 ' /tmp/stand.log)" = 4 ]
+      - name: The output of the test on the branch ci-log
+        if: always() && github.ref_name != 'main'
+        env: {TOKEN: "${{ github.token }}"}
+        run: bash nova/arch/ci-log.sh stand.txt /tmp/stand.log

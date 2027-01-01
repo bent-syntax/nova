@@ -1,0 +1,173 @@
+// Nova's hands on a Wayland desktop: Sway, KDE or GNOME, with two screens that nobody sees. Only for arch/wayland.sh.
+use "../nova.ratel"
+use "camera"
+use "io"
+use "os"
+use "os/exec"
+use "strings"
+
+let WL_KEYS = env("NOVA_NO_INPUT") == ""            // does this desktop read the mouse and keyboard of the addon input here?
+
+fn wl_find(title: str) -> int {
+    let end = now() + 10.0
+    while now() < end {
+        for w in pc_windows() { if w.title == title { return w.h } }
+        sleep(0.2)
+    }
+    0
+}
+// A terminal with that colour, that runs this.
+fn wl_foot(title: str, color: str, script: str) -> int! {
+    lx_start("foot", ["--title=" + title, "--window-size-pixels=600x400", "sh", "-c", "printf '\\033]11;" + color + "\\007'; " + script])?
+    let h = wl_find(title)
+    if h == 0 { fail "no window {title}" }
+    h
+}
+fn wl_file(name: str) -> str { env("NOVA_SHOTS") + "/" + name }
+fn wl_read(name: str) -> str { strings.trimSpace(read_file(wl_file(name)) catch { "" }) }
+fn wl_at(p: &camera.Picture, x: int, y: int) -> [int] { map(p.Pix[(y * p.W + x) * 3..(y * p.W + x) * 3 + 3], fn(b: byte) -> int { int(b) }) }
+fn wl_like(a: [int], b: [int]) -> bool { abs(a[0] - b[0]) < 5 && abs(a[1] - b[1]) < 5 && abs(a[2] - b[2]) < 5 }
+
+test "wayland: the list of windows, and which one is in front" {
+    print("desktop:", LX_DESK, lx_screens(), pc_monitors())
+    assert len(pc_monitors()) == 2
+    let a = wl_foot("een", "#204060", "cat > " + wl_file("een.txt"))?
+    let b = wl_foot("twee", "#604020", "cat > " + wl_file("twee.txt"))?
+    for w in lx_windows() { print(w) }
+    assert a != b && lx_window(a).win.exe == "foot" && lx_window(a).pid > 0
+    assert lx_focus(a) && lx_front() == a
+    assert lx_focus(b) && lx_front() == b
+    assert ui_focus(a)? && ui_front() == a
+}
+
+test "wayland: a window to another screen and back" {
+    let a = wl_find("een")
+    let mons = pc_monitors()
+    let inside = fn(h: int, role: int) -> bool { lx_window(h).area.left >= mons[role].left && lx_window(h).area.left < mons[role].right }
+    lx_place(a, 3)?
+    sleep(0.5)
+    let before = pc_where(a)
+    print("on 3:", before.area)
+    assert inside(a, 3)
+    lx_place(a, 2)?
+    sleep(0.5)
+    print("on 2:", lx_window(a).area)
+    assert inside(a, 2) && !inside(a, 3)
+    pc_place([before])
+    sleep(0.5)
+    let now_at = lx_window(a).area
+    print("back:", now_at)
+    assert inside(a, 3) && (LX_DESK == "sway" || abs(now_at.left - before.area.left) < 3 && abs(now_at.top - before.area.top) < 3 && abs(now_at.right - before.area.right) < 3)
+}
+
+test "wayland: large, small and back" {
+    let a = wl_find("een")
+    let wide = fn() -> int { lx_window(a).area.right - lx_window(a).area.left }
+    lx_do(a, "maximize")
+    sleep(1.0)
+    print("large:", lx_window(a).area)
+    assert wide() > 1500
+    lx_do(a, "restore")
+    sleep(1.0)
+    print("back:", lx_window(a).area)
+    assert wide() < 1500
+    lx_do(a, "minimize")
+    sleep(1.0)
+    print("in front when it is small:", lx_window(lx_front()).win.title)
+    assert lx_front() != a
+    assert lx_focus(a)
+}
+
+test "wayland: a picture" {
+    let a = wl_find("een")
+    assert lx_focus(a)
+    sleep(1.0)
+    let r = lx_window(a).area
+    let p = camera.decode(lx_grab(r)?)?
+    print("picture:", r, p.W, p.H, wl_at(p, p.W / 2, p.H / 2))
+    write_file(wl_file("window.jpg"), str(p.jpeg()))?
+    assert abs(p.W - (r.right - r.left)) < 3 && wl_like(wl_at(p, p.W / 2, p.H / 2), [0x20, 0x40, 0x60])
+    assert len(ui_screenshot(a, 0, false)?) > 500
+    assert len(ui_screenshot(0, 3, true)?) > 500
+}
+
+test "wayland: her bar, and not in her own pictures" {
+    let m = pc_monitors()[3]
+    let area = lx_box(m.left, m.top, m.right - m.left, 200)
+    let middle = (m.right - m.left) / 2
+    let clear = camera.decode(lx_grab_all(area)?)?
+    let mut c = exec.command("nova", "overlay")
+    let to = c.stdinPipe()?
+    c.stderr = os.stderr
+    c.stdout = os.stdout
+    c.start()?
+    io.writeString(to, `{"state":"listen","text":"Ik luister","aura":false,"screen":0}` + "\n")?
+    sleep(3.0)
+    let with = camera.decode(lx_grab_all(area)?)?
+    let t = now()
+    let hers = camera.decode(lx_grab(area)?)?
+    print("bar:", wl_at(clear, middle, 20), wl_at(with, middle, 20), "in her own picture, {now() - t:.2} s:", wl_at(hers, middle, 20))
+    write_file(wl_file("bar.jpg"), str(with.jpeg()))?
+    assert !equal(wl_at(clear, middle, 20), wl_at(with, middle, 20)) && wl_like(wl_at(clear, middle, 20), wl_at(hers, middle, 20))
+    to.close()?
+    c.wait()?
+}
+
+test "wayland: the clipboard" {
+    lx_copy_text("één\ntwee")?
+    assert lx_ask("wl-paste", ["-n", "-t", "text/plain"]) == "één\ntwee"
+}
+
+test "wayland: typing" {
+    if !WL_KEYS { print("not tested: no keyboard here"); return }
+    let a = wl_find("een")
+    assert lx_focus(a)
+    lx_copy_text("van hem")?
+    lx_type("één twee", false)?
+    lx_press(["enter"])?
+    sleep(1.0)
+    print("typed:", wl_read("een.txt"))
+    assert wl_read("een.txt") == "één twee" && lx_ask("wl-paste", ["-n", "-t", "text/plain"]) == "van hem"
+}
+
+test "wayland: the mouse" {
+    if !WL_KEYS { print("not tested: no mouse here"); return }
+    for right in [false, true] {
+        os.remove(wl_file("muis.txt")) catch { }
+        let h = wl_foot("muis", "#206040", "stty raw -echo; printf '\\033[?1000h'; head -c 6 | od -An -tu1 > " + wl_file("muis.txt"))?
+        assert lx_focus(h)
+        sleep(0.5)
+        let r = lx_window(h).area
+        lx_mouse(pc_half(r.left + r.right), pc_half(r.top + r.bottom), false, right)?
+        sleep(1.0)
+        print("mouse:", wl_read("muis.txt"))
+        assert strings.hasPrefix(strings.join(strings.fields(wl_read("muis.txt")), " "), pick(right, "27 91 77 34", "27 91 77 32"))
+    }
+    let idle = away_idle()
+    sleep(3.0)
+    print("idle:", idle, away_idle())
+    assert away_idle() >= 2.0
+}
+
+test "wayland: buttons by their text" {
+    lx_start("zenity", ["--forms", "--title=Naam", "--text=Wie ben je", "--add-entry=Voornaam", "--ok-label=Bewaren", "--cancel-label=Weg"])?
+    let h = wl_find("Naam")
+    assert h != 0
+    assert ui_focus(h)?
+    sleep(1.0)
+    let page = ui_look(0, "", 60)?
+    print(page)
+    assert strings.contains(page, "button \"Bewaren\"")
+    print(ui_click("Opslaan|Bewaren", false, false)?)
+    sleep(1.0)
+    assert !pc_there(h)
+}
+
+test "wayland: closing" {
+    for t in ["een", "twee"] {
+        let h = wl_find(t)
+        assert pc_close(t)
+        sleep(0.5)
+        assert !pc_there(h)
+    }
+}

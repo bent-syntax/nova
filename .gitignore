@@ -3,6 +3,7 @@
 *.log
 *.err
 *.json
+!arch/gnome/metadata.json
 *.keystore
 *password*
 *token*
