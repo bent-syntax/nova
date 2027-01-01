@@ -1,5 +1,5 @@
 #!/bin/bash
-# The real desktop Oxide on a screen that nobody sees (a window in a KWin without a screen): typing to Nova in its panel and in her own window, and then her hands. Claude is a fake.
+# The real desktop Oxide on a screen that nobody sees, as a window in a Sway or KWin without a screen (oxide.sh sway|kde): typing to Nova in its panel and in her own window, and then her hands. Claude is a fake.
 # Needs oxide, oxide-ctl, quickshell, ratel and nova. For .github/workflows/arch.yml.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -21,9 +21,26 @@ press() {
     echo "$1 is at ${at:-no place}"; [ -n "$at" ] && oxide-ctl input click $at
 }
 
+# how many windows with this at the start of their title; or the number of the first
+windows() { oxide-ctl state | python -c 'import json, sys
+s = json.load(sys.stdin); w = [w["uid"] for w in s.get("state", s)["windows"] if w["title"].startswith(sys.argv[1])]; print(w[0] if sys.argv[2:] and w else len(w))' "$@"; }
+
+# there is no login here, and no answer counts as locked
+mkdir -p fake/bin; echo no > fake/locked
+printf '#!/bin/sh\ncase "$*" in *Display*) echo 1;; *LockedHint*) cat %s/locked;; esac\n' "$shots" > fake/bin/loginctl; chmod +x fake/bin/loginctl; export PATH=$shots/bin:$PATH
+
+echo "=== with a made-up panel and an invisible browser"
+for t in test_oxide test_chat; do timeout 150 ratel run $t.ratel > fake/$t.log 2>&1; ok $t $?; tail -n 12 fake/$t.log; done
+
 ratel build test_chat.ratel -o fake/serve || exit 1
-kwin_wayland --virtual --width 2640 --height 1200 --no-lockscreen --socket oxhost > fake/host.log 2>&1 &
-until_ 20 test -S "$XDG_RUNTIME_DIR/oxhost" || { echo "FAILED: no KWin"; tail -20 fake/host.log; exit 1; }
+case ${1:-sway} in
+kde) kwin_wayland --virtual --width 2640 --height 1200 --no-lockscreen --socket oxhost > fake/host.log 2>&1 & host=oxhost;;
+sway)
+    printf '%s\n' 'output HEADLESS-1 resolution 2560x1080' 'default_border none' "exec echo \$WAYLAND_DISPLAY > $shots/host" > fake/sway.conf; rm -f fake/host
+    WLR_BACKENDS=headless WLR_RENDERER=pixman sway -c fake/sway.conf > fake/host.log 2>&1 &
+    until_ 20 test -s fake/host; host=$(cat fake/host);;
+esac
+until_ 20 test -S "$XDG_RUNTIME_DIR/$host" || { echo "FAILED: no desktop to hide it in"; tail -20 fake/host.log; exit 1; }
 
 nova-oxide; ok "nova-oxide makes the shell" $?
 nova-oxide > /dev/null; ok "and again, as after an update" $?
@@ -31,9 +48,9 @@ grep -nF -e 'command: [' -e c084fc "$HOME/.config/oxide/shells/nova/"{AIClient,T
 printf '[own]\nshell = true\n[shell]\nactive = "nova"\n' > "$HOME/.config/oxide/oxide.toml"
 
 export XDG_CURRENT_DESKTOP=oxide
-WAYLAND_DISPLAY=oxhost OXIDE_NORMAL=1 OXIDE_SIZE=2560x1080 OXIDE_OUTPUTS=2 oxide --winit > fake/desk.log 2>&1 &
+WAYLAND_DISPLAY=$host OXIDE_NORMAL=1 OXIDE_SIZE=2560x1080 OXIDE_OUTPUTS=2 oxide --winit > fake/desk.log 2>&1 &
 until_ 30 oxide-ctl state; ok "Oxide runs" $?
-WAYLAND_DISPLAY=$(sed 's/\x1b\[[0-9;]*m//g' fake/desk.log | grep -o 'wayland-[0-9]*' | head -1); export WAYLAND_DISPLAY
+WAYLAND_DISPLAY=$(sed 's/\x1b\[[0-9;]*m//g' fake/desk.log | grep -o 'name="wayland-[0-9]*' | head -1 | cut -d '"' -f 2); export WAYLAND_DISPLAY
 echo "=== Oxide on $WAYLAND_DISPLAY"; oxide-ctl state | head -c 1500; echo
 sleep 5
 
@@ -52,32 +69,35 @@ sleep 1; picture panel; press Allow
 until_ 10 says 'say: gekocht'; ok "the button Allow" $?
 sleep 1; oxide-ctl input type xkoop; oxide-ctl input key Return; sleep 3; press Deny
 until_ 10 says 'say: niet gekocht'; ok "the button Deny" $?
-sleep 1; picture answers
+echo yes > fake/locked; sleep 1.5; oxide-ctl input type xslot; oxide-ctl input key Return
+until_ 10 says 'say: De pc is vergrendeld.'; ok "a locked PC refuses" $?; says 'Antwoord op xslot'; [ $? != 0 ]; ok "and Claude does not hear it" $?
+echo no > fake/locked; sleep 1.5; picture answers
 oxide-ctl ipc ai toggle; sleep 2
 
 echo "=== her own window"
 nova chat > fake/chat.log 2>&1 & chat=$!
-window() { oxide-ctl state | grep -q '"Nova chat'; }
+window() { [ "$(windows 'Nova chat')" = 1 ]; }
 until_ 30 window; ok "nova chat opens a window" $?
 sleep 4; oxide-ctl input type 'xvenster'; oxide-ctl input key Return
 until_ 15 says 'say: Antwoord op xvenster'; ok "typed in the window, and an answer" $?
 sleep 1; oxide-ctl input type xkoop; oxide-ctl input key Return; sleep 2; picture chat
 was=$(count 'say: gekocht'); press Toestaan; sleep 2; [ "$(count 'say: gekocht')" -gt "$was" ]; ok "the button Toestaan" $?
 timeout 10 nova chat; ok "a second one ends" $?
-[ "$(oxide-ctl state | grep -o '"Nova chat' | wc -l)" = 1 ]; ok "and there is one window" $?
-oxide-ctl window "$(oxide-ctl state | python -c 'import json, sys
-s = json.load(sys.stdin); print(next(w["uid"] for w in s.get("state", s)["windows"] if w["title"].startswith("Nova chat")))')" close
+window; ok "and there is one window" $?
+oxide-ctl window "$(windows 'Nova chat' first)" close > /dev/null
 gone() { ! kill -0 $chat; }
 until_ 20 gone; ok "it ends with its window" $?
 cat fake/chat.log
 echo "=== what Nova heard"; cat fake/serve.log
 
 echo "=== her hands"
+DISPLAY=$(grep -o 'XWayland ready on :[0-9]*' fake/desk.log | head -1 | grep -o ':[0-9]*'); export DISPLAY        # for her bar
 cp test/wayland.ratel fake/src/test/
 for f in *.ratel; do awk '/^test "/ { skip = 1 } !skip { print } /^}/ { skip = 0 }' "$f" > "fake/src/$f"; done
 timeout -s QUIT -k 5 200 ratel test fake/src/test/wayland.ratel > fake/checks.log 2>&1; hands=$?
 grep -v 'no leak check' fake/checks.log | uniq | cut -c1-400 | head -120
 echo "ended with $hands"; [ $hands = 0 ] || bad=1
-echo; echo "=== Oxide itself"; sed 's/\x1b\[[0-9;]*m//g' fake/desk.log | uniq | cut -c1-250 | tail -40
+echo; echo "=== Oxide itself"; sed 's/\x1b\[[0-9;]*m//g' fake/desk.log | uniq | cut -c1-250 | tail -25
+echo "=== what it is hidden in"; cut -c1-250 fake/host.log | tail -15
 echo "=== its shell"; tail -n 25 "$HOME"/.cache/oxide/{shell,assistant}.log | cut -c1-250
 exit $bad
