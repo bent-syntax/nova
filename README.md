@@ -47,6 +47,16 @@ Different from Windows:
 - The trained voice is only protected by the rights on its file, Windows encrypts it.
 - No sign-in on the locked screen of Windows, of course: she opens the lock of the desktop itself (`loginctl unlock-session`), after the same proof of who asks.
 
+### Typing to her in Oxide (a test)
+
+On the desktop [Oxide](https://github.com/veelvoer/oxide) you can also type to Nova, in its chat panel. Run `nova-oxide` once, as yourself, and again after an update of Oxide. It makes a copy of Oxide's shell in which the panel talks to Nova; Oxide's own files stay as they are. Then choose it in Settings > Advanced > Shells, and press Super+A. To go back, choose Oxide there again.
+
+- What you type counts as said at the PC: no voice check, and a locked PC refuses. What is risky is asked first, with the buttons in the panel. She answers there as text, not aloud.
+- While she types or clicks herself, the panel takes no new sentence. So she can never type to herself there.
+- Some commands only work by voice, such as learning your voice and the test screen. "New conversation" empties the panel, but Nova still knows the last requests.
+- She cannot switch the screens off there, and does not open Oxide's own lock.
+- **Never tried on a real Oxide.** `ratel run test_oxide.ratel` checks it with a made-up panel, a made-up desktop and a fake Claude.
+
 She never uses `sudo`. A command that does more than show something is asked first, every time. The rules are in `linux.ratel`.
 
 **What was tested, and where.** [This check](.github/workflows/arch.yml) runs after every push, on computers of GitHub without a real screen, microphone or user. It installs the package on a clean Arch, says "hey Nova, volume omlaag" to her with a computer voice and looks whether the volume goes down, and then that a locked PC refuses. It tries windows, typing, the mouse, pictures, the bar and buttons on X11, Sway, KDE and GNOME, a call and the webcam with programs that only pretend, and the stand with a pretend brick. **Never tried:** a real desktop that somebody uses, Hyprland, a real microphone or phone, a call in a real program, opening another lock than swaylock, the password question of polkit, Claude Code on Linux, Orca Slicer, and a real LEGO EV3.

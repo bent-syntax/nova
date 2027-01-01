@@ -1,0 +1,204 @@
+// Typing to Nova in the chat panel of the desktop Oxide (https://github.com/veelvoer/oxide). The panel starts "nova oxide" in place of its own oxide-ai and talks with it in lines of JSON.
+// That program only passes the lines on to the Nova that runs, over a socket in the folder of this session, where no other user can come.
+// What is typed there counts as said at the PC itself: no voice check, a locked PC refuses, and what is risky is asked first, with a button in the panel.
+// Her own hands must not ask or answer there: they do one thing at a time and wait while a question is open, and while they type or click no sentence is taken (Agent.handed).
+use "./desk.ratel"
+use "bufio"
+use "io"
+use "net"
+use "os"
+use "path/filepath"
+use "strings"
+use "sync"
+use "task"
+use "time"
+
+struct OxidePanel {
+    conn: net.Conn,
+    lock: &sync.Mutex,              // for writing
+    turn: &Msg,                     // the sentence that still waits for its end, nil is none
+    n: int,                         // the number of the last question
+    asked: int,                     // the question with buttons in the panel; 0 is none
+    open: &task.Queue<bool>,        // where the answer to that one goes, so that a late yes never answers a newer question
+}
+struct OxideLine { panel: &OxidePanel, m: &json.Value }
+let OXIDE_NONE: [OxideLine] = []
+let oxide_inbox = task.newQueue(OXIDE_NONE)             // read by the main loop
+let mut oxide_busy: [&OxidePanel] = []                  // the ones with a turn; only the main loop comes here
+
+fn oxide_event(kind: str) -> &json.Value { json.object().set("type", kind) }
+
+impl OxidePanel {
+    fn put(self, m: &json.Value) {
+        self.lock.lock()
+        self.conn.setWriteDeadline(time.now().add(time.Duration(500000000))) catch { }
+        io.writeString(self.conn, m.text() + "\n") catch { self.conn.close() catch { } }
+        self.lock.unlock()
+    }
+    // What the desk tells about this sentence: say, ask or status.
+    fn tell(mut self, src: &Msg, kind: str, text: str, answer: &task.Queue<bool>) {
+        if self.turn != src { return }
+        if kind == "status" { self.put(oxide_event("status").set("state", "").set("text", text)) }
+        else if kind == "ask" {
+            self.n += 1
+            self.asked = self.n
+            self.open = answer
+            self.put(oxide_event("tool_start").set("id", self.n).set("name", "nova").set("input", json.object()))
+            self.put(oxide_event("confirm").set("id", self.n).set("name", "nova").set("summary", text).set("risk", "low").set("all", false))
+        } else {
+            self.put(oxide_event("assistant_start"))
+            self.put(oxide_event("text_delta").set("text", text))
+            self.put(oxide_event("assistant_end"))
+        }
+    }
+    // The buttons go away.
+    fn settled(mut self, id: int, yes: bool, why: str) {
+        if id == self.asked {
+            self.asked = 0
+            self.open = nil
+        }
+        self.put(oxide_event("tool_result").set("id", id).set("ok", yes).set("output", why))
+    }
+}
+
+// Does this question still wait for its answer?
+fn oxide_waits(desk: &Desk, p: &OxidePanel) -> bool {
+    p.asked != 0 && p.open != nil && p.turn != nil && desk.job != nil && desk.job.src == p.turn && desk.job.question && desk.job.answer == p.open
+}
+
+fn oxide_stop(desk: &Desk, p: &OxidePanel) {
+    let m = p.turn
+    if m == nil { return }
+    let waits = len(filter(desk.todo, fn(w: Waiting) -> bool { w.src == m })) > 0
+    if waits {                                                  // what runs is of somebody else and goes on
+        desk.todo = filter(desk.todo, fn(w: Waiting) -> bool { w.src != m })
+        desk.answer(m, "Gestopt.", false)
+    } else { desk.hear("stop", m, true) }
+}
+
+// One line of a panel. wake: switches the PC on again when it sleeps.
+fn oxide_take(desk: &Desk, x: OxideLine, wake: fn(str)) {
+    let p = x.panel
+    match x.m.at("type").str() {
+        "user" => {
+            let text = strings.trimSpace(x.m.at("text").str())
+            if text == "" || p.turn != nil { return }
+            let m = new_msg(agent_cut(text, 4000))
+            m.locked = true                                     // it comes from this PC: refused when that is locked
+            m.back = fn(kind: str, said: str) {
+                let j = desk.job
+                p.tell(m, kind, said, if_open(j))
+            }
+            p.turn = m
+            push(oxide_busy, p)
+            p.put(oxide_event("turn_start"))
+            if now() < desk.agent.handed {
+                p.tell(m, "say", "Ik ben zelf nog aan het typen of klikken. Vraag het zo nog eens.", nil)
+                return
+            }
+            print("typed:", m.text)
+            wake(m.text)
+            desk.hear(m.text, m, true)
+        },
+        "confirm_reply" => {
+            let id = x.m.at("id").int()
+            let good = id == p.asked && oxide_waits(desk, p)
+            let yes = good && x.m.at("allow").kind() == "bool" && x.m.at("allow").bool() && !pc_locked()
+            p.settled(id, yes, pick(yes, "", "Denied"))
+            if good { desk.hear(pick(yes, "ja", "nee"), p.turn, true) }
+        },
+        "cancel" => oxide_stop(desk, p),
+        "reset" => {                                            // the panel is empty then, so nothing more about the old sentence
+            let m = p.turn
+            oxide_stop(desk, p)
+            p.turn = nil
+            p.asked = 0
+            if m != nil { p.put(oxide_event("done")) }
+        },
+        "gone" => {                                             // nobody can see the question any more
+            if oxide_waits(desk, p) { desk.hear("nee", p.turn, true) }
+            p.turn = nil
+        },
+        _ => { },
+    }
+}
+fn if_open(j: &Job) -> &task.Queue<bool> { if j == nil { nil } else { j.answer } }
+
+// Called by the main loop: what came in, and which sentences are ready.
+fn oxide_tick(desk: &Desk, wake: fn(str)) {
+    for p in oxide_busy { if p.asked != 0 && !oxide_waits(desk, p) { p.settled(p.asked, false, "Denied: too late") } }
+    while oxide_inbox.size() > 0 { oxide_take(desk, oxide_inbox.get(), wake) }
+    let mut rest: [&OxidePanel] = []
+    for p in oxide_busy {
+        let m = p.turn
+        if m == nil { continue }
+        if desk.job != nil && desk.job.src == m || len(filter(desk.todo, fn(w: Waiting) -> bool { w.src == m })) > 0 {
+            push(rest, p)
+            continue
+        }
+        if p.asked != 0 { p.settled(p.asked, false, "Denied") }
+        p.turn = nil
+        p.put(oxide_event("done"))
+    }
+    oxide_busy = rest
+}
+
+// ---------- the line ----------
+
+fn oxide_at() -> str! {
+    let dir = env("XDG_RUNTIME_DIR")
+    if dir == "" { fail "no folder of this session (XDG_RUNTIME_DIR)" }
+    filepath.join(dir, "nova-oxide.sock")
+}
+fn oxide_start() -> ! { oxide_serve(oxide_at()?)? }
+// Only for the Nova that runs: the file of an older one is taken away.
+fn oxide_serve(at: str) -> net.Listener! {
+    os.remove(at) catch { }
+    let l = net.listen("unix", at)?
+    os.chmod(at, 384) catch e {                                 // 0600
+        l.close() catch { }
+        fail "{e}"
+    }
+    task.start(fn() {
+        while true {
+            let c = l.accept() catch { break }
+            task.start(fn() { oxide_read(c) })
+        }
+    })
+    l
+}
+fn oxide_read(c: net.Conn) {
+    let p = &OxidePanel{conn: c, lock: &sync.Mutex{}, turn: nil, n: 0, asked: 0, open: nil}
+    p.put(oxide_event("ready").set("has_key", true).set("model", "Nova").set("permission", "safe").set("name", "Nova"))
+    let lines = bufio.newReaderSize(c, 65536)
+    while true {
+        let line = lines.readSlice(10) catch { break }          // also a line that is too long
+        let m = json.parse(str(line)) catch { break }
+        oxide_inbox.put(OxideLine{panel: p, m: m})
+    }
+    c.close() catch { }
+    oxide_inbox.put(OxideLine{panel: p, m: oxide_event("gone")})
+}
+
+// "nova oxide": waits for Nova and passes on both ways. It ends with either side; the panel then starts it again.
+fn oxide_main() -> ! { oxide_bridge(oxide_at()?, os.stdin, os.stdout)? }
+fn oxide_bridge(at: str, from: io.Reader, to: io.Writer) -> ! {
+    let out, into = io.pipe()
+    let gone = task.newFlag()
+    task.start(fn() {
+        io.copy(into, from) catch { }
+        into.close() catch { }
+        gone.set()
+    })
+    let mut c: net.Conn = nil
+    while c == nil {
+        c = net.dialTimeout("unix", at, time.Duration(1000000000)) catch { nil }
+        if c == nil && gone.wait(1.0) { return }
+    }
+    task.start(fn() {
+        io.copy(c, out) catch { }
+        c.close() catch { }
+    })
+    io.copy(to, c) catch { }
+    c.close() catch { }
+}

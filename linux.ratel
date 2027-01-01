@@ -49,6 +49,7 @@ fn lx_desk() -> str {
     else if env("WAYLAND_DISPLAY") == "" && env("DISPLAY") != "" { "x11" }
     else if strings.contains(env("XDG_CURRENT_DESKTOP"), "KDE") { "kde" }
     else if strings.contains(env("XDG_CURRENT_DESKTOP"), "GNOME") { "gnome" }
+    else if env("XDG_CURRENT_DESKTOP") == "oxide" { "oxide" }
     else { "" }
 }
 
@@ -144,8 +145,57 @@ test "linux: windows of KDE and GNOME" {
     assert lx_big_text(list) == "x" && lx_big_text(seven) == "7"
 }
 
+// Oxide (https://github.com/veelvoer/oxide): one line of JSON to its socket, one line back.
+fn lx_oxide(ask: &json.Value) -> &json.Value {
+    let at = if_empty(env("OXIDE_SOCKET"), filepath.join(env("XDG_RUNTIME_DIR"), "oxide.sock"))
+    let c = net.dialTimeout("unix", at, time.Duration(1000000000)) catch { return json.of(nil) }
+    c.setDeadline(time.now().add(time.Duration(3000000000))) catch { }
+    io.writeString(c, ask.text() + "\n") catch { }
+    let line = bufio.newReader(c).readString(10) catch { "" }
+    c.close() catch { }
+    json.parse(line) catch { json.of(nil) }
+}
+fn lx_oxide_state() -> &json.Value { lx_oxide(json.object().set("cmd", "get_state")).at("state") }
+fn lx_oxide_do(h: int, what: str) { lx_oxide(json.object().set("cmd", "window_op").set("uid", h).set("op", what)) }
+// It does not tell which process a window has, so that is looked up by the name of the program: first one of somebody else, which Nova asks about. None: 0, and then she asks too.
+fn lx_oxide_windows(state: &json.Value, procs: {int: str}) -> [LxWin] {
+    map(state.at("windows").items(), fn(w: &json.Value) -> LxWin {
+        let exe = lx_exe(0, w.at("app_id").str())
+        let mut pid = 0
+        for p in keys(procs) { if exe != "" && procs[p] == exe[..min(15, len(exe))] && (pid == 0 || lx_foreign(p)) { pid = p } }
+        let g: &json.Value = if w.at("target").at(2).int() > 0 { w.at("target") } else { w.at("geometry") }
+        LxWin{win: Win{h: w.at("uid").int(), title: w.at("title").str(), exe: exe}, pid: pid, area: lx_box(g.at(0).int(), g.at(1).int(), g.at(2).int(), g.at(3).int()), front: w.at("focused").bool()}
+    })
+}
+fn lx_oxide_screens(state: &json.Value) -> [LxScreen] {
+    map(state.at("outputs").items(), fn(s: &json.Value) -> LxScreen { LxScreen{name: s.at("name").str(), area: lx_box(s.at("x").int(), s.at("y").int(), s.at("width").int(), s.at("height").int()), main: false} })
+}
+// A window goes to the workspace that this screen shows.
+fn lx_oxide_to(h: int, screen: str) {
+    for s in lx_oxide_state().at("outputs").items() {
+        if s.at("name").str() == screen { lx_oxide(json.object().set("cmd", "window_op").set("uid", h).set("op", "move_to_workspace").set("workspace", s.at("workspace").int())) }
+    }
+    lx_oxide_do(h, "focus")
+}
+// The chat panel keeps the keyboard until a window gets it: without this she would type to herself.
+fn lx_oxide_keys() -> ! {
+    if LX_DESK != "oxide" { return }
+    let h = lx_front()
+    if h == 0 { fail "RuntimeError: No window has the keyboard." }
+    lx_oxide_do(h, "focus")
+    sleep(0.1)
+}
+test "linux: windows of Oxide" {
+    let s = json.parse(`{"active_workspace": 1, "windows": [{"uid": 7, "app_id": "org.mozilla.firefox", "title": "Mail", "workspace": 1, "focused": true, "geometry": [9, 9, 9, 9], "target": [4, 40, 950, 1000]}, {"uid": 8, "app_id": "foot", "title": "~", "focused": false, "geometry": [1, 2, 3, 4], "target": [0, 0, 0, 0]}], "outputs": [{"name": "DP-1", "width": 1920, "height": 1080, "x": 10, "y": 0, "scale": 1.0, "workspace": 1}], "locked": false}`)?
+    let none: {int: str} = {}
+    let w = lx_oxide_windows(s, none)
+    assert len(w) == 2 && w[0].win.h == 7 && w[0].win.exe == "firefox" && w[0].area.right == 954 && w[0].front && w[0].pid == 0 && w[1].win.exe == "foot" && w[1].area.bottom == 6 && !w[1].front
+    assert lx_oxide_windows(s, {41: "bash", 42: "firefox"})[0].pid == 42 && lx_oxide_screens(s)[0].area.right == 1930
+}
+
 fn lx_windows() -> [LxWin] {
     if LX_BIG { return lx_big_windows(lx_big(json.object())) }
+    if LX_DESK == "oxide" { return lx_oxide_windows(lx_oxide_state(), lx_procs()) }
     match LX_DESK {
         "hyprland" => lx_hypr(lx_json("hyprctl", ["clients", "-j"]), lx_json("hyprctl", ["activewindow", "-j"]).at("address").str()),
         "sway" => lx_sway(lx_json("swaymsg", ["-r", "-t", "get_tree"])),
@@ -221,6 +271,7 @@ fn lx_screens() -> [LxScreen] {
             if m.at("active").bool() { push(out, LxScreen{name: m.at("name").str(), area: lx_box(r.at("x").int(), r.at("y").int(), r.at("width").int(), r.at("height").int()), main: false}) }
         }
     } else if LX_BIG { out = lx_big_screens(lx_big(json.object()))
+    } else if LX_DESK == "oxide" { out = lx_oxide_screens(lx_oxide_state())
     } else if LX_DESK == "x11" { out = lx_xrandr(lx_ask("xrandr", ["--listactivemonitors"])) }
     out
 }
@@ -266,6 +317,11 @@ fn lx_act(name: str, words: [int]) -> int {
 }
 fn lx_do(h: int, what: str) {
     if LX_BIG { lx_big(json.object().set("id", h).set("what", what)); return }
+    if LX_DESK == "oxide" {
+        lx_oxide_do(h, what)
+        if what == "maximize" { lx_oxide_do(h, "focus") }
+        return
+    }
     let mut c: [str] = []
     match LX_DESK {
         "hyprland" => {
@@ -314,6 +370,7 @@ fn lx_place(h: int, role: int) -> ! {
     match LX_DESK {
         "hyprland" => { lx_ask("hyprctl", ["--batch", "dispatch focuswindow address:0x{hex} ; dispatch movewindow mon:{s.name}"]) },
         "sway" => { lx_ask("swaymsg", ["[con_id={h}] move container to output {s.name}, focus"]) },
+        "oxide" => lx_oxide_to(h, s.name),
         _ => { lx_ask("xdotool", ["windowmove", str(h), str(s.area.left + 40), str(s.area.top + 40)]) },
     }
 }
@@ -334,7 +391,8 @@ fn lx_put(h: int, a: Area) {
     let mid = fn(s: LxScreen) -> bool { s.area.left <= (a.left + a.right) / 2 && (a.left + a.right) / 2 < s.area.right && s.area.top <= (a.top + a.bottom) / 2 && (a.top + a.bottom) / 2 < s.area.bottom }
     for s in lx_screens() {
         if !mid(s) { continue }
-        if LX_DESK == "sway" { lx_ask("swaymsg", ["[con_id={h}] move container to output {s.name}"]) }
+        if LX_DESK == "oxide" { lx_oxide_to(h, s.name) }
+        else if LX_DESK == "sway" { lx_ask("swaymsg", ["[con_id={h}] move container to output {s.name}"]) }
         else { lx_ask("hyprctl", ["--batch", "dispatch focuswindow address:0x{hex} ; dispatch movewindow mon:{s.name} ; dispatch movewindowpixel exact {a.left} {a.top},address:0x{hex} ; dispatch resizewindowpixel exact {w} {high},address:0x{hex}"]) }
     }
 }
@@ -380,6 +438,7 @@ fn lx_press(combo: [str]) -> ! {
     if LX_BIG && len(lx_media(combo[len(combo) - 1])) == 0 { input.press(combo, lx_layout())?; return }
     let typer: str = if LX_BIG { "wtype" } else { lx_typer()? }
     let c = lx_press_words(combo, typer)
+    if c[0] == "wtype" { lx_oxide_keys()? }
     run_hidden(5.0, c[0], c[1..])?
 }
 // Which letters the keys give, for the keyboard of the addon input.
@@ -429,6 +488,7 @@ fn lx_type(text: str, soft: bool) -> ! {
         return
     }
     let typer = lx_typer()?
+    lx_oxide_keys()?
     let clean = regex.new(`[\x00-\x08\x0b-\x1f\x7f]`).sub(strings.replaceAll(text, "\r\n", "\n"), "")
     let mut parts = [clean]
     if soft { parts = strings.split(clean, "\n") }
@@ -721,6 +781,10 @@ fn lx_procs() -> {int: str} {
 // No answer counts as locked: then a voice could come from anyone.
 fn lx_locked() -> bool {
     lx_kept(lx_lock, 1.0, fn() -> int {
+        if LX_DESK == "oxide" {                                 // its own lock is no program of its own
+            let l = lx_oxide_state().at("locked")
+            if l.kind() != "bool" || l.bool() { return 1 }
+        }
         let all = lx_procs()
         for p in keys(all) { if contains(LX_LOCKERS, all[p]) { return 1 } }
         let session = strings.trimSpace(lx_ask("loginctl", ["show-user", str(os.getuid()), "-p", "Display", "--value"]))
@@ -733,7 +797,7 @@ struct LxTouch { lock: &sync.Mutex, on: bool, since: float }
 let lx_touch = &LxTouch{lock: &sync.Mutex{}, on: false, since: 0.0}
 fn lx_idle() -> float {
     if LX_DESK == "x11" { return (parse_float(strings.trimSpace(lx_ask("xprintidle", []))) catch { 0.0 }) / 1000.0 }
-    if contains(["hyprland", "sway", "kde"], LX_DESK) {
+    if contains(["hyprland", "sway", "kde", "oxide"], LX_DESK) {
         lx_touch.lock.lock()
         if !lx_touch.on {
             lx_touch.on = true

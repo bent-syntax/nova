@@ -1,0 +1,5 @@
+use "./desk.ratel"
+// STUB. The real one has its own test: test_oxide.ratel.
+fn oxide_start() -> ! { }
+fn oxide_main() -> ! { }
+fn oxide_tick(desk: &Desk, wake: fn(str)) { }

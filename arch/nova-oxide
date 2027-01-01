@@ -1,0 +1,27 @@
+#!/bin/bash
+# Nova in the chat panel of the desktop Oxide (Super+A). Makes a copy of Oxide's own shell, "nova", in which the panel talks to Nova. Oxide's own files stay as they are.
+# Run it as yourself, and again after an update of Oxide.
+set -euo pipefail
+shells=${XDG_CONFIG_HOME:-$HOME/.config}/oxide/shells
+from=
+for d in "${1:-}" "$shells/oxide" /usr/local/share/oxide/shells/oxide /usr/share/oxide/shells/oxide; do [ -z "$from" ] && [ -n "$d" ] && [ -f "$d/AIClient.qml" ] && from=$d; done
+[ -n "$from" ] || { echo "Oxide's shell is not here. Start Oxide once, or give its folder: nova-oxide FOLDER"; exit 1; }
+if [ -e "$shells/nova" ] && [ ! -e "$shells/nova/.made-by-nova" ]; then echo "$shells/nova is there already and is not from Nova. Nothing changed."; exit 1; fi
+
+mkdir -p "$shells"
+new=$(mktemp -d "$shells/.nova.XXXXXX")
+trap 'rm -rf "$new"' EXIT
+cp -a "$from/." "$new/"
+rm -f "$new/.managed"
+touch "$new/.made-by-nova"
+grep -qF 'command: ["oxide-ai"]' "$new/AIClient.qml" || { echo "This version of Oxide starts its assistant in another way. Nothing changed."; exit 1; }
+sed -i 's/command: \["oxide-ai"\]/command: ["nova", "oxide"]/' "$new/AIClient.qml"
+# what the panel says about itself
+sed -i -e 's/asks before it reads files, runs commands or opens anything"/asks first when something is risky"/' \
+    -e 's/It can change settings, open apps and read your system state\. In safe mode it asks before it reads files, runs commands or opens anything\./Type what you would say to Nova. She asks first when something is risky./' "$new/AIPanel.qml"
+echo '{"name": "Oxide with Nova", "author": "Oxide, changed by Nova", "description": "The shell of Oxide, with Nova in the chat panel"}' > "$new/shell.json"
+rm -rf "$shells/nova"
+mv "$new" "$shells/nova"
+trap - EXIT
+echo "Ready. In Oxide: Settings > Advanced > Shells > Oxide with Nova > Use. Then Super+A."
+echo "Back: choose Oxide there again."

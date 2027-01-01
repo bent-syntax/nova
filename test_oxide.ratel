@@ -1,0 +1,216 @@
+// Checks for the chat panel of Oxide with a made-up panel and a fake Claude: this program itself, started with the word fake. The bridge, the socket and the desk are the real ones.
+// Nothing touches the PC, the lights or the network. Run: ratel run test_oxide.ratel
+use "./away.ratel"
+use "./oxide.ratel"
+use "io"
+
+fn said(kind: str, content: &json.Value) { print(json.object().set("type", kind).set("message", json.object().set("content", content).set("usage", {"input_tokens": 10})).text()) }
+fn fake() -> ! {
+    let w = agent_join(env("NOVA_AGENT"), env("NOVA_KEY"))?
+    let tell = fn(op: str, key: str, text: str) -> &json.Value! {
+        io.writeString(w.conn, json.object().set("op", op).set(key, text).text() + "\n")?
+        json.parse(w.lines.readString(10)?)?
+    }
+    let input = bufio.newReader(os.stdin)
+    while true {
+        let line = input.readString(10) catch { break }
+        let parts = strings.split(json.parse(line)?.at("message").at("content").str(), "\n")
+        let t = parts[len(parts) - 1]
+        let mut r = "Antwoord op " + t
+        if t == "xkoop" { r = pick(tell("ask", "q", "Mag ik kopen?")?.bool(), "gekocht", "niet gekocht") }
+        if t == "xtwee" { r = pick(tell("ask", "q", "Eerste?")?.bool(), "ja", "nee") + " " + pick(tell("ask", "q", "Tweede?")?.bool(), "ja", "nee") }
+        if t == "xhang" { sleep(60.0) }
+        if t == "xhanden" {
+            said("assistant", json.list().add(json.object().set("type", "tool_use").set("id", "1").set("name", "mcp__pc__do").set("input", json.object())))
+            sleep(1.5)
+            said("user", json.list().add(json.object().set("type", "tool_result").set("tool_use_id", "1").set("content", "ok")))
+        }
+        print(json.object().set("type", "result").set("result", r).set("is_error", false).text())
+    }
+}
+
+// ---------- the made-up panel ----------
+struct Seen { into: io.WriteCloser, got: &task.Queue<str>, all: [&json.Value], ended: &task.Flag }
+fn open_panel(at: str) -> &Seen {
+    let to_bridge, into = io.pipe()
+    let from_bridge, out = io.pipe()
+    let s = &Seen{into: into, got: task.newQueue(AGENT_TEXTS), all: [], ended: task.newFlag()}
+    task.start(fn() {
+        oxide_bridge(at, to_bridge, out) catch e { print("bridge:", e) }
+        out.close() catch { }
+        s.ended.set()
+    })
+    task.start(fn() {
+        let lines = bufio.newScanner(from_bridge)
+        while lines.scan() { s.got.put(lines.text()) }
+    })
+    s
+}
+impl Seen {
+    fn send(self, m: &json.Value) { io.writeString(self.into, m.text() + "\n") catch e { print("panel:", e) } }
+    fn type_in(mut self, text: str) { self.all = []; self.send(oxide_event("user").set("text", text)) }
+    fn press(self, id: int, allow: any) { self.send(oxide_event("confirm_reply").set("id", id).set("allow", allow).set("all", false)) }
+    fn kinds(self) -> str { strings.join(map(filter(self.all, fn(m: &json.Value) -> bool { m.at("type").str() != "status" }), fn(m: &json.Value) -> str { m.at("type").str() }), " ") }
+    fn words(self) -> str { strings.join(map(filter(self.all, fn(m: &json.Value) -> bool { m.at("type").str() == "text_delta" }), fn(m: &json.Value) -> str { m.at("text").str() }), "|") }
+    fn last(self, kind: str) -> &json.Value { let l = filter(self.all, fn(m: &json.Value) -> bool { m.at("type").str() == kind }); if len(l) == 0 { json.of(nil) } else { l[len(l) - 1] } }
+}
+let mut desk: &Desk = nil
+let mut woken = 0
+// The main loop of Nova, until this kind of line has come.
+fn until(s: &Seen, kind: str, seconds: float) -> bool {
+    let end = now() + seconds
+    while now() < end {
+        desk.tick()
+        oxide_tick(desk, fn(t: str) { woken += 1 })
+        while s.got.size() > 0 { push(s.all, json.parse(s.got.get()) catch { json.of(nil) }) }
+        if s.last(kind).kind() != "null" { return true }
+        sleep(0.01)
+    }
+    false
+}
+
+// A made-up Oxide: the state for get_state, and it remembers the rest.
+fn fake_oxide(at: str, state: str, asked: &task.Queue<str>) -> net.Listener! {
+    let l = net.listen("unix", at)?
+    task.start(fn() {
+        while true {
+            let c = l.accept() catch { break }
+            let line = bufio.newReader(c).readString(10) catch { "" }
+            if strings.contains(line, "get_state") { io.writeString(c, "\{\"status\":\"state\",\"state\":" + state + "\}\n") catch { } }
+            else {
+                asked.put(strings.trimSpace(line))
+                io.writeString(c, "\{\"status\":\"ok\"\}\n") catch { }
+            }
+            c.close() catch { }
+        }
+    })
+    l
+}
+fn desktop(dir: str) -> ! {
+    let at = filepath.join(dir, "o.sock")
+    os.setenv("OXIDE_SOCKET", at)?
+    ok("no Oxide is no answer, and that counts as locked", lx_oxide_state().at("locked").kind() != "bool")
+    let asked = task.newQueue(AGENT_TEXTS)
+    let l = fake_oxide(at, `{"windows": [{"uid": 7, "app_id": "foot", "title": "é", "focused": true, "target": [0, 0, 800, 600]}], "outputs": [{"name": "A", "width": 800, "height": 600, "x": 0, "y": 0, "workspace": 1}, {"name": "B", "width": 800, "height": 600, "x": 800, "y": 0, "workspace": 4}], "locked": false}`, asked)?
+    let s = lx_oxide_state()
+    ok("the state of Oxide", s.at("locked").kind() == "bool" && !s.at("locked").bool() && len(lx_oxide_screens(s)) == 2 && lx_oxide_windows(s, {3: "foot"})[0].win.title == "é")
+    lx_oxide_to(7, "B")
+    let a = json.parse(asked.get())?
+    let b = json.parse(asked.get())?
+    ok("to another screen", a.at("op").str() == "move_to_workspace" && a.at("workspace").int() == 4 && a.at("uid").int() == 7 && b.at("op").str() == "focus" && asked.size() == 0)
+    l.close()?
+}
+
+let mut n = 0
+let mut failed = false
+fn ok(what: str, good: bool) {
+    n += 1
+    if !good { print("WRONG:", what); failed = true }
+}
+
+fn main() -> ! {
+    if contains(args(), "fake") {
+        fake()?
+        return
+    }
+    let dir = os.mkdirTemp("", "nova")?
+    os.setenv("NOVA_DATA", dir)?
+    desktop(dir)?
+    let at = filepath.join(dir, "p.sock")
+    desk = new_desk(new_agent(fn(state: str, text: str, aura: bool, on: int) { }, fn(x: str) -> str { "" }, fn(x: str) -> str { "" }, [os.executable()?, "fake"]), fn(lights: bool) -> str { "" })
+    write_file(at, "old")?                                      // of a Nova that fell over
+    let s = open_panel(at)
+    sleep(0.3)                                                  // the panel is there before Nova
+    ok("not ready without Nova", s.got.size() == 0 && !s.ended.isSet())
+    let l = oxide_serve(at)?
+    ok("ready", until(s, "ready", 5.0) && s.last("ready").at("name").str() == "Nova" && s.last("ready").at("has_key").bool())
+
+    if pc_locked() {
+        s.type_in("xkoop")
+        ok("locked: refused", until(s, "done", 10.0) && s.words() == "De pc is vergrendeld." && desk.job == nil)
+        print("{n} checks, {pick(failed, "NOT all right", "all right")}; the PC is locked, so the others did not run")
+        if failed { exit(1) }
+        exit(0)
+    }
+
+    s.type_in("Hoe laat is het?")
+    ok("the time", until(s, "done", 10.0) && strings.hasPrefix(s.words(), "Het is ") && s.kinds() == "turn_start assistant_start text_delta assistant_end done" && woken == 1)
+    s.type_in("xhallo")
+    ok("an answer of Claude", until(s, "done", 15.0) && s.words() == "Antwoord op xhallo" && !desk.asked)
+
+    s.type_in("xkoop")
+    ok("a question", until(s, "confirm", 15.0) && s.last("confirm").at("summary").str() == "Mag ik kopen?" && s.last("tool_start").at("id").int() == s.last("confirm").at("id").int())
+    let mut id = s.last("confirm").at("id").int()
+    s.press(id + 1, true)                                       // a button that is not there
+    ok("another number is no answer", !until(s, "done", 0.5) && desk.job.question)
+    desk.hear("ja", new_msg("ja"), true)                        // WhatsApp cannot answer for the panel
+    ok("another source is no answer", desk.job.question)
+    desk.todo = []
+    s.press(id, true)
+    ok("allowed", until(s, "done", 10.0) && s.words() == "gekocht" && s.last("tool_result").at("ok").bool())
+    s.press(id, true)
+    ok("once is enough", !until(s, "error", 0.3) && desk.job == nil)
+
+    s.type_in("xkoop")
+    until(s, "confirm", 15.0)
+    s.press(s.last("confirm").at("id").int(), false)
+    ok("denied", until(s, "done", 10.0) && s.words() == "niet gekocht" && !s.last("tool_result").at("ok").bool() && s.last("tool_result").at("output").str() == "Denied")
+    for odd in [json.of("true"), json.of(1), json.of(nil)] {
+        s.type_in("xkoop")
+        until(s, "confirm", 15.0)
+        s.send(oxide_event("confirm_reply").set("id", s.last("confirm").at("id").int()).set("allow", odd))
+        ok("only a real yes counts", until(s, "done", 10.0) && s.words() == "niet gekocht")
+    }
+
+    s.type_in("xtwee")
+    until(s, "confirm", 15.0)
+    id = s.last("confirm").at("id").int()
+    desk.job.reply(false)                                       // as when nobody answered in time
+    sleep(0.5)                                                  // the second question waits, the panel still shows the first
+    s.press(id, true)
+    sleep(0.2)
+    s.all = []
+    ok("a late yes is not for the next question", until(s, "confirm", 10.0) && s.last("confirm").at("summary").str() == "Tweede?" && desk.job != nil && desk.job.question)
+    s.press(s.last("confirm").at("id").int(), true)
+    ok("the next question", until(s, "done", 10.0) && s.words() == "nee ja")
+
+    s.type_in("xhanden")
+    let other = open_panel(at)
+    ok("a second panel", until(other, "ready", 5.0))
+    until(s, "done", 0.8)
+    other.type_in("xhallo")
+    ok("nothing is taken while her hands move", until(other, "done", 5.0) && strings.hasPrefix(other.words(), "Ik ben zelf") && desk.job != nil && desk.job.req == "xhanden")
+    ok("and the work goes on", until(s, "done", 10.0) && s.words() == "Antwoord op xhanden")
+    ok("her hands are still for a moment", now() < desk.agent.handed || desk.agent.handed > 0.0)
+    sleep(1.6)
+
+    s.type_in("xhang")
+    until(s, "turn_start", 5.0)
+    until(s, "done", 0.3)
+    other.type_in("xhallo")
+    ok("one after the other", !until(other, "done", 0.5) && len(desk.todo) == 1)
+    other.send(oxide_event("cancel"))
+    ok("stop what waits, not what runs", until(other, "done", 5.0) && other.words() == "Gestopt." && desk.job != nil && desk.job.req == "xhang")
+    s.send(oxide_event("cancel"))
+    ok("stop", until(s, "done", 5.0) && s.words() == "Gestopt." && desk.job == nil)
+
+    other.type_in("xkoop")
+    until(other, "confirm", 15.0)
+    other.into.close() catch { }
+    ok("the bridge ends with the panel", other.ended.wait(5.0))
+    until(s, "nothing", 1.0)
+    ok("nobody to ask is no", desk.job == nil && len(oxide_busy) == 0 && desk.last == "niet gekocht")
+
+    let c = net.dial("unix", at)?
+    io.writeString(c, strings.repeat("x", 70000) + "\n") catch { }
+    c.setReadDeadline(time.now().add(time.Duration(3000000000))) catch { }
+    let rest, _ = io.readAll(c)
+    ok("a strange line closes only that one", len(strings.split(strings.trimSpace(str(rest)), "\n")) == 1)
+    s.type_in("xhallo")
+    ok("and Nova goes on", until(s, "done", 15.0) && s.words() == "Antwoord op xhallo")
+    l.close() catch { }
+    desk.agent.stop()
+    print("{n} checks, {pick(failed, "NOT all right", "all right")}")
+    if failed { exit(1) }
+    exit(0)
+}

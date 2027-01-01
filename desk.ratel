@@ -122,7 +122,8 @@ fn decide_route(text: str) -> Reply {
     r
 }
 
-fn same_voice(a: &Msg, b: &Msg) -> bool { (a == nil) == (b == nil) }
+// What was typed in a panel is only answered there.
+fn same_voice(a: &Msg, b: &Msg) -> bool { a == b || a != nil && b != nil && a.back == nil && b.back == nil }
 
 // Nobody at the PC.
 fn gone() -> bool { sleeping || pc_locked() || away_idle() > 600.0 }
@@ -146,6 +147,7 @@ impl Desk {
         if src == nil {
             self.asked = confirm
             player.say(text, false)                                     // never says "ja" itself: the microphone hears it
+        } else if src.back != nil { (src.back)(pick(confirm, "ask", "say"), text)
         } else if src.phone {
             let kind: str = if confirm { "ask" } else { "say" }
             let more: str = if confirm { " Zeg: ja, doe maar. Of nee." } else { "" }
@@ -225,7 +227,7 @@ impl Desk {
             return
         }
         if self.shut(src) && !ROUTER_NIGHT.is(router_norm(text)) {
-            let more: str = if src != nil { " Ontgrendel je telefoon en vraag het nog eens." } else { "" }
+            let more: str = if src != nil && src.back == nil { " Ontgrendel je telefoon en vraag het nog eens." } else { "" }
             self.answer(src, pick(lights_done(text), "Oké.", "De pc is vergrendeld." + more), false)
             return
         }
@@ -263,7 +265,7 @@ impl Desk {
                 return
             }
             push(self.todo, Waiting{text: text, src: src, clear: clear})
-            if src == nil { screen.show("think", "Daarna: " + text, false) }
+            if src == nil { screen.show("think", "Daarna: " + text, false) } else if src.back != nil { (src.back)("status", "Ik ben nog bezig, dit komt daarna.") }
             return
         }
         screen.show("think", text, false)

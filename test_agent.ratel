@@ -116,7 +116,7 @@ fn main() -> ! {
     os.setenv("CLAUDE_TEST", "x")?
     let me = os.executable()?
     let a = new_agent(fn(state: str, text: str, aura: bool, screen: int) { push(shown, "{state} {text} {aura}") }, fn(name: str) -> str { if name == "kladblok" { `["Notepad", "np"]` } else { "" } }, fn(t: str) -> str { "hermes: " + t }, [me, "fake"])
-    let b = &Msg{id: "1", text: "", say: "", phone: false, locked: false, clear: true, wake: false, stop: false, open: true, audio: [], jpeg: []}
+    let b = &Msg{id: "1", text: "", say: "", phone: false, locked: false, clear: true, wake: false, stop: false, open: true, audio: [], jpeg: [], back: nil}
 
     ok("the key", len(a.key) == 64 && strings.hasPrefix(a.address, "127.0.0.1:"))
     ok("an answer although the process lives on", wait_for(a, a.ask("hallo", nil)) == "Antwoord op hallo" && !a.p.ended.isSet())

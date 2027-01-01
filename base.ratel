@@ -144,8 +144,9 @@ struct Msg {
     open: bool,         // still waits for its answer
     audio: [f32],       // the phone app sends sound at 16000 a second
     jpeg: [byte],       // what the camera of the phone sees, in a video call; empty is no camera
+    back: fn(str, str), // typed in the chat panel of Oxide: takes say, ask or status, and the text. nil for the rest
 }
-fn new_msg(text: str) -> &Msg { &Msg{id: "", text: text, say: "", phone: false, locked: false, clear: true, wake: false, stop: false, open: false, audio: [], jpeg: []} }
+fn new_msg(text: str) -> &Msg { &Msg{id: "", text: text, say: "", phone: false, locked: false, clear: true, wake: false, stop: false, open: false, audio: [], jpeg: [], back: nil} }
 
 // A part of a screen, in real pixels.
 struct Area { left: int, top: int, right: int, bottom: int }

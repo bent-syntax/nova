@@ -9,6 +9,7 @@ use "./shell.ratel"
 use "./hands.ratel"
 use "./webcam.ratel"
 use "./tray.ratel"
+use "./oxide.ratel"
 use "./testscreen.ratel"
 use "./reel.ratel"
 use "./panel.ratel"
@@ -739,6 +740,10 @@ impl Nova {
             return true
         }
         self.desk.tick()
+        oxide_tick(self.desk, fn(text: str) {
+            room.heard()
+            if sleeping && (room.gone > 0.0 || ROUTER_WAKE_UP.is(router_norm(text))) { wake_pc() }
+        })
         if self.tap != nil {
             let said = self.tap.text
             self.tap = nil
@@ -1234,6 +1239,7 @@ fn listen_for_ever() -> ! {
         show(state, text, aura, on)
         let j = desk.job
         if j != nil && j.src != nil && j.src.phone { phone_tell("status", state, text) }
+        if j != nil && j.src != nil && j.src.back != nil { (j.src.back)("status", text) }
     }
     phone_course = fn(i: int, audio: [f32]) -> &json.Value {
         if i < 0 {
@@ -1316,6 +1322,7 @@ fn listen_for_ever() -> ! {
     face_senses(true, false)
     link_start()
     phone_start()
+    if LX_DESK == "oxide" { oxide_start() catch e { print("the panel of Oxide:", e) } }
     nova.tv.start()
     speaker_load() catch e {
         print("voice files:", e)
@@ -1353,6 +1360,7 @@ fn main() -> ! {
         "hands" => hands_main()?,
         "webcam" => webcam_main()?,
         "tray" => tray_main()?,
+        "oxide" => oxide_main()?,               // the chat panel of the desktop Oxide starts this
         "testscreen" => testscreen_main()?,
         "face" => face_main(words[1..])?,       // pair the face phone, or show a state, by hand
         "screens" => cover_restore(),            // by hand, after a crash

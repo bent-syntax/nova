@@ -480,6 +480,7 @@ struct Agent {
     told: &AgentProc,                   // the process that has read the memory
     address: str,
     key: str,
+    handed: float,                      // until when her own hands may be typing or clicking
 }
 
 // find: gives ["name", "target"] as JSON, or "" (router_find_text). command: [] is the real Claude, a test gives a fake one.
@@ -493,7 +494,7 @@ fn new_agent(show: fn(str, str, bool, int), find: fn(str) -> str, hermes: fn(str
         nil
     }
     let a = &Agent{events: task.newQueue(AGENT_NONE), show: show, find: find, hermes: hermes, command: command, lock: sync.Mutex{}, p: nil, job: nil, timer: nil, used: false, tokens: 0, history: [], doubt: "",
-        eye_lock: sync.Mutex{}, eyes: nil, eye_n: 0, seen: nil, looking: nil, told: nil, address: listener.addr().string(), key: key}
+        eye_lock: sync.Mutex{}, eyes: nil, eye_n: 0, seen: nil, looking: nil, told: nil, address: listener.addr().string(), key: key, handed: 0.0}
     task.start(fn() { a.accept(listener) })
     for x in mem_get("past").items() { if now() - x.at("at").float() < 43200.0 { push(a.history, AgentPast{q: x.at("q").str(), a: x.at("a").str(), did: x.at("did").str(), p: nil}) } }      // from before a restart
     a.lock.lock()
@@ -614,9 +615,11 @@ impl Agent {
         self.lock.lock()
         if self.timer != nil { self.timer.stop() }
         self.job = job
+        self.handed = now() + AGENT_TIMEOUT
         self.lock.unlock()
         task.start(fn() {
             let r = self.eye(json.object().set("steps", list), AGENT_TIMEOUT)
+            self.handed = now() + 1.5
             let no = r != nil && AGENT_REFUSED.start(r.text) != nil         // not further on: there is text of the window
             self.lock.lock()
             if self.job == job {
@@ -721,6 +724,7 @@ impl Agent {
         self.lock.lock()
         let job = self.job
         self.job = nil
+        self.handed = min(self.handed, now() + 1.5)
         if job != nil {
             job.reply(false)
             self.warm()
@@ -732,6 +736,7 @@ impl Agent {
     fn finish(mut self, job: &Job, text: str) {
         if self.job != job { return }                                       // stopped meanwhile
         self.job = nil
+        self.handed = min(self.handed, now() + 1.5)
         self.seen = nil
         let calls: str = if job.blind { "" } else { ", {len(job.calls)} calls" }
         print("took {now() - job.t0:.1} s, of which {job.hands:.1} s on the screen{calls}")
@@ -779,6 +784,7 @@ impl Agent {
                 if b.at("type").str() != "tool_use" { continue }
                 job.acted = true
                 job.open[b.at("id").str()] = AgentCall{at: now(), name: b.at("name").str(), input: b.at("input")}
+                if strings.hasPrefix(b.at("name").str(), "mcp__") { self.handed = now() + AGENT_TIMEOUT }
                 if strings.hasPrefix(b.at("name").str(), "Web") {
                     job.said = false
                     (self.show)("think", "Zoekt op: " + agent_cut(agent_text(b.at("input").at("query")), 80), job.screen, 0)
@@ -790,6 +796,7 @@ impl Agent {
                 if !has(job.open, id) { continue }
                 let c = job.open[id]
                 delete(job.open, id)
+                if len(job.open) == 0 { self.handed = now() + 1.5 }
                 job.hands += now() - c.at
                 let steps = c.input.at("steps")
                 let mut done = AgentDone{name: c.name, steps: nil, result: b.at("content").str()}

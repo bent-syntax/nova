@@ -57,7 +57,7 @@ fn link_think(m: &json.Value) {
 }
 
 fn link_msg(m: &json.Value) -> &Msg {
-    &Msg{id: m.at("id").text(), text: m.at("text").str(), say: m.at("say").str(), phone: false, locked: agent_true(m.at("locked")), clear: !m.has("clear") || agent_true(m.at("clear")), wake: false, stop: false, open: false, audio: [], jpeg: []}
+    &Msg{id: m.at("id").text(), text: m.at("text").str(), say: m.at("say").str(), phone: false, locked: agent_true(m.at("locked")), clear: !m.has("clear") || agent_true(m.at("clear")), wake: false, stop: false, open: false, audio: [], jpeg: [], back: nil}
 }
 
 // The result of a command. confirm: it is a yes/no question.

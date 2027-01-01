@@ -52,6 +52,7 @@ package() {
     install -Dm644 60-nova-input.rules "$pkgdir/usr/lib/udev/rules.d/60-nova-input.rules"
     install -Dm644 nova-input.conf "$pkgdir/usr/lib/modules-load.d/nova-input.conf"
     install -Dm755 nova-setup "$pkgdir/usr/bin/nova-setup"
+    install -Dm755 nova-oxide "$pkgdir/usr/bin/nova-oxide"
     install -Dm644 nova.service "$pkgdir/usr/lib/systemd/user/nova.service"
     install -Dm644 io.github.bent_syntax.nova.policy "$pkgdir/usr/share/polkit-1/actions/io.github.bent_syntax.nova.policy"
     install -Dm644 ../../ratel/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE.ratel"
