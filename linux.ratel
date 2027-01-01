@@ -286,7 +286,10 @@ fn lx_do(h: int, what: str) {
                 "maximize" => "fullscreen enable",
                 _ => "fullscreen disable, focus",
             }
-            c = ["swaymsg", "[con_id={h}] {how}"]
+            // A window that was away comes back floating, in front of all others: what was a tile becomes one again.
+            if what == "minimize" { lx_ask("swaymsg", ["[con_id={h} tiling] mark --add _nova-{h}"]) }
+            lx_ask("swaymsg", ["[con_id={h}] {how}"])
+            if what == "focus" || what == "restore" { lx_ask("swaymsg", ["[con_mark=\"^_nova-{h}$\"] floating disable, unmark _nova-{h}"]) }
         },
         "x11" => {
             let at = "0x" + fmt.sprintf("%x", h)
@@ -415,7 +418,7 @@ fn lx_typer() -> str! {
 // soft: a new line without sending the message.
 fn lx_type(text: str, soft: bool) -> ! {
     if LX_BIG {                                             // no program may type there, so by the clipboard, which gets back what it had
-        let had = lx_ask("wl-paste", ["-n", "-t", "text/plain"])
+        let had = lx_copied()
         lx_copy_text(strings.replaceAll(text, "\r\n", "\n"))?
         sleep(0.15)
         let exe = lx_window(lx_front()).win.exe
@@ -470,6 +473,10 @@ fn lx_usb_in(list: &json.Value, above: bool) -> str {
     ""
 }
 fn lx_copy_text(text: str) -> ! {
+    if LX_DESK == "gnome" {                                     // wl-copy needs a window in front there, and takes the keys away from the one that is
+        if len(lx_big(json.object().set("what", "copy").set("text", text)).at("screens").items()) == 0 { fail "RuntimeError: GNOME does not let Nova copy: is her extension on?" }
+        return
+    }
     let wayland = env("WAYLAND_DISPLAY") != ""
     let tool: str = if wayland { "wl-copy" } else { "xclip" }
     if !lx_has(tool) { fail "RuntimeError: The program {tool} is not installed, without it Nova cannot copy." }
@@ -478,6 +485,14 @@ fn lx_copy_text(text: str) -> ! {
     hide(mut c)
     c.stdin = strings.newReader(text)                           // it stays behind to give the text, so nothing may wait for what it writes
     c.run()?
+}
+// The text on the clipboard of Wayland.
+fn lx_copied() -> str {
+    if LX_DESK != "gnome" { return lx_ask("wl-paste", ["-n", "-t", "text/plain"]) }
+    let b = bus.session() catch { return "" }
+    let a = b.call("be.nova.Desk", "/be/nova/Desk", "be.nova.Desk.Copied", "") catch { json.of("") }
+    b.close()
+    lx_big_text(a)
 }
 // How a terminal pastes and goes to its next tab: Ctrl+V and Ctrl+Tab go to the program in it.
 fn lx_paste(exe: str) -> [str] { if contains(["xterm", "urxvt", "st"], exe) { ["shift", "insert"] } else { ["ctrl", "shift", "v"] } }

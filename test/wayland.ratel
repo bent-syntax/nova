@@ -85,6 +85,9 @@ test "wayland: large, small and back" {
     print("in front when it is small:", lx_window(lx_front()).win.title)
     assert lx_front() != a
     assert lx_focus(a)
+    sleep(0.5)
+    print("back in front:", lx_window(a).area)
+    assert abs(high() - was) < 3
 }
 
 test "wayland: a picture" {
@@ -127,7 +130,7 @@ test "wayland: her bar, and not in her own pictures" {
 
 test "wayland: the clipboard" {
     lx_copy_text("één\ntwee")?
-    assert lx_ask("wl-paste", ["-n", "-t", "text/plain"]) == "één\ntwee"
+    assert lx_copied() == "één\ntwee"
 }
 
 test "wayland: typing" {
@@ -139,7 +142,7 @@ test "wayland: typing" {
     lx_press(["enter"])?
     sleep(1.0)
     print("typed:", wl_read("een.txt"))
-    assert wl_read("een.txt") == "één twee" && lx_ask("wl-paste", ["-n", "-t", "text/plain"]) == "van hem"
+    assert wl_read("een.txt") == "één twee" && lx_copied() == "van hem"
 }
 
 test "wayland: the mouse" {
@@ -164,6 +167,7 @@ test "wayland: the mouse" {
 test "wayland: buttons by their text" {
     lx_start("zenity", ["--forms", "--title=Naam", "--text=Wie ben je", "--add-entry=Voornaam", "--ok-label=Bewaren", "--cancel-label=Weg"])?
     let h = wl_find("Naam")
+    if h == 0 { for w in lx_windows() { print(w) } }
     assert h != 0
     assert ui_focus(h)?
     sleep(1.0)

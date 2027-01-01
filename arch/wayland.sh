@@ -28,7 +28,7 @@ kde)
     [ -z "$live" ] || { how=(--drm); export KWIN_DRM_DEVICES=$(ls /dev/dri/by-path/*vkms*card 2> /dev/null | head -1); [ -n "$KWIN_DRM_DEVICES" ] || KWIN_DRM_DEVICES=$(ls /dev/dri/card* | tail -1); }
     for draw in '' Q; do
         [ -z "$draw" ] || export KWIN_COMPOSE=$draw
-        kwin_wayland "${how[@]}" --xwayland --no-lockscreen --socket nova-0 "$shots/env.sh" >> fake/desk.log 2>&1 &
+        env -u XDG_CURRENT_DESKTOP -u KDE_FULL_SESSION kwin_wayland "${how[@]}" --xwayland --no-lockscreen --socket nova-0 "$shots/env.sh" >> fake/desk.log 2>&1 &
         there && break
         echo "KWin does not start${draw:+ with KWIN_COMPOSE=$draw}"
         [ -n "$draw" ] || timeout 60 gdb -batch -ex run -ex bt --args kwin_wayland "${how[@]}" --no-lockscreen --socket nova-1 2>&1 | grep -v '^\[\|debuginfod' | tail -40
