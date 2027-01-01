@@ -1,4 +1,4 @@
-6cec6668c6b13a0297affc8e9a5c46a8c3c33c74
+528b09931fab0b7bbdcc9d5e9c003f62f7919362
 KWin: no screen with TRY=1
 KWin: no screen with TRY=2
 KWin: no screen with TRY=3
@@ -9,9 +9,15 @@ KWin: no screen with LIBGL_ALWAYS_SOFTWARE=1
 FAILED: kde does not run here
 
 === the desktop itself
-Priority:	normal
-
-kwin_core: OpenGL compositing has been successfully initialized
+kwin_watchdog: Watchdog: disabled, not running on a systemd environment or watchdog is not set up. No WATCHDOG_USEC.
+Accepting client connections on sockets: QList("nova-0")
+kwin_core: Failed to open drm node /dev/dri/renderD128: Permission denied
+kwin_core: Failed to open drm node /dev/dri/card1: Permission denied
+kwin_wayland_drm: Skipping KMS incapable drm device node at "/dev/dri/card2"
+kwin_core: Failed to open drm node /dev/dri/card0: Permission denied
+kwin_xkbcommon: XKB: created compose table from locale en_US.UTF-8 with path /usr/share/X11/locale/en_US.UTF-8/Compose
+kwin_core: Attempting to load the OpenGL scene
+kwin_core: Found no render device!
 kwin_decorations: Trying to load decoration plugin:  "/usr/lib/qt6/plugins/org.kde.kdecoration3/org.kde.breeze.so"
 kwin_xkbcommon: XKB: Compiling from RMLVO: rules 'evdev', model 'pc104', layout 'us', variant '(null)', options '(null)'
 kwin_xkbcommon: XKB: Include extensions path failed: /usr/share/xkeyboard-config-2.d (No such file or directory)
@@ -29,82 +35,76 @@ kwin_xkbcommon: XKB: Indicator name "Group 2" was not declared in the keycodes s
 kwin_xkbcommon: XKB: Indicator name "Mouse Keys" was not declared in the keycodes section; Adding new indicator
 kwin_xkbcommon: XKB: Compiling xkb_symbols "(unnamed map)"
 kwin_virtualkeyboard: Registering the DBus interface
-kwin_core: Effect is not supported:  "blendchanges"
-kwin_core: Enabled by default function disables effect:  "blur"
-kwin_core: Successfully loaded plugin effect:  "colorpicker"
-kwin_core: Successfully loaded plugin effect:  "highlightwindow"
-kwin_core: Successfully loaded plugin effect:  "kscreen"
-kwin_core: Successfully loaded plugin effect:  "outputlocator"
-kwin_core: Successfully loaded plugin effect:  "overview"
-kwin_core: Successfully loaded plugin effect:  "screenedge"
-kwin_core: Effect is not supported:  "screentransform"
-kwin_core: Successfully loaded plugin effect:  "shakecursor"
-kwin_core: Effect is not supported:  "slide"
-kwin_core: Effect is not supported:  "slidingnotifications"
-kwin_core: Effect is not supported:  "slidingpopups"
-kwin_core: Effect is not supported:  "startupfeedback"
-kwin_core: Successfully loaded plugin effect:  "systembell"
-kwin_core: Successfully loaded plugin effect:  "tileseditor"
-kwin_core: Successfully loaded plugin effect:  "windowview"
-kwin_core: Successfully loaded plugin effect:  "zoom"
-kwin_scene_opengl: Created EGL context with attributes: 
-Version requested:	true
-Version:	2.0
-Robust:	true
-Reset on video memory purge:	false
-Forward compatible:	false
-Core profile:	false
-Compatibility profile:	false
-Priority:	normal
-
-kwin_core: Effect is not supported:  "maximize"
-kwin_core: Effect is not supported:  "logout"
-kwin_core: Effect is not supported:  "sessionquit"
-kwin_core: Effect is not supported:  "fullscreen"
-kwin_core: Effect is not supported:  "dialogparent"
-kwin_core: Effect is not supported:  "dimscreen"
-kwin_core: Effect is not supported:  "frozenapp"
-kwin_core: Effect is not supported:  "fadingpopups"
-kwin_core: Effect is not supported:  "squash"
-kwin_core: Effect is not supported:  "scale"
-kwin_core: Effect is not supported:  "login"
-kwin_core: Effect is not supported:  "windowaperture"
+kwin_core: Attempting to load the OpenGL scene
+kwin_core: Found no render device!
+kwin_core: The used windowing system requires compositing
+kwin_core: We are going to quit KWin now as it is broken
+kwin_watchdog: Watchdog: disabled, not running on a systemd environment or watchdog is not set up. No WATCHDOG_USEC.
+Accepting client connections on sockets: QList("nova-0")
+kwin_core: Failed to open drm node /dev/dri/renderD128: Permission denied
+kwin_core: Failed to open drm node /dev/dri/card1: Permission denied
+kwin_wayland_drm: Skipping KMS incapable drm device node at "/dev/dri/card2"
+kwin_core: Failed to open drm node /dev/dri/card0: Permission denied
+kwin_xkbcommon: XKB: created compose table from locale en_US.UTF-8 with path /usr/share/X11/locale/en_US.UTF-8/Compose
+kwin_core: Attempting to load the OpenGL scene
+kwin_core: Found no render device!
+kwin_decorations: Trying to load decoration plugin:  "/usr/lib/qt6/plugins/org.kde.kdecoration3/org.kde.breeze.so"
+kwin_xkbcommon: XKB: Compiling from RMLVO: rules 'evdev', model 'pc104', layout 'us', variant '(null)', options '(null)'
+kwin_xkbcommon: XKB: Include extensions path failed: /usr/share/xkeyboard-config-2.d (No such file or directory)
+kwin_xkbcommon: XKB: Include extensions path failed: /usr/share/xkeyboard-config.d (No such file or directory)
+kwin_xkbcommon: XKB: Compiling from KcCGST: keycodes 'evdev+aliases(qwerty)', types 'complete', compat 'complete', symbols 'pc+us+inet(evdev)'
+kwin_xkbcommon: XKB: Compiling xkb_keycodes "(unnamed map)"
+kwin_xkbcommon: XKB: Compiling xkb_types "(unnamed map)"
+kwin_xkbcommon: XKB: Compiling xkb_compatibility "(unnamed map)"
+kwin_xkbcommon: XKB: The "group" statement in compat is unsupported; Ignored
+kwin_xkbcommon: XKB: The "allowExplicit" field in indicator statements is unsupported; Ignored
+kwin_xkbcommon: XKB: The "indicatorDrivesKeyboard" field in indicator statements is unsupported; Ignored
+kwin_xkbcommon: XKB: The "allowExplicit" field in indicator statements is unsupported; Ignored
+kwin_xkbcommon: XKB: Indicator name "Shift Lock" was not declared in the keycodes section; Adding new indicator
+kwin_xkbcommon: XKB: Indicator name "Group 2" was not declared in the keycodes section; Adding new indicator
+kwin_xkbcommon: XKB: Indicator name "Mouse Keys" was not declared in the keycodes section; Adding new indicator
+kwin_xkbcommon: XKB: Compiling xkb_symbols "(unnamed map)"
+kwin_virtualkeyboard: Registering the DBus interface
+kwin_core: Attempting to load the OpenGL scene
+kwin_core: Found no render device!
+kwin_core: The used windowing system requires compositing
+kwin_core: We are going to quit KWin now as it is broken
 
 === the login
 warning: dbus-1.16.6-1 is up to date -- skipping
-/usr/local/bin/nova for linux, 10.19 s
+/usr/local/bin/nova for linux, 13.54 s
 Initializing machine ID from random generator.
 prepared
 running
 No jobs running.
 SESSION  UID USER   SEAT  LEADER CLASS   TTY  IDLE SINCE
-     c1 1000 tester seat0 3866   user    tty1 no   -
-     c2 1000 tester -     3877   manager -    no   -
+     c1 1000 tester seat0 3839   user    tty1 no   -
+     c2 1000 tester -     3850   manager -    no   -
 
 2 sessions listed.
 tty1
-crw------- 1 root tty   4,   1 Jan  1 01:14 /dev/tty1
-crw-rw-rw- 1 root root 10, 223 Jan  1 01:13 /dev/uinput
+crw------- 1 root tty   4,   1 Jan  1 09:00 /dev/tty1
+crw-rw-rw- 1 root root 10, 223 Jan  1 08:59 /dev/uinput
 
 /dev/dri:
 total 0
-crw-rw----+ 1 root  44 226,   0 Jan  1 01:13 card0
-crw-rw----+ 1 root  44 226,   1 Jan  1 01:13 card1
-crw-rw----+ 1 root  44 226,   2 Jan  1 01:13 card2
-crw-rw----  1 root kvm 226, 128 Jan  1 01:13 renderD128
+crw-rw----+ 1 root  44 226,   0 Jan  1 08:59 card0
+crw-rw----+ 1 root  44 226,   1 Jan  1 08:59 card1
+crw-rw----+ 1 root  44 226,   2 Jan  1 08:59 card2
+crw-rw----  1 root kvm 226, 128 Jan  1 08:59 renderD128
 seat0
 Sessions: *c1
  Devices: n/a
-         ├─/sys/devices/0006:045E:0621.0001/input/input0
-         │ input:input0 "Microsoft Vmbus HID-compliant Mouse"
+         ├─/sys/devices/0006:045E:0621.0001/input/input1
+         │ input:input1 "Microsoft Vmbus HID-compliant Mouse"
          ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171/drm/card1
          │ [MASTER] drm:card1
          │ └─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171/drm/card1/card1-Virtual-1
          │   [MASTER] drm:card1-Virtual-1
          ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/5620e0c7-8062-4dce-aeb7-520c7ef76171/graphics/fb0
          │ [MASTER] graphics:fb0 "hyperv_drmdrmfb"
-         ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/d34b2567-b9b6-42b9-8778-0a4ec0b955bf/serio0/input/input1
-         │ input:input1 "AT Translated Set 2 keyboard"
+         ├─/sys/devices/LNXSYSTM:00/LNXSYBUS:00/ACPI0004:00/MSFT1000:00/d34b2567-b9b6-42b9-8778-0a4ec0b955bf/serio0/input/input0
+         │ input:input0 "AT Translated Set 2 keyboard"
          ├─/sys/devices/faux/vgem/drm/card2
          │ [MASTER] drm:card2
          ├─/sys/devices/faux/vkms/drm/card0
@@ -122,37 +122,37 @@ Sessions: *c1
        Docs: man:agetty(8)
              man:systemd-getty-generator(8)
              https://0pointer.de/blog/projects/serial-console.html
-   Main PID: 3866 (login)
-      Tasks: 0 (limit: 2615)
-     Memory: 1M (peak: 1.9M)
-        CPU: 17ms
+   Main PID: 3839 (login)
+      Tasks: 0 (limit: 2614)
+     Memory: 1M (peak: 2.1M)
+        CPU: 15ms
      CGroup: /system.slice/system-getty.slice/getty@tty1.service
-             ‣ 3866 "login -- tester"
+             ‣ 3839 "login -- tester"
 
-Jan 01 01:13:44 runnervmtxfie systemd[1]: Started Getty on tty1.
-Jan 01 01:13:44 runnervmtxfie login[3866]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
-Jan 01 01:13:43 runnervmtxfie kernel: ephemeral0: Can't lookup blockdev
-Jan 01 01:13:43 runnervmtxfie kernel: kauditd_printk_skb: 175 callbacks suppressed
-Jan 01 01:13:43 runnervmtxfie kernel: block nvme0n1: No UUID available providing old NGUID
-Jan 01 01:13:43 runnervmtxfie systemd-fstab-generator[1688]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 01:13:43 runnervmtxfie systemd-fstab-generator[1866]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
-Jan 01 01:13:44 runnervmtxfie dbus-broker-launch[3838]: Activation request for 'org.freedesktop.home1' failed: The systemd unit 'dbus-org.freedesktop.home1.service' could not be found.
-Jan 01 01:13:48 runnervmtxfie pipewire[3939]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 01:13:48 runnervmtxfie pipewire[3939]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 01:13:48 runnervmtxfie pipewire[3939]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 01:13:48 runnervmtxfie pipewire[3939]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 01:13:48 runnervmtxfie pipewire[3939]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 01:13:48 runnervmtxfie pipewire[3939]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit does not give us MinNiceLevel, using 0
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
-Jan 01 01:13:48 runnervmtxfie wireplumber[3941]: pw.resource: can't create node: No such file or directory
+Jan 01 08:59:25 runnervmtxfie systemd[1]: Started Getty on tty1.
+Jan 01 08:59:25 runnervmtxfie login[3839]: pam_unix(login:session): session opened for user tester(uid=1000) by tester(uid=0)
+Jan 01 08:59:23 runnervmtxfie systemd-fstab-generator[1922]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 08:59:23 runnervmtxfie systemd-fstab-generator[2101]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 08:59:23 runnervmtxfie systemd-fstab-generator[2173]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 08:59:23 runnervmtxfie systemd-fstab-generator[2255]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 08:59:23 runnervmtxfie systemd-fstab-generator[2550]: 'ephemeral0' is not a device path, ignoring x-systemd.device-timeout= option.
+Jan 01 08:59:25 runnervmtxfie dbus-broker-launch[3819]: Activation request for 'org.freedesktop.home1' failed: The systemd unit 'dbus-org.freedesktop.home1.service' could not be found.
+Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 08:59:28 runnervmtxfie pipewire[3903]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us MaxRealtimePriority, using 1
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us MinNiceLevel, using 0
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit error: org.freedesktop.DBus.Error.ServiceUnknown
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: mod.rt: RTKit does not give us RTTimeUSecMax, using -1
+Jan 01 08:59:28 runnervmtxfie wireplumber[3906]: pw.resource: can't create node: No such file or directory
