@@ -1,4 +1,4 @@
-c7613ac7a3f04cc63f8609b9de074cf1c04e5467
+ec22bb58f2bfa8b308ba0a6b812fa8624021e578
 
 === the addons of Ratel
 --- PASS: TestBytes (0.00s)
@@ -6,12 +6,12 @@ c7613ac7a3f04cc63f8609b9de074cf1c04e5467
 --- PASS: TestReal (0.00s)
 PASS
 ok  	ratel.app/addon/bus	0.006s
-    access_test.go:38: 16 items in 24.738231ms true
---- PASS: TestWindow (2.09s)
+    access_test.go:38: 16 items in 16.400908ms true
+--- PASS: TestWindow (1.74s)
 PASS
-ok  	ratel.app/addon/access	2.100s
---- PASS: TestPane (1.21s)
---- PASS: TestFont (0.07s)
+ok  	ratel.app/addon/access	1.741s
+--- PASS: TestPane (1.06s)
+--- PASS: TestFont (0.06s)
 --- PASS: TestCanvas (0.00s)
     glass_test.go:154: no xdotool:  exit status 1 X Error of failed request:  BadWindow (invalid Window parameter)
           Major opcode of failed request:  3 (X_GetWindowAttributes)
@@ -19,39 +19,39 @@ ok  	ratel.app/addon/access	2.100s
           Serial number of failed request:  35
           Current serial number in output stream:  36
         
---- SKIP: TestWindow (0.75s)
+--- SKIP: TestWindow (0.76s)
 --- PASS: TestAt (0.00s)
 PASS
-ok  	ratel.app/addon/glass	2.034s
---- PASS: TestIcon (0.02s)
+ok  	ratel.app/addon/glass	1.898s
+--- PASS: TestIcon (0.01s)
 PASS
-ok  	ratel.app/addon/tray	0.022s
+ok  	ratel.app/addon/tray	0.016s
 --- PASS: TestCodes (0.00s)
 PASS
-ok  	ratel.app/addon/input	0.003s
---- PASS: TestPicture (0.04s)
+ok  	ratel.app/addon/input	0.004s
+--- PASS: TestPicture (0.02s)
     out_linux_test.go:35: Nova Camera /dev/video0 tells who looks: true
     out_linux_test.go:45: ffmpeg: <nil>
---- PASS: TestOut (3.09s)
-    camera_test.go:176: open 164.485229ms
+--- PASS: TestOut (3.08s)
+    camera_test.go:176: open 136.090136ms
     camera_test.go:184: late 100 ms
-    camera_test.go:184: late 80 ms
-    camera_test.go:145: /tmp/TestFile2964070527/002/-i %d 'a.mkv: there is no video in it
+    camera_test.go:145: /tmp/TestFile3922643603/002/-i %d 'a.mkv: there is no video in it
+    camera_test.go:184: late 100 ms
     camera_test.go:145: camera.go: this is not a file or address with video
     camera_test.go:145: there is no camera, file or address "no such camera". These cameras are there: none
-    camera_test.go:184: late 80 ms
     camera_test.go:145: http://127.0.0.1:1/x: nothing answers at this address
     camera_test.go:145: http://user:xxxxx@127.0.0.1:1/x: nothing answers at this address
     camera_test.go:145: there is no camera, file or address "-version". These cameras are there: none
     camera_test.go:145: there is no camera, file or address "video=x:audio=y". These cameras are there: none
---- PASS: TestFile (1.32s)
+--- PASS: TestFile (1.03s)
     camera_test.go:184: late 80 ms
-    camera_test.go:184: late 100 ms
-    camera_test.go:184: late 100 ms
-    camera_test.go:196: http://127.0.0.1:43829/stop sends nothing
+    camera_test.go:184: late 80 ms
+    camera_test.go:184: late 80 ms
+    camera_test.go:184: late 80 ms
+    camera_test.go:196: http://127.0.0.1:46245/stop sends nothing
 --- PASS: TestLive (15.46s)
 PASS
-ok  	ratel.app/addon/camera	18.589s
+ok  	ratel.app/addon/camera	18.566s
 
 === the checks on the desktop
 light.png | Plain words stay mail jan.peeters@example.com | Plain words stay
@@ -67,18 +67,18 @@ typed 11 characters in edit "Voornaam"
 typed 3 characters in edit "Voornaam"
 clicked button "Bewaren"
 back: Area{left: 102, top: 140, right: 466, bottom: 404} was Area{left: 102, top: 140, right: 466, bottom: 404}
-idle: 0.002 2.005
-bar: [0, 0, 0] [35, 17, 65] edge: [0, 0, 0] [117, 74, 170] middle: [0, 0, 0] [0, 0, 0]
-her own picture: 0.31 s [0, 0, 0] [0, 0, 0]
-reads: "
+idle: 0.002 2.004
+bar: [0, 0, 0] [23, 11, 43] edge: [0, 0, 0] [77, 48, 112] middle: [0, 0, 0] [0, 0, 0]
+her own picture: 0.25 s [0, 0, 0] [0, 0, 0]
+reads: - NN ",
 test screen: Area{left: 58, top: 203, right: 1224, bottom: 879} 0 68
-00:35:15 webcam: on
+00:39:40 webcam: on
 webcam: 2073600 238 51 119
-00:35:19 webcam: off, 124 pictures
-0.3 s | Verplaats dat venster naar het grote scherm. | Verplaats dat venster naar het grote scherm. | nl
-0.3 s | Hoe laat is het? | Hoe laat is het? | nl
-0.2 s | Stop. | Stop! | nl
-5.3 s | Ja. | Ja? | nl
+00:39:44 webcam: off, 125 pictures
+0.2 s | Verplaats dat venster naar het grote scherm. | Verplaats dat venster naar het grote scherm. | nl
+0.2 s | Hoe laat is het? | Hoe laat is het? | nl
+0.1 s | Stop. | Stop. | nl
+3.2 s | Ja. | Ja? | nl
 call: on, discord with mic
 a call: ["discord"] 		application.name = "discord"
 		application.process.binary = "discord"
@@ -105,12 +105,11 @@ ok     arch: his voice and a sound in a call
 9 of 11 tests passed, none checked for memory leaks
 
 === the whole program
-fake/speak for linux, 2.09 s
+fake/speak for linux, 1.76 s
 volume: 100%, then 88%
-volume: 88%, then 88%
-FAILED: she did not do it
 volume: 88%, then 76%
-locked: 76%, then 76%
+volume: 76%, then 64%
+locked: 64%, then 64%
 
 === log
 loading models...
@@ -124,30 +123,25 @@ ready: zeg 'hey nova'
 wake via transcript: hey nova
 reel: taste: no notes: exit status 255
 heard (nl): Volume omlaag.
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 3771, needs 150
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 3694, needs 150
 say: Oké.
-voice: first sound after 0.07 s
+voice: first sound after 0.04 s
 watch agenda: Hermes gave no list
 wake via transcript: hey nova
-heard (nl): Volumen omlaag.
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 2636, needs 150
-claude does not start: exec: "claude": executable file not found in $PATH
-claude does not start: exec: "claude": executable file not found in $PATH
-claude does not start: exec: "claude": executable file not found in $PATH
-claude does not start: exec: "claude": executable file not found in $PATH
-took 0.0 s, of which 0.0 s on the screen, 0 calls
-say: Claude start niet op deze laptop.
-own voice in the microphone: 0.33
-voice: first sound after 0.12 s
-wake via transcript: hey nova
 heard (nl): Volume omlaag.
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 1871, needs 150
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 3282, needs 150
+say: Oké.
+own voice in the microphone: 0.29
+voice: first sound after 0.04 s
+wake via transcript: hey nova
+heard (nl): volume omlaag.
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 1927, needs 150
 say: Oké.
 own voice in the microphone: 0.00
-voice: first sound after 0.07 s
+voice: first sound after 0.04 s
 wake via transcript: hey nova
 heard (nl): Volume omlaag.
-understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 1989, needs 150
+understood (5 guesses, 0 waiting) 0.8 s after the last word, sound level 2140, needs 150
 say: De pc is vergrendeld.
 own voice in the microphone: 0.00
-voice: first sound after 0.12 s
+voice: first sound after 0.07 s
