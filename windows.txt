@@ -1,0 +1,243 @@
+528b09931fab0b7bbdcc9d5e9c003f62f7919362
+=== ../ratel/ratel.exe build nova.ratel -o nova.exe
+nova.exe for windows, 16.31 s
+ended with 0
+=== ../ratel/ratel.exe run test_oxide.ratel
+typed: Hoe laat is het?
+say: Het is 8 uur 59.
+typed: xhallo
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op xhallo
+typed: xkoop
+asks: Mag ik kopen? | 
+say: Mag ik kopen?
+took 0.5 s, of which 0.0 s on the screen, 0 calls
+say: gekocht
+typed: xkoop
+asks: Mag ik kopen? | 
+say: Mag ik kopen?
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xkoop
+asks: Mag ik kopen? | 
+say: Mag ik kopen?
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xkoop
+asks: Mag ik kopen? | 
+say: Mag ik kopen?
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xkoop
+asks: Mag ik kopen? | 
+say: Mag ik kopen?
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xtwee
+asks: Eerste? | 
+say: Eerste?
+asks: Tweede? | 
+say: Tweede?
+took 0.7 s, of which 0.0 s on the screen, 0 calls
+say: nee ja
+typed: xhanden
+took 1.5 s, of which 1.5 s on the screen, 1 calls
+say: Antwoord op xhanden
+typed: xhang
+typed: xhallo
+say: Gestopt.
+say: Gestopt.
+typed: xkoop
+asks: Mag ik kopen? | 
+say: Mag ik kopen?
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xhallo
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op xhallo
+29 checks, all right
+ended with 0
+=== ../ratel/ratel.exe run test_chat.ratel
+typed: x <b>één</b> “twee” €
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op x <b>één</b> “twee” €
+typed: xkoop
+asks: Mag ik kopen: <b>twee</b> lampen? | 
+say: Mag ik kopen: <b>twee</b> lampen?
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: gekocht
+typed: xkoop
+asks: Mag ik kopen: <b>twee</b> lampen? | 
+say: Mag ik kopen: <b>twee</b> lampen?
+took 0.1 s, of which 0.0 s on the screen, 0 calls
+say: niet gekocht
+typed: xhang
+say: Gestopt.
+typed: xklaar goed
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+say: Antwoord op xklaar goed
+Antwoord op xklaar goed
+10 checks, all right
+ended with 0
+=== ../ratel/ratel.exe run test_agent.ratel
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+asks: Mag ik kopen? | 
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+asks: Mag ik kopen? | 
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+asks: Mag ik dit doorgeven aan Hermes: verwijder agenda? | 
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+agent error: usage limit
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 2 calls
+agent process ended
+agent process ended
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+asks: Mag ik kopen? | 
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen
+took 0.0 s, of which 0.0 s on the screen
+took 0.0 s, of which 0.0 s on the screen
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+took 0.0 s, of which 0.0 s on the screen, 0 calls
+42 checks
+agent ok
+ended with 0
+=== ../ratel/ratel.exe run test_chat.ratel window
+3 checks of the window, all right
+ended with 0
+=== bash test/check.sh test gate
+ok     linux: files
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     linux: a command
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     base: alike as in Python
+ok     base: a hidden program
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     away: a day in the room
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     away: without a sign, but not away
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     away: details
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     memory: facts, names and mistakes stay
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     memory: routines
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     memory: timers and reminders
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     memory: a page cannot write in it
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     memory: the lights as they were
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     back: windows and what knows itself
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     desk: the time and the day at once
+ok     the end of a sentence
+       no leak check: it takes too long to do many times. ratel test --leaks does it anyway
+ok     noise that goes on is not talking
+       no leak check: it takes too long to do many times. ratel test --leaks does it anyway
+ok     a pause in the middle
+       no leak check: it takes too long to do many times. ratel test --leaks does it anyway
+ok     talking through her voice
+ok     her own words never approve anything
+ok     training, linking and unlocking
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     whose voice
+ok     the desk: questions and answers
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: WhatsApp and the phone
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: a yes while locked does not count
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: stop, more, and later
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: risky, and not sure who
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: good night and what the model may not do
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the microphone of the phone, in the sleep
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     what must be noticed
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: again, taking back, timers and routines
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     a reminder goes to the phone too, and to WhatsApp when that is out of reach
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     gaming mode ends by itself, and by voice
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+40 of 40 tests passed, 9 checked for memory leaks: none found
+ended with 0
+=== bash test/check.sh test loop
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     away: details
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     memory: facts, names and mistakes stay
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     memory: routines
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     memory: timers and reminders
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     memory: a page cannot write in it
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     memory: the lights as they were
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     back: windows and what knows itself
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     desk: the time and the day at once
+ok     the end of a sentence
+       no leak check: it takes too long to do many times. ratel test --leaks does it anyway
+ok     noise that goes on is not talking
+       no leak check: it takes too long to do many times. ratel test --leaks does it anyway
+ok     a pause in the middle
+       no leak check: it takes too long to do many times. ratel test --leaks does it anyway
+ok     talking through her voice
+ok     her own words never approve anything
+ok     training, linking and unlocking
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     whose voice
+ok     the desk: questions and answers
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: WhatsApp and the phone
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: a yes while locked does not count
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: stop, more, and later
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: risky, and not sure who
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: good night and what the model may not do
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the microphone of the phone, in the sleep
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     what must be noticed
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     the desk: again, taking back, timers and routines
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     a reminder goes to the phone too, and to WhatsApp when that is out of reach
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     gaming mode ends by itself, and by voice
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     loop: an answer to a question
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     loop: no yes from somebody else
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     loop: the buttons on the phone
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     loop: nova without hey
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+ok     loop: music in the voice
+       no leak check: it reaches outside this program, and that would happen many times. ratel test --leaks does it anyway
+45 of 45 tests passed, 9 checked for memory leaks: none found
+ended with 0
